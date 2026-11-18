@@ -58,8 +58,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Self-hosted Apple Silicon runner registered with the unique label
+          # `reqora-macos-local`. A hosted label such as `macos-latest` can never
+          # be satisfied by a self-hosted runner.
           - label: macos
-            platform: macos-latest
+            platform: reqora-macos-local
           - label: windows
             platform: windows-latest
           - label: linux
