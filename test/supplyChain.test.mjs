@@ -14,6 +14,12 @@ import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  loadExceptions,
+  matchException,
+  findingAdvisoryIds,
+  normalizeSeverity,
+} from "../scripts/supply-chain.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SBOM_DIR = path.join(ROOT, "sbom");
@@ -120,4 +126,55 @@ test("scripts/supply-chain.mjs --help 子进程可正常退出", () => {
   for (const flag of ["--ci", "--offline", "--out", "--help"]) {
     assert.ok(r.stdout.includes(flag), `--help 输出应包含 ${flag}`);
   }
+  assert.ok(r.stdout.includes("风险接受例外"), "--help 应说明例外机制");
+});
+
+test("风险接受例外配置合法，且按 advisory / 生态 / 严重性精确匹配", () => {
+  const state = loadExceptions();
+  assert.deepEqual(state.errors, [], `例外配置无效：${state.errors.join("；")}`);
+  assert.ok(state.exceptions.length > 0, "应至少登记一条例外");
+  const ex = state.exceptions[0];
+  assert.match(ex.advisory, /^(GHSA|CVE|RUSTSEC)-[a-z0-9-]+$/i, "advisory 编号格式不合法");
+  assert.ok(ex.reason.length >= 10, "必须写明理由");
+  assert.match(ex.reviewAfter, /^\d{4}-\d{2}-\d{2}$/, "必须有复审日期");
+  assert.ok(ex.ecosystems.length > 0 && ex.severities.length > 0, "必须限定生态与严重性，禁止全局放行");
+
+  const hit = { source: "npm audit", id: ex.advisory.toLowerCase(), component: "picomatch", severity: "HIGH" };
+  assert.equal(matchException(hit, state.exceptions), ex, "同 advisory / 生态 / 严重性应命中");
+  assert.equal(
+    matchException({ ...hit, id: "GHSA-0000-0000-0000" }, state.exceptions),
+    null,
+    "其它 advisory 不能被放行",
+  );
+  assert.equal(
+    matchException({ ...hit, source: "OSV", component: "pkg:cargo/picomatch@4.0.7" }, state.exceptions),
+    null,
+    "跨生态不能命中",
+  );
+  assert.equal(
+    matchException({ ...hit, severity: "CRITICAL" }, state.exceptions),
+    null,
+    "严重性升级后不能再沿用旧例外",
+  );
+  const expired = { ...ex, expired: true };
+  assert.equal(matchException(hit, [expired]), expired, "过期例外仍会命中，但由 --ci 判定为失效");
+
+  const ids = findingAdvisoryIds({ id: "x", advisories: ["GHSA-fc5q-39xc-vjpf"] });
+  assert.deepEqual([...ids].sort(), ["GHSA-FC5Q-39XC-VJPF", "X"], "advisory 匹配应大小写不敏感");
+  assert.equal(normalizeSeverity("high"), "HIGH");
+});
+
+test("审计报告逐条留痕命中例外的发现，并单独列出例外", () => {
+  const md = fs.readFileSync(AUDIT_MD, "utf8");
+  assert.match(md, /### 4\.2 风险接受例外/, "报告应含例外清单");
+  assert.match(md, /无未处置高危漏洞/, "例外生效时应明确写无未处置高危");
+  assert.match(md, /已命中登记的例外/, "应说明命中数");
+  assert.ok(md.includes("GHSA-fc5q-39xc-vjpf"), "报告应含该 advisory 编号");
+  const detail = md.slice(md.indexOf("### 4.1"), md.indexOf("### 4.2"));
+  const npmRows = detail.split(/\r?\n/).filter((l) => l.startsWith("| ") && l.includes("| npm audit |"));
+  assert.ok(npmRows.length > 0, "4.1 节应保留 npm audit 原始发现");
+  for (const row of npmRows) {
+    assert.match(row, /GHSA-[a-z0-9-]+|CVE-\d{4}-\d+/i, "npm audit 发现应使用 advisory 编号而非易变标题");
+  }
+  assert.match(fs.readFileSync(SUMMARY_MD, "utf8"), /风险接受例外/, "摘要应包含例外状态");
 });

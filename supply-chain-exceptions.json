@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "description": "供应链高危漏洞风险接受登记。仅供 scripts/supply-chain.mjs 使用：按 advisory 编号 + 生态 + 严重性精确匹配，必须写明理由与复审日期；过期后自动失效并使 --ci 失败。",
+  "exceptions": [
+    {
+      "advisory": "GHSA-fc5q-39xc-vjpf",
+      "aliases": ["CVE-2026-112366"],
+      "ecosystems": ["npm"],
+      "severities": ["HIGH"],
+      "reason": "picomatch <= 4.0.7 的 ReDoS 只影响由攻击者控制、且包含重复 extglob（如 +(*) / +(*a)）的 glob 模式。本项目仅在构建期经 vite / tailwindcss / chokidar 间接引入 picomatch：它不进入运行时产物，应用也没有把用户可控字符串传入 glob 匹配的调用路径。上游 GHSA 明确标注 Patched versions: None，最新版 4.0.7 仍在受影响范围内；实测降级 vite 至 6.2.7 / 6.4.4 或升至 7.x、tailwindcss 升至 4.3.5 均无法消除该 advisory，反而引入 vite 自身的 high 级漏洞（<= 6.4.3）。EPSS 0.335%（27 分位）。因此作为构建期、当前不可达的有限风险登记接受，而非关闭供应链门禁。",
+      "mitigation": "不向 picomatch 传递任何用户可控的 glob 模式；保持构建期工具链与运行时产物隔离；订阅 GHSA-fc5q-39xc-vjpf / micromatch/picomatch#194，一旦发布修复版本立即升级并删除本例外。",
+      "acceptedAt": "2026-11-18",
+      "reviewAfter": "2027-02-18"
+    }
+  ]
+}

@@ -214,6 +214,11 @@ const HELP = `Reqora 供应链审计 + CycloneDX 1.6 SBOM 生成器（零第三�
   npm audit 会在系统临时目录里生成一次性 package-lock.json 后执行，绝不在仓库内
   写入 lockfile。.npmrc 指向 npmmirror，故用 --registry 显式指向官方源；bun audit
   对该镜像的 bulk advisory 端点返回 404 属已知情况，会被如实记录为「工具不可用」。
+
+ 风险接受例外：
+   登记在 supply-chain-exceptions.json，按 advisory 编号 + 生态 + 严重性精确匹配，
+   必须写明理由与 reviewAfter。过期例外自动失效，--ci 会以非零码要求复审；
+   配置损坏同样使 --ci 失败。所有命中仍逐条写入报告，不做静默丢弃。
 `;
 
 function parseArgs(argv) {
@@ -601,6 +606,91 @@ function emptyBuckets() {
 }
 
 // ---------------------------------------------------------------------------
+// 风险接受例外（精确匹配 + 过期失效）
+// ---------------------------------------------------------------------------
+
+const EXCEPTIONS_FILE = path.join(ROOT, "supply-chain-exceptions.json");
+
+/**
+ * 读取风险接受登记。配置缺失或损坏一律返回错误，绝不默认放行任何漏洞。
+ * 例外只在 advisory 编号、生态、严重性三项同时命中时生效，且有复审日期。
+ */
+function loadExceptions() {
+  const result = { exceptions: [], errors: [], source: path.relative(ROOT, EXCEPTIONS_FILE).split(path.sep).join("/") };
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(EXCEPTIONS_FILE, "utf8"));
+  } catch (e) {
+    result.errors.push(`${result.source} 无法读取或解析：${e.message}`);
+    return result;
+  }
+  if (!raw || !Array.isArray(raw.exceptions)) {
+    result.errors.push(`${result.source} 缺少 exceptions[]`);
+    return result;
+  }
+  const today = nowIso().slice(0, 10);
+  for (const [i, x] of raw.exceptions.entries()) {
+    const label = `exceptions[${i}]`;
+    if (!x || typeof x.advisory !== "string" || !/^(GHSA|CVE|RUSTSEC)-[a-z0-9-]+$/i.test(x.advisory)) {
+      result.errors.push(`${label} 缺少合法的 advisory 编号（GHSA-* / CVE-* / RUSTSEC-*）`);
+      continue;
+    }
+    if (typeof x.reason !== "string" || x.reason.trim().length < 10) {
+      result.errors.push(`${label} 缺少 reason（风险接受理由）`);
+      continue;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(x.reviewAfter || ""))) {
+      result.errors.push(`${label} 缺少合法的 reviewAfter（YYYY-MM-DD）`);
+      continue;
+    }
+    const normalized = {
+      advisory: String(x.advisory), // 报告里展示登记时的规范写法；匹配统一用大写 ids
+      aliases: (Array.isArray(x.aliases) ? x.aliases : []).map(String),
+      ecosystems: (Array.isArray(x.ecosystems) ? x.ecosystems : []).map(String),
+      severities: (Array.isArray(x.severities) ? x.severities : []).map((s) => String(s).toUpperCase()),
+      reason: x.reason.trim(),
+      mitigation: typeof x.mitigation === "string" ? x.mitigation.trim() : "",
+      acceptedAt: String(x.acceptedAt || ""),
+      reviewAfter: String(x.reviewAfter),
+      expired: String(x.reviewAfter) < today,
+    };
+    normalized.ids = [normalized.advisory, ...normalized.aliases].map((id) => id.toUpperCase());
+    result.exceptions.push(normalized);
+  }
+  return result;
+}
+
+/** finding 关联的 advisory 编号集合（npm audit 根因编号 + OSV id）。 */
+function findingAdvisoryIds(finding) {
+  return new Set(
+    [...(Array.isArray(finding.advisories) ? finding.advisories : []), ...(finding.id ? [finding.id] : [])]
+      .map((x) => String(x).toUpperCase()),
+  );
+}
+
+function findingEcosystem(finding) {
+  const c = String(finding.component || "");
+  if (finding.source === "npm audit" || c.startsWith("pkg:npm/")) return "npm";
+  if (c.startsWith("pkg:cargo/")) return "cargo";
+  if (c.startsWith("pkg:maven/")) return "maven";
+  return "";
+}
+
+/** 命中则返回例外对象（含 expired 标记）；未命中返回 null。 */
+function matchException(finding, exceptions) {
+  const ids = findingAdvisoryIds(finding);
+  const ecosystem = findingEcosystem(finding);
+  const severity = String(finding.severity || "").toUpperCase();
+  for (const ex of exceptions) {
+    if (!ex.ids.some((id) => ids.has(id))) continue;
+    if (ex.ecosystems.length && !ex.ecosystems.includes(ecosystem)) continue;
+    if (ex.severities.length && !ex.severities.includes(severity)) continue;
+    return ex;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // 审计执行（每个工具都留痕）
 // ---------------------------------------------------------------------------
 
@@ -688,14 +778,44 @@ function auditNpm(packageJson, offline, env) {
       UNKNOWN: 0,
     };
     ex.advisoryCount = Object.values(ex.severityBuckets).reduce((a, b) => a + b, 0);
-    for (const [name, v] of Object.entries(parsed.vulnerabilities || {})) {
+
+    // npm audit 的 via 数组既可能是 advisory 对象，也可能是「因为该包而受影响」的包名。
+    // 沿 via 图走到根因，提取稳定的 GHSA/CVE 编号；这样传递依赖的发现也能精确匹配
+    // supply-chain-exceptions.json 中的 advisory，而不是依赖易变的标题或包名列表。
+    const vulnMap = parsed.vulnerabilities || {};
+    const viaAdvisoryId = (via) => {
+      const m = String(via?.url || "").match(/(GHSA-[a-z0-9-]+|CVE-\d{4}-\d+)/i);
+      return m ? m[1].toLowerCase().replace(/^[^-]+/, (p) => p.toUpperCase()) : "";
+    };
+    const rootAdvisories = (name, seen = new Set()) => {
+      if (seen.has(name)) return [];
+      seen.add(name);
+      const out = [];
+      for (const via of vulnMap[name]?.via || []) {
+        if (typeof via === "string") {
+          if (vulnMap[via]) out.push(...rootAdvisories(via, seen));
+        } else {
+          const id = viaAdvisoryId(via);
+          if (id) out.push(id);
+        }
+      }
+      return [...new Set(out)];
+    };
+
+    for (const [name, v] of Object.entries(vulnMap)) {
       const sev = normalizeSeverity(v.severity);
+      const advisories = rootAdvisories(name);
+      const titles = (v.via || [])
+        .filter((x) => x && typeof x === "object")
+        .map((x) => String(x.title || "").trim())
+        .filter(Boolean);
       findings.push({
         source: "npm audit",
-        id: (v.via || []).map((x) => (typeof x === "string" ? x : x.title || x.url)).filter(Boolean).slice(0, 3).join("; ") || name,
+        id: advisories.length ? advisories.join("; ") : titles.slice(0, 2).join("; ") || name,
+        advisories,
         component: name,
         severity: sev,
-        summary: v.isDirect ? "直接依赖" : "传递依赖",
+        summary: titles[0] || (v.isDirect ? "直接依赖" : "传递依赖"),
         fix: v.fixAvailable ? (v.fixAvailable === true ? "可自动修复（npm audit fix）" : `建议升级至 ${v.fixAvailable.version || "较新版本"}`) : "暂无官方修复，建议评估替代或缓解",
         basis: `npm audit severity=${v.severity}`,
       });
@@ -1191,6 +1311,8 @@ function buildAuditReport(ctx) {
   const high = findings.filter((f) => f.severity === "CRITICAL" || f.severity === "HIGH");
   const reliableSources = new Set(executions.filter((e) => e.status === "ok").map((e) => e.tool));
   const reliableHigh = high.filter((f) => reliableSources.has(f.source));
+  const acceptedHigh = reliableHigh.filter((f) => f.exception && !f.exception.expired);
+  const actionableHigh = reliableHigh.filter((f) => !f.exception || f.exception.expired);
   if (reliableHigh.length === 0) {
     const allOk = executions.filter((e) => e.tool === "npm audit" || e.tool === "OSV").every((e) => e.status === "ok");
     if (allOk) {
@@ -1198,12 +1320,14 @@ function buildAuditReport(ctx) {
     } else {
       L.push("**未能完成完整审计**：部分联网审计工具不可用，故不给出「无高危漏洞」结论，也不把未覆盖部分记为「0 漏洞」。请在网络可用时复跑（见第 7 节）。");
     }
+  } else if (actionableHigh.length === 0) {
+    L.push(`**无未处置高危漏洞**：${acceptedHigh.length} 条 high/critical 发现已命中登记的例外（见 4.2 节），其余可靠来源未发现 high/critical。例外不等于漏洞消失，命中项仍在 4.1 节逐条留痕。`);
   } else {
-    L.push(`共发现 **${reliableHigh.length}** 条 high/critical 级发现（来源可靠）：`);
+    L.push(`共发现 **${actionableHigh.length}** 条未处置的 high/critical 级发现（来源可靠）：`);
     L.push("");
     L.push("| 来源 | ID | 组件 | 严重性 | 摘要 | 严重性依据 |");
     L.push("| --- | --- | --- | --- | --- | --- |");
-    for (const f of reliableHigh) {
+    for (const f of actionableHigh) {
       L.push(`| ${mdCell(f.source)} | ${mdCell(f.id)} | \`${mdCell(f.component)}\` | ${mdCell(f.severity)} | ${mdCell(f.summary)} | ${mdCell(f.basis)} |`);
     }
   }
@@ -1232,11 +1356,30 @@ function buildAuditReport(ctx) {
     L.push("");
   }
 
+  L.push("### 4.2 风险接受例外（已登记，过期自动失效）");
+  L.push("");
+  if (ctx.exceptionState.errors.length) {
+    L.push(`**例外配置无效**：${mdCell(ctx.exceptionState.errors.join("；"))}。\`--ci\` 将因此失败；未放行任何漏洞。`);
+  } else if (ctx.exceptionState.exceptions.length === 0) {
+    L.push("- 未登记任何例外；所有 high/critical 发现均需处置。");
+  } else {
+    L.push(`登记文件：\`${mdCell(ctx.exceptionState.source)}\`（按 advisory 编号 + 生态 + 严重性精确匹配）。`);
+    L.push("");
+    L.push("| Advisory | 别名 | 生态 | 严重性 | 状态 | 命中发现 | 登记日期 | 复审日期 | 理由 | 缓解措施 |");
+    L.push("| --- | --- | --- | --- | --- | ---: | --- | --- | --- | --- |");
+    for (const ex of ctx.exceptionState.exceptions) {
+      const matched = findings.filter((f) => f.exception === ex).length;
+      const status = ex.expired ? "已过期（不再放行）" : "有效";
+      L.push(`| ${mdCell(ex.advisory)} | ${mdCell(ex.aliases.join(", ") || "—")} | ${mdCell(ex.ecosystems.join(", ") || "全部")} | ${mdCell(ex.severities.join(", ") || "全部")} | ${status} | ${matched} | ${mdCell(ex.acceptedAt || "—")} | ${mdCell(ex.reviewAfter)} | ${mdCell(ex.reason)} | ${mdCell(ex.mitigation || "—")} |`);
+    }
+  }
+  L.push("");
+
   L.push("## 5. 处置建议");
   L.push("");
-  if (reliableHigh.length) {
-    L.push("1. 优先处理上表中的 high/critical 条目：升级到 advisory 标注的 patched 版本，或用 \`npm audit fix\` / 升级 Cargo 依赖 / 升级 Maven BOM 版本。");
-    L.push("2. 若组件暂无修复版本，评估缓解措施（关闭受影响功能、加输入校验、替换组件），并在 SECURITY.md 中记录例外。");
+  if (actionableHigh.length) {
+    L.push("1. 优先处理上表中的未处置 high/critical 条目：升级到 advisory 标注的 patched 版本，或用 \`npm audit fix\` / 升级 Cargo 依赖 / 升级 Maven BOM 版本。");
+    L.push("2. 若组件暂无修复版本，评估缓解措施（关闭受影响功能、加输入校验、替换组件），并在 SECURITY.md 中登记例外；例外必须写明理由与复审日期，且不关闭门禁。");
     L.push("3. 修复后复跑本脚本并对比 \`sbom/\` 产物，确认 advisory 数下降。");
   } else {
     L.push("1. 保持当前依赖版本，按第 7 节的定时/推送流程持续复跑（OSV 数据库随时间更新，今天无漏洞不代表明天无漏洞）。");
@@ -1266,6 +1409,7 @@ function buildAuditReport(ctx) {
   if (collections.npm.fallbackUsed) {
     L.push("- **npm 实际安装树**：\`npm ls\` 不可用，组件来自 lockfile 记录，可能与实际 \`node_modules\` 存在偏差。");
   }
+  L.push("- **风险接受例外**：命中例外的漏洞仍由 npm audit / OSV 报告，并在 4.1 / 4.2 节完整留痕；仅不计入 `--ci` 的「未处置 high/critical」判定。例外过期或配置无效会立即恢复失败。登记规则见 `SECURITY.md`，支持边界见 `docs/SUPPLY_CHAIN.md`。");
   L.push("- **动态/运行时依赖**：仅覆盖 lockfile 与安装树中可见的静态组件；不含运行时动态下载、Tauri 打包时链入的操作系统库、以及容器基础镜像内的系统包。详见 `docs/SUPPLY_CHAIN.md` 的支持边界。");
   L.push("- **无漏洞 ≠ 已认证**：OSV 结果随时间变化，且本流程不含第三方签名认证 / 无 SLA。");
   L.push("");
@@ -1294,7 +1438,7 @@ function buildSummaryReport(ctx) {
   L.push(`- 格式：${bom.bomFormat} ${bom.specVersion}`);
   L.push(`- serialNumber：\`${bom.serialNumber}\``);
   L.push(`- metadata.timestamp：${bom.metadata.timestamp}`);
-  L.push(`- 运行模式：${opts.ci ? "--ci " : ""}${opts.offline ? "--offline" : "默认（联网）"}`);
+  L.push(`- 运行模式：${[opts.ci ? "--ci" : null, opts.offline ? "--offline" : null].filter(Boolean).join(" ") || "默认（联网）"}`);
   L.push("");
   L.push("## 组件统计");
   L.push("");
@@ -1324,6 +1468,8 @@ function buildSummaryReport(ctx) {
   for (const ex of executions) {
     L.push(`- ${ex.tool}：${ex.status}，advisory=${ex.advisoryCount}（CRITICAL ${ex.severityBuckets.CRITICAL} / HIGH ${ex.severityBuckets.HIGH} / MODERATE ${ex.severityBuckets.MODERATE} / LOW ${ex.severityBuckets.LOW} / UNKNOWN ${ex.severityBuckets.UNKNOWN}）`);
   }
+  const exList = ctx.exceptionState.exceptions.map((e) => `${e.advisory}=${e.expired ? "已过期" : "有效"}`).join("、") || "无";
+  L.push(`- 风险接受例外：${exList}${ctx.exceptionState.errors.length ? `；配置错误 ${ctx.exceptionState.errors.length} 条` : ""}（详见 dependency-audit.md 4.2 节）`);
   L.push("");
   L.push("## 复跑命令");
   L.push("");
@@ -1399,6 +1545,17 @@ async function main() {
   executions.push(a4.execution);
   findings.push(...a4.findings);
 
+  console.log("[supply-chain] 加载风险接受例外…");
+  const exceptionState = loadExceptions();
+  for (const f of findings) f.exception = matchException(f, exceptionState.exceptions);
+  if (exceptionState.errors.length) {
+    console.error(`[supply-chain] 风险接受例外配置错误：${exceptionState.errors.join("；")}`);
+  }
+  const acceptedCount = findings.filter((f) => f.exception && !f.exception.expired).length;
+  if (acceptedCount) {
+    console.log(`[supply-chain] 已登记例外命中 ${acceptedCount} 条发现（仍逐条留痕，不静默丢弃）`);
+  }
+
   const validationErrors = validateSbom(bom);
   if (validationErrors.length) {
     console.error(`[supply-chain] SBOM 自检未通过：\n  - ${validationErrors.join("\n  - ")}`);
@@ -1411,6 +1568,7 @@ async function main() {
     { name: "reqora:audit:mode", value: opts.offline ? "offline" : "online" },
     { name: "reqora:audit:tools", value: executions.map((e) => `${e.tool}=${e.status}`).join(",") },
     { name: "reqora:audit:advisories", value: String(findings.length) },
+    { name: "reqora:audit:acceptedExceptions", value: String(acceptedCount) },
   );
 
   const sbomFile = path.join(outDir, `reqora-${packageJson.version}.cdx.json`);
@@ -1420,7 +1578,7 @@ async function main() {
   const stats = componentStats(bom);
   const ctx = {
     opts, env, packageJson, collections, executions, findings, bom, sbomRel,
-    validationErrors, osvInfo, stats, directRefCount, rootRef,
+    validationErrors, osvInfo, stats, directRefCount, rootRef, exceptionState,
   };
   const auditRel = writeText(path.join(outDir, "dependency-audit.md"), buildAuditReport(ctx));
   const summaryRel = writeText(path.join(outDir, "sbom-summary.md"), buildSummaryReport(ctx));
@@ -1437,8 +1595,18 @@ async function main() {
     const reliableHigh = findings.filter(
       (f) => (f.severity === "CRITICAL" || f.severity === "HIGH") && reliableSources.has(f.source),
     );
-    if (reliableHigh.length) {
-      console.error(`[supply-chain][ci] 失败：可靠来源发现 ${reliableHigh.length} 条 high/critical 漏洞`);
+    if (exceptionState.errors.length) {
+      console.error(`[supply-chain][ci] 失败：风险接受例外配置无效：${exceptionState.errors.join("；")}`);
+      process.exit(5);
+    }
+    const expiredMatches = reliableHigh.filter((f) => f.exception?.expired);
+    if (expiredMatches.length) {
+      console.error(`[supply-chain][ci] 失败：${expiredMatches.length} 条 high/critical 发现的例外已过复审日期（${[...new Set(expiredMatches.map((f) => f.exception.reviewAfter))].join(", ")}），请复审 supply-chain-exceptions.json 后更新或删除`);
+      process.exit(4);
+    }
+    const actionableHigh = reliableHigh.filter((f) => !f.exception || f.exception.expired);
+    if (actionableHigh.length) {
+      console.error(`[supply-chain][ci] 失败：可靠来源发现 ${actionableHigh.length} 条未处置 high/critical 漏洞`);
       process.exit(1);
     }
     const keyTools = executions.filter((e) => e.tool === "npm audit" || e.tool === "OSV");
@@ -1461,13 +1629,25 @@ async function main() {
     if (notOk.length) {
       console.warn(`[supply-chain][ci] 警告：关键审计工具未全部成功（${notOk.map((e) => `${e.tool}=${e.status}`).join(", ")}），其未覆盖部分不视为通过，请查看报告第 3.1 / 6 节`);
     }
-    console.log("[supply-chain][ci] 通过：未发现可靠来源的 high/critical 漏洞，且至少一项关键审计工具成功");
+    console.log(`[supply-chain][ci] 通过：未发现可靠来源的未处置 high/critical 漏洞（${acceptedCount} 条已按登记例外接受，仍逐条留痕），且至少一项关键审计工具成功`);
   } else if (validationErrors.length) {
     process.exit(3);
   }
 }
 
-main().catch((e) => {
-  console.error("[supply-chain] 未捕获异常：", e?.stack || e);
-  process.exit(1);
-});
+// 仅在直接执行时跑主流程；被 import 时供离线单元测试使用。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => {
+    console.error("[supply-chain] 未捕获异常：", e?.stack || e);
+    process.exit(1);
+  });
+}
+
+export {
+  loadExceptions,
+  matchException,
+  findingAdvisoryIds,
+  findingEcosystem,
+  redactHome,
+  normalizeSeverity,
+};

@@ -1,12 +1,12 @@
 # SBOM 摘要
 
-- 生成时间：2026-11-18T15:00:01.680Z
+- 生成时间：2026-11-18T15:16:43.065Z
 - 文件：`sbom/reqora-0.0.1.cdx.json`
 - 项目：reqora@0.0.1
 - 格式：CycloneDX 1.6
-- serialNumber：`urn:uuid:57e299ac-2678-4698-b274-e7265788ef13`
-- metadata.timestamp：2026-11-18T14:59:41.811Z
-- 运行模式：默认（联网）
+- serialNumber：`urn:uuid:da188116-ba0d-43a2-8238-395b85136a85`
+- metadata.timestamp：2026-11-18T15:16:14.183Z
+- 运行模式：--ci
 
 ## 组件统计
 
@@ -37,6 +37,7 @@
 - bun audit：unavailable，advisory=0（CRITICAL 0 / HIGH 0 / MODERATE 0 / LOW 0 / UNKNOWN 0）
 - OSV：ok，advisory=11（CRITICAL 0 / HIGH 2 / MODERATE 2 / LOW 0 / UNKNOWN 7）
 - cargo audit：skipped，advisory=0（CRITICAL 0 / HIGH 0 / MODERATE 0 / LOW 0 / UNKNOWN 0）
+- 风险接受例外：GHSA-fc5q-39xc-vjpf=有效（详见 dependency-audit.md 4.2 节）
 
 ## 复跑命令
 
