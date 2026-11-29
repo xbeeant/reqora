@@ -1,0 +1,55 @@
+{
+  "description": "TS (src/lib/template.ts) 与 Rust (reqora-core::service::template) 模板解析的共享 golden vectors。双端各自读取本文件并断言相同结果；变更任一侧实现前先在此登记期望，防止'两份语义'再次漂移。",
+  "cases": [
+    {
+      "name": "已知变量替换，未知变量原样保留",
+      "input": "{{baseUrl}}/{{version}}/users?x={{unknown}}",
+      "variables": { "baseUrl": "https://api.example.com", "version": "v2" },
+      "expected": "https://api.example.com/v2/users?x={{unknown}}",
+      "missing": ["unknown"]
+    },
+    {
+      "name": "空白容忍与重复键",
+      "input": "{{ baseUrl }}/{{  version  }}/{{baseUrl}}",
+      "variables": { "baseUrl": "https://api.example.com", "version": "v2" },
+      "expected": "https://api.example.com/v2/https://api.example.com",
+      "missing": []
+    },
+    {
+      "name": "$ 开头的未知内置变量原样保留且不报缺失",
+      "input": "{{$notARealBuiltin}}/{{baseUrl}}",
+      "variables": { "baseUrl": "https://api.example.com" },
+      "expected": "{{$notARealBuiltin}}/https://api.example.com",
+      "missing": []
+    },
+    {
+      "name": "用户变量可覆盖内置变量",
+      "input": "{{$timestamp}}",
+      "variables": { "$timestamp": "1700000000" },
+      "expected": "1700000000",
+      "missing": []
+    },
+    {
+      "name": "空占位符原样保留",
+      "input": "/x/{{   }}/y",
+      "variables": {},
+      "expected": "/x/{{   }}/y",
+      "missing": []
+    },
+    {
+      "name": "缺失变量去重且按首次出现顺序",
+      "input": "{{a}}/{{b}}/{{a}}/{{c}}",
+      "variables": {},
+      "expected": "{{a}}/{{b}}/{{a}}/{{c}}",
+      "missing": ["a", "b", "c"]
+    },
+    {
+      "name": "禁用变量不参与替换",
+      "input": "{{a}}/{{b}}",
+      "variables": { "a": "A", "b": "B" },
+      "disabled": ["b"],
+      "expected": "A/{{b}}",
+      "missing": ["b"]
+    }
+  ]
+}

@@ -129,4 +129,49 @@ mod tests {
         let result = resolve("{{token}}", &vars(&[]));
         assert_eq!(result.missing, vec!["token"]);
     }
+
+    /// Shared golden vectors with the TS implementation. See
+    /// `test/fixtures/dual/template-vectors.json` and
+    /// `test/dualImplementation.test.mjs`: both sides assert the same file so a
+    /// semantic change in one language cannot silently drift from the other.
+    #[test]
+    fn shared_golden_vectors_match_typescript() {
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../test/fixtures/dual/template-vectors.json"
+        ));
+        let doc: serde_json::Value = serde_json::from_str(raw).expect("vector json must parse");
+        let cases = doc["cases"].as_array().expect("cases must be an array");
+        assert!(!cases.is_empty(), "cases must not be empty");
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or("<unnamed>");
+            let disabled: Vec<&str> = case["disabled"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            let entries: Vec<(&str, &str)> = case["variables"]
+                .as_object()
+                .expect("variables must be an object")
+                .iter()
+                .filter(|(k, _)| !disabled.contains(&k.as_str()))
+                .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
+                .collect();
+            let result = resolve(case["input"].as_str().unwrap_or_default(), &vars(&entries));
+            assert_eq!(
+                result.value,
+                case["expected"].as_str().unwrap_or_default(),
+                "substitute mismatch in case: {name}"
+            );
+            let mut missing: Vec<&str> = result.missing.iter().map(|s| s.as_str()).collect();
+            missing.sort_unstable();
+            let mut expected_missing: Vec<&str> = case["missing"]
+                .as_array()
+                .expect("missing must be an array")
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            expected_missing.sort_unstable();
+            assert_eq!(missing, expected_missing, "missing mismatch in case: {name}");
+        }
+    }
 }

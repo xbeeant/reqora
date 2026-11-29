@@ -28,7 +28,7 @@ bun install
 bun run tauri:dev        # Vite 1420 + Tauri 窗口，热更新
 
 bun run typecheck        # tsc --noEmit
-bun run test             # node --test test/*.test.mjs
+bun run test             # 由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
 bun run build            # tsc && vite build
 
 cargo test --lib   # 在 src-tauri/ 目录内执行（需加载其 .cargo/config.toml 的 rustflags）

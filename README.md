@@ -35,7 +35,7 @@
 - **统一请求模型**：环境变量、集合鉴权、前置 / 后置脚本、断言、响应提取，一套语义贯穿所有协议。
 - **用例与场景**：为请求挂测试用例（正向 / 负向），用条件、循环、等待、变量提取编排多步链路，再打包成套件批量回归。
 - **可复现证据**：每次运行产出确定性、可 diff 的 `reqora.run.v1` 证据，可导出 JUnit XML 与 JSON 报告，接入 CI 门禁。
-- **三端同一执行链**：桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与 `src/lib/` 纯逻辑，不存在第二份行为语义。
+- **三端同一发送链**：桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与 `src/lib/` 纯逻辑；模板解析等少数纯计算在 TS 与 Rust 各有一份镜像实现，由共享 golden vectors 双向约束（见 `test/dualImplementation.test.mjs` 与 `docs/ARCHITECTURE.md`），不得各自漂移。
 - **AI 原生**：26 个 MCP 工具覆盖检索、编写、执行与诊断；读取默认可用，写入需显式 `--allow-write`。
 - **同步与协作**：Automerge CRDT 变更日志 + Git 双向同步通道，配合可选的自托管 Spring Boot 协作后端。
 - **隐私设计**：外发物统一脱敏；标记为「私密」的变量永不出本机；日志只记录元信息，不落 URL、请求体与 token。
@@ -162,7 +162,8 @@ reqora/
 三套运行器，CI 另有证据门禁：
 
 ```bash
-bun run test              # 前端纯逻辑：node --test test/*.test.mjs
+bun run test              # 前端纯逻辑：由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
+bun run lint              # Biome 静态检查（格式不震荡，warn 债务可见）
 cd src-tauri && cargo test --lib
 cd server && ./gradlew build                  # JUnit（可选后端）
 node bin/evidence.mjs --gate                  # reqora.run.v1 证据门禁

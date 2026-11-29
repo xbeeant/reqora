@@ -10,7 +10,12 @@ import test from "node:test";
 const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
 
 test("response viewer wires timing, raw exchange and image preview tabs", () => {
-  const viewer = source("../src/components/ResponseViewer.tsx");
+  // ResponseViewer 已把视图实现抽到 responseViewer/ 子模块；静态接线检查
+  // 读取主文件 + 子模块的合集，避免组件拆分被误判为功能丢失。
+  const viewer = [
+    "../src/components/ResponseViewer.tsx",
+    "../src/components/responseViewer/ResponseParts.tsx",
+  ].map(source).join("\n");
   // 标签文案已接入 i18n（response.tab.*），这里校验接线而非具体语言。
   assert.match(viewer, /key: "timing", label: t\("response\.tab\.timing"\)/);
   assert.match(viewer, /key: "raw", label: t\("response\.tab\.raw"\)/);

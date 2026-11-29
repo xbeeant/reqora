@@ -5,14 +5,12 @@ import {
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
-  type ReactNode,
 } from "react";
 import {
   ChevronDown,
   BookOpen,
   ChevronRight,
   Clock,
-  Copy,
   Database,
   FileText,
   Folder,
@@ -29,11 +27,10 @@ import {
   Settings2,
   Trash2,
   X,
-  RefreshCw,
 } from "lucide-react";
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
-import { isCaseStale, sortCases } from "../lib/cases.ts";
+import { sortCases } from "../lib/cases.ts";
 import { docPageGroupLabel } from "../lib/docPages.ts";
 import {
   folderGroups,
@@ -42,104 +39,25 @@ import {
 } from "../lib/docSitePayload.ts";
 import { listFolderPaths, normalizeFolderPath } from "../lib/importTarget.ts";
 import { runtimeLabel } from "../lib/runtimeLabel.ts";
-import type { ApiCase, HistoryRunKind, HttpMethod, RequestDraft } from "../types";
+import type { ApiCase, HistoryRunKind, RequestDraft } from "../types";
 import type { SideView } from "./ActivityRail";
 import { CollectionAuthModal } from "./CollectionAuthModal";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Button, EmptyState, IconButton, InlineRenameInput, Select } from "./ui";
+import { CaseRow, FolderNodeRow, NewFolderRow, RequestRow, type TreeSharedProps } from "./sidebar/TreeRows";
+import {
+  buildFolderTree,
+  countFolder,
+  dropKey,
+  historyKindLabel,
+  methodClass,
+  type DragItem,
+  type GroupedCollection,
+  type InsertHint,
+  type TreeMenu,
+  type TreeMenuTarget,
+} from "./sidebar/treeUtils";
 
-const methodClass = (method: HttpMethod) => `wb-method-${method.toLowerCase()}`;
-
-const historyKindLabel = (kind: HistoryRunKind, t: (key: string) => string) =>
-  kind === "api"
-    ? t("shell.history.kindApi")
-    : kind === "case"
-      ? t("shell.history.kindCase")
-      : kind === "benchmark"
-        ? t("shell.history.kindBenchmark")
-        : t("shell.history.kindScenario");
-
-interface FolderNode {
-  name: string;
-  path: string;
-  folders: FolderNode[];
-  requests: RequestDraft[];
-}
-
-interface GroupedCollection {
-  id: string;
-  name: string;
-  loose: RequestDraft[];
-  folders: FolderNode[];
-}
-
-type DragItem =
-  | { kind: "request"; collectionId: string; requestId: string }
-  | { kind: "folder"; collectionId: string; path: string };
-
-interface InsertHint {
-  requestId: string;
-  position: "before" | "after";
-}
-
-/**
- * Right-click menu for folder moves. Dragging is the primary gesture, but a
- * menu keeps moving possible when drag is unavailable (e.g. touch input) and
- * makes the destination folders discoverable.
- */
-type TreeMenuTarget =
-  | {
-      kind: "request";
-      collectionId: string;
-      requestId: string;
-      folder: string;
-    }
-  | {
-      kind: "folder";
-      collectionId: string;
-      path: string;
-    };
-
-type TreeMenu = TreeMenuTarget & { x: number; y: number };
-
-/** Unique drop-zone key so folders with the same path in two collections don't clash. */
-const dropKey = (collectionId: string, folder: string) => `${collectionId}::${folder}`;
-
-/** Builds a nested folder tree from "a/b/c" folder paths on requests. */
-function buildFolderTree(paths: Map<string, RequestDraft[]>): FolderNode[] {
-  const root: FolderNode[] = [];
-  const nodeByPath = new Map<string, FolderNode>();
-  for (const [path, items] of [...paths.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const segments = path.split("/").map((segment) => segment.trim()).filter(Boolean);
-    if (segments.length === 0) continue;
-    let prefix = "";
-    let list = root;
-    for (const segment of segments) {
-      prefix = prefix ? `${prefix}/${segment}` : segment;
-      let node = nodeByPath.get(prefix);
-      if (!node) {
-        node = { name: segment, path: prefix, folders: [], requests: [] };
-        nodeByPath.set(prefix, node);
-        list.push(node);
-      }
-      list = node.folders;
-    }
-    // The deepest node for this exact path receives the requests.
-    const target = nodeByPath.get(path);
-    if (target) target.requests.push(...items);
-  }
-  return root;
-}
-
-function countFolder(node: FolderNode): number {
-  return (
-    node.requests.length +
-    node.folders.reduce((sum, child) => sum + countFolder(child), 0)
-  );
-}
-
-const caseResultClass = (ok: boolean | undefined, failed: boolean) =>
-  failed ? "wb-case-fail" : ok ? "wb-case-pass" : "wb-case-idle";
 
 export function Sidebar({ view }: { view: SideView }) {
   const [query, setQuery] = useState("");
@@ -495,19 +413,6 @@ export function Sidebar({ view }: { view: SideView }) {
     setCreatingFolder(null);
   };
 
-  /** 新建文件夹的内联输入行（复用重命名输入框）。 */
-  const newFolderRow = (depth: number): ReactNode => (
-    <div className="wb-tree-folder" style={{ paddingLeft: 8 + depth * 14 }}>
-      <FolderOpen className="h-3 w-3" />
-      <InlineRenameInput
-        value={editName}
-        onCommit={commitEditing}
-        onCancel={cancelCreatingFolder}
-        className="flex-1"
-        ariaLabel={t("shell.newFolderName")}
-      />
-    </div>
-  );
 
   const clearDrag = () => {
     setDragging(null);
@@ -605,299 +510,44 @@ export function Sidebar({ view }: { view: SideView }) {
     }));
     setTreeMenu(null);
   };
-
-  const requestRow = (collectionId: string, request: RequestDraft, indented: boolean) => {
-    const count = caseCountByRequest.get(request.id) ?? 0;
-    const folder = request.folder?.trim() ?? "";
-    const isEditing = editingId === `req:${request.id}`;
-    const hint =
-      dragging?.kind === "request" && insertHint?.requestId === request.id
-        ? insertHint.position
-        : null;
-    const isDragging = dragging?.kind === "request" && dragging.requestId === request.id;
-    // A folder dropped on a row moves into that row's folder (no precise
-    // insertion point), so highlight the whole row instead of showing a line.
-    const rowDropKey = `row:${collectionId}:${request.id}`;
-    const isFolderDrop = dropTarget === rowDropKey;
-    return (
-      <div
-        key={request.id}
-        className={`wb-tree-row group ${activeRequestId === request.id ? "active" : ""} ${
-          isDragging ? "opacity-40" : ""
-        } ${isFolderDrop ? "wb-drop-target" : ""} ${
-          hint === "before" ? "wb-drop-before" : hint === "after" ? "wb-drop-after" : ""
-        }`}
-        style={{ paddingLeft: indented ? 34 : 22 }}
-        title={t("shell.reqRowHint", { method: request.method, url: request.url })}
-        draggable={!isEditing}
-        onDragStart={(event) => {
-          event.dataTransfer.effectAllowed = "move";
-          // Some webviews cancel a drag that never writes data; the payload is
-          // irrelevant because `dragging` state drives the drop logic.
-          event.dataTransfer.setData("text/plain", request.id);
-          setDragging({ kind: "request", collectionId, requestId: request.id });
-        }}
-        onDragEnd={clearDrag}
-        onContextMenu={(event) =>
-          openTreeMenu(event, {
-            kind: "request",
-            collectionId,
-            requestId: request.id,
-            folder,
-          })
-        }
-        onDragOver={(event) => {
-          if (!dragging) return;
-          event.preventDefault();
-          event.stopPropagation();
-          event.dataTransfer.dropEffect = "move";
-          if (dragging.kind === "folder") {
-            setInsertHint(null);
-            setDropTarget(canDropIntoFolder(folder) ? rowDropKey : null);
-            return;
-          }
-          const rect = event.currentTarget.getBoundingClientRect();
-          setInsertHint({
-            requestId: request.id,
-            position: event.clientY < rect.top + rect.height / 2 ? "before" : "after",
-          });
-          setDropTarget(null);
-        }}
-        onDragLeave={(event) => {
-          if (event.currentTarget === event.target && insertHint?.requestId === request.id) {
-            setInsertHint(null);
-          }
-        }}
-        onDrop={(event) => {
-          // Recompute from the event so the exact drop point is used even if
-          // the hint state has not been flushed yet.
-          const rect = event.currentTarget.getBoundingClientRect();
-          const position = event.clientY < rect.top + rect.height / 2 ? "before" : "after";
-          performDrop(
-            event,
-            collectionId,
-            folder,
-            position === "before" ? { beforeId: request.id } : { afterId: request.id },
-          );
-        }}
-        onClick={() => openRequest(collectionId, request)}
-      >
-        <span className={`wb-method !w-[42px] ${methodClass(request.method)}`}>
-          {request.method}
-        </span>
-        {isEditing ? (
-          <InlineRenameInput
-            value={editName}
-            onCommit={commitEditing}
-            onCancel={() => setEditingId(null)}
-            className="flex-1"
-            ariaLabel={t("shell.renameApi")}
-          />
-        ) : (
-          <span
-            className="min-w-0 flex-1 truncate"
-            onMouseDown={(event) => renameOnDoublePress(event, `req:${request.id}`, request.name)}
-            onDoubleClick={(event) => {
-              event.stopPropagation();
-              startEditing(`req:${request.id}`, request.name);
-            }}
-          >
-            {request.name}
-          </span>
-        )}
-        {count > 0 && (
-          <span className="wb-mini-badge" title={t("shell.caseCount", { count })}>{count}</span>
-        )}
-        <button
-          type="button"
-          className="wb-icon-btn !h-5 !w-5 opacity-0 group-hover:opacity-100"
-          title={t("shell.duplicateApi")}
-          aria-label={t("shell.duplicateApi")}
-          onClick={(event) => {
-            event.stopPropagation();
-            duplicateRequest(collectionId, request.id);
-          }}
-        >
-          <Copy className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          className="wb-icon-btn !h-5 !w-5 opacity-0 group-hover:opacity-100"
-          title={t("shell.deleteRequest")}
-          aria-label={t("shell.deleteRequest")}
-          onClick={(event) => {
-            event.stopPropagation();
-            deleteRequest(collectionId, request.id);
-          }}
-        >
-          <Trash2 className="h-3 w-3" />
-        </button>
-      </div>
-    );
+  const treeProps: TreeSharedProps = {
+    t,
+    collapsed,
+    setCollapsed,
+    editingId,
+    editName,
+    dragging,
+    insertHint,
+    dropTarget,
+    creatingFolder,
+    canDropIntoFolder,
+    setDragging,
+    setInsertHint,
+    setDropTarget,
+    clearDrag,
+    openTreeMenu,
+    performDrop,
+    openRequest,
+    commitEditing,
+    setEditingId,
+    renameOnDoublePress,
+    startEditing,
+    startCreatingFolder,
+    cancelCreatingFolder,
+    duplicateRequest,
+    deleteRequest,
+    getCaseCount: (requestId) => caseCountByRequest.get(requestId) ?? 0,
+    activeRequestId,
+    activeCaseId,
+    requestById,
+    runningCaseIds,
+    openTab,
+    syncCase,
+    runCase,
+    deleteCase,
   };
 
-  /** Recursive nested folder tree (Apifox 风格多级目录) with drop targets. */
-  const folderNode = (collectionId: string, node: FolderNode, depth: number): ReactNode => {
-    const collapsedFlag = collapsed[node.path] ?? false;
-    const key = dropKey(collectionId, node.path);
-    const isDropTarget = dropTarget === key && canDropIntoFolder(node.path);
-    const total = countFolder(node);
-    const isEditing = editingId === `folder:${collectionId}|${node.path}`;
-    const isDragging =
-      dragging?.kind === "folder" &&
-      dragging.collectionId === collectionId &&
-      dragging.path === node.path;
-    return (
-      <div key={node.path}>
-        <div
-          className={`wb-tree-folder group cursor-pointer ${isDropTarget ? "wb-drop-target" : ""} ${
-            isDragging ? "opacity-40" : ""
-          }`}
-          style={{ paddingLeft: 8 + depth * 14 }}
-          draggable={!isEditing}
-          title={t("shell.folderRowHint")}
-          onClick={() => {
-            // Do not collapse while the name is being edited on this row.
-            if (isEditing) return;
-            setCollapsed((current) => ({ ...current, [node.path]: !current[node.path] }));
-          }}
-          onDragStart={(event) => {
-            event.stopPropagation();
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("text/plain", node.path);
-            setDragging({ kind: "folder", collectionId, path: node.path });
-          }}
-          onDragEnd={clearDrag}
-          onContextMenu={(event) =>
-            openTreeMenu(event, { kind: "folder", collectionId, path: node.path })
-          }
-          onDragOver={(event) => {
-            if (!dragging) return;
-            // Always claim the event: dropping a folder on itself must not
-            // bubble to the collection root and look like "promote to root".
-            event.stopPropagation();
-            if (!canDropIntoFolder(node.path)) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-            setDropTarget(key);
-            setInsertHint(null);
-          }}
-          onDragLeave={(event) => {
-            if (event.currentTarget === event.target && dropTarget === key) setDropTarget(null);
-          }}
-          onDrop={(event) => performDrop(event, collectionId, node.path)}
-        >
-          {collapsedFlag ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-          <FolderOpen className="h-3 w-3" />
-          {isEditing ? (
-            <InlineRenameInput
-              value={editName}
-              onCommit={commitEditing}
-              onCancel={() => setEditingId(null)}
-              className="flex-1"
-              ariaLabel={t("shell.renameFolder")}
-            />
-          ) : (
-            <span
-              className="flex-1 truncate"
-              onMouseDown={(event) =>
-                renameOnDoublePress(event, `folder:${collectionId}|${node.path}`, node.name)
-              }
-              onDoubleClick={(event) => {
-                event.stopPropagation();
-                startEditing(`folder:${collectionId}|${node.path}`, node.name);
-              }}
-            >
-              {node.name}
-            </span>
-          )}
-          <button
-            type="button"
-            className="wb-icon-btn !h-4 !w-4 opacity-0 group-hover:opacity-100"
-            title={t("shell.newSubfolder")}
-            aria-label={t("shell.newSubfolder")}
-            onClick={(event) => {
-              event.stopPropagation();
-              startCreatingFolder(collectionId, node.path);
-            }}
-          >
-            <FolderPlus className="h-3 w-3" />
-          </button>
-          <span className="wb-mini-badge">{total}</span>
-        </div>
-        {!collapsedFlag && (
-          <>
-            {creatingFolder?.collectionId === collectionId &&
-              creatingFolder.parent === node.path &&
-              newFolderRow(depth + 1)}
-            {node.folders.map((child) => folderNode(collectionId, child, depth + 1))}
-            {node.requests.map((request) => requestRow(collectionId, request, true))}
-          </>
-        )}
-      </div>
-    );
-  };
 
-  const caseRow = (caseItem: ApiCase) => {
-    const stale = isCaseStale(caseItem, requestById.get(caseItem.requestId)?.request);
-    const running = runningCaseIds.includes(caseItem.id);
-    const run = caseItem.lastRun;
-    return (
-      <div
-        key={caseItem.id}
-        className={`wb-tree-row group ${activeCaseId === caseItem.id ? "active" : ""}`}
-        style={{ paddingLeft: 34 }}
-        title={caseItem.description || caseItem.name}
-        onClick={() => openTab({ kind: "case", id: caseItem.id })}
-      >
-        <span className="wb-mini-badge !text-[9px]">{caseItem.group}</span>
-        <span className="min-w-0 flex-1 truncate">{caseItem.name}</span>
-        {stale && (
-          <button
-            type="button"
-            className="wb-icon-btn !h-5 !w-5"
-            title={t("shell.caseStaleHint")}
-            aria-label={t("shell.syncFromApi")}
-            onClick={(event) => {
-              event.stopPropagation();
-              syncCase(caseItem.id);
-            }}
-          >
-            <RefreshCw className="h-3 w-3 text-amber-500" />
-          </button>
-        )}
-        <button
-          type="button"
-          className={`wb-icon-btn !h-5 !w-5 opacity-0 group-hover:opacity-100 ${running ? "!opacity-100" : ""}`}
-          title={t("shell.runCase")}
-          aria-label={t("shell.runCase")}
-          onClick={(event) => {
-            event.stopPropagation();
-            void runCase(caseItem.id);
-          }}
-        >
-          <Play className={`h-3 w-3 ${running ? "animate-pulse text-brand-500" : ""}`} />
-        </button>
-        <button
-          type="button"
-          className="wb-icon-btn !h-5 !w-5 opacity-0 group-hover:opacity-100"
-          title={t("shell.deleteCase")}
-          aria-label={t("shell.deleteCase")}
-          onClick={(event) => {
-            event.stopPropagation();
-            deleteCase(caseItem.id);
-          }}
-        >
-          <Trash2 className="h-3 w-3" />
-        </button>
-        {run && (
-          <span className={caseResultClass(run.ok, run.failed > 0)} title={t("shell.caseStatus", { status: run.status ?? "ERR", timeMs: run.timeMs })}>
-            {run.ok ? t("shell.pass") : run.failed > 0 ? t("shell.failedCount", { count: run.failed }) : run.status ?? "ERR"}
-          </span>
-        )}
-      </div>
-    );
-  };
 
   return (
     <aside className="wb-sidebar">
@@ -1058,9 +708,19 @@ export function Sidebar({ view }: { view: SideView }) {
                     <>
                       {creatingFolder?.collectionId === group.id &&
                         creatingFolder.parent === "" &&
-                        newFolderRow(0)}
-                      {group.loose.map((request) => requestRow(group.id, request, false))}
-                      {group.folders.map((node) => folderNode(group.id, node, 0))}
+                        <NewFolderRow
+                          depth={0}
+                          t={t}
+                          editName={editName}
+                          commitEditing={commitEditing}
+                          cancelCreatingFolder={cancelCreatingFolder}
+                        />}
+                      {group.loose.map((request) => (
+                        <RequestRow key={request.id} {...treeProps} collectionId={group.id} request={request} indented={false} />
+                      ))}
+                      {group.folders.map((node) => (
+                        <FolderNodeRow key={node.path} {...treeProps} collectionId={group.id} node={node} depth={0} />
+                      ))}
                       {group.loose.length === 0 && group.folders.length === 0 && (
                         <p className="px-6 py-2 text-2xs text-ink-faint">
                           {needle ? t("shell.noMatchApi") : t("shell.emptyCollectionHint")}
@@ -1094,7 +754,7 @@ export function Sidebar({ view }: { view: SideView }) {
                       <span className="min-w-0 flex-1 truncate">{base?.request.name ?? t("shell.deletedApi")}</span>
                       <span className="wb-mini-badge">{items.length}</span>
                     </div>
-                    {items.map(caseRow)}
+                    {items.map((item) => <CaseRow key={item.id} {...treeProps} caseItem={item} />)}
                   </div>
                 );
               })

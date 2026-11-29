@@ -1,17 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Braces,
   ChevronDown,
   Download,
-  Eye,
-  EyeOff,
   Lock,
   Play,
   Radio,
   Save,
   Square,
-  Wand2,
 } from "lucide-react";
 import {
   missingVariables,
@@ -22,14 +19,10 @@ import {
 import { collectVariableSuggestions } from "../lib/variables.ts";
 import { applyBulkEdit, type BulkMode, type BulkRow, type CaseStyle } from "../lib/bulkParams.ts";
 import { emptyDoc, emptyParamMeta } from "../lib/defaults.ts";
-import { api } from "../lib/api";
 import {
   defaultAuth,
   validateAuth,
-  generatePkcePair,
-  buildAuthorizeUrl,
   type AuthType,
-  type OAuth2Auth,
 } from "../lib/authProviders";
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
@@ -37,535 +30,33 @@ import {
   HTTP_METHODS,
   type AssertionSpec,
   type AuthSpec,
-  type BinaryBody,
   type BodySpec,
-  type FormDataBody,
   type FormPart,
-  type GraphQLBody,
   type HttpMethod,
   type KeyValue,
   type ParamMeta,
   type StreamMode,
 } from "../types";
 import { AssertionEditor } from "./AssertionEditor";
-import { BinaryEditor } from "./BinaryEditor";
 import { BulkEditModal } from "./BulkEditModal";
-import { FormDataEditor } from "./FormDataEditor";
 import { KeyValueTable } from "./KeyValueTable";
 import { ScriptEditor } from "./ScriptEditor";
 import { VariableInput } from "./VariableInput";
-import { Badge, Button, Select, inputClass } from "./ui";
-
-type EditorTab =
-  | "params"
-  | "headers"
-  | "body"
-  | "auth"
-  | "pre"
-  | "post"
-  | "assertions"
-  | "settings";
-
-type BulkTarget = "query" | "headers" | "formUrlEncoded" | "formData";
-
-const BULK_TITLES: Record<BulkTarget, string> = {
-  query: "request.editor.bulk.query",
-  headers: "request.editor.bulk.headers",
-  formUrlEncoded: "request.editor.bulk.formUrlEncoded",
-  formData: "request.editor.bulk.formData",
-};
-
-const BODY_TYPES: { value: BodySpec["type"]; label: string }[] = [
-  { value: "none", label: "none" },
-  { value: "json", label: "JSON" },
-  { value: "raw", label: "Raw" },
-  { value: "formUrlEncoded", label: "x-www-form-urlencoded" },
-  { value: "formData", label: "form-data" },
-  { value: "binary", label: "Binary" },
-  { value: "graphql", label: "GraphQL" },
-];
-
-const LABEL_CLASS = "wb-label";
-const enabledCount = (items: KeyValue[]) =>
-  items.filter((item) => item.enabled && item.key.trim()).length;
-
-const STREAM_MODES: { value: StreamMode; labelKey: string; hintKey: string }[] = [
-  {
-    value: "auto",
-    labelKey: "request.editor.stream.auto",
-    hintKey: "request.editor.stream.auto.hint",
-  },
-  {
-    value: "on",
-    labelKey: "request.editor.stream.on",
-    hintKey: "request.editor.stream.on.hint",
-  },
-  {
-    value: "off",
-    labelKey: "request.editor.stream.off",
-    hintKey: "request.editor.stream.off.hint",
-  },
-];
-
-const HTTP_VERSIONS: { value: "auto" | "http1" | "http2" | "http3"; labelKey?: string; label?: string }[] = [
-  { value: "auto", labelKey: "request.editor.httpVersion.auto" },
-  { value: "http1", label: "HTTP/1.1" },
-  { value: "http2", label: "HTTP/2" },
-  { value: "http3", label: "HTTP/3" },
-];
-
-const OAUTH_GRANTS: { value: string; labelKey: string }[] = [
-  { value: "authorizationCode", labelKey: "request.editor.oauth.grant.authorizationCode" },
-  { value: "clientCredentials", labelKey: "request.editor.oauth.grant.clientCredentials" },
-  { value: "password", labelKey: "request.editor.oauth.grant.password" },
-  { value: "implicit", labelKey: "request.editor.oauth.grant.implicit" },
-];
-
-const OAUTH_CLIENT_AUTH: { value: string; labelKey: string }[] = [
-  { value: "body", labelKey: "request.editor.oauth.clientAuth.body" },
-  { value: "basic", labelKey: "request.editor.oauth.clientAuth.basic" },
-];
-
-const MIN_TLS_VERSIONS: { value: string; label: string }[] = [
-  { value: "1.2", label: "TLS 1.2" },
-  { value: "1.3", label: "TLS 1.3" },
-];
-
-// 这三类鉴权的字段与 types.ts 新增的 AuthSpec 变体一一对应。用宽松的本地
-// 接口描述，避免与并行落地中的具体类型签名强耦合；写回时统一断言。
-interface OAuth2Draft {
-  type: "oauth2";
-  grant: string;
-  authUrl: string;
-  tokenUrl: string;
-  clientId: string;
-  clientSecret: string;
-  scope: string;
-  audience: string;
-  redirectUri: string;
-  state: string;
-  username: string;
-  password: string;
-  pkce: boolean;
-  codeVerifier: string;
-  code: string;
-  accessToken: string;
-  refreshToken: string;
-  tokenType: string;
-  expiresAt: number | string;
-  tokenPrefix: string;
-  clientAuth: string;
-}
-
-interface AwsSigV4Draft {
-  type: "awsSigV4";
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken: string;
-  region: string;
-  service: string;
-  signQuery: boolean;
-  expiresIn: number;
-  unsignedPayload: boolean;
-}
-
-interface MtlsDraft {
-  type: "mtls";
-  certPem: string;
-  keyPem: string;
-  caPem: string;
-  p12Base64: string;
-  passphrase: string;
-  minTlsVersion: string;
-  serverName: string;
-}
-
-type FieldChange<T> = (patch: Partial<T>) => void;
-
-function AuthField({
-  label,
-  children,
-  full = false,
-}: {
-  label: string;
-  children: ReactNode;
-  full?: boolean;
-}) {
-  return (
-    <div className={full ? "wb-auth-field-full" : ""}>
-      <label className={LABEL_CLASS}>{label}</label>
-      {children}
-    </div>
-  );
-}
-
-function AuthTextField({
-  label,
-  value,
-  onChange,
-  placeholder,
-  password = false,
-  mono = false,
-  full = false,
-}: {
-  label: string;
-  value: string;
-  onChange: (next: string) => void;
-  placeholder?: string;
-  password?: boolean;
-  mono?: boolean;
-  full?: boolean;
-}) {
-  return (
-    <div className={full ? "wb-auth-field-full" : ""}>
-      <label className={LABEL_CLASS}>{label}</label>
-      <input
-        className={mono ? `${inputClass} font-mono` : inputClass}
-        type={password ? "password" : "text"}
-        value={value ?? ""}
-        placeholder={placeholder}
-        aria-label={label}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </div>
-  );
-}
-
-function OAuth2Panel({
-  value,
-  onChange,
-}: {
-  value: OAuth2Draft;
-  onChange: FieldChange<OAuth2Draft>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [hint, setHint] = useState("");
-  const t = useT();
-  const isAuthCode = value.grant === "authorizationCode";
-  const isImplicit = value.grant === "implicit";
-  const isPassword = value.grant === "password";
-  const hasToken = !!value.accessToken;
-
-  const expiresText = (() => {
-    const raw = value.expiresAt;
-    if (raw === undefined || raw === null || raw === "" || raw === 0) return t("request.editor.oauth.expiresUnknown");
-    const n = typeof raw === "number" ? raw : Number(raw);
-    if (!Number.isFinite(n) || n <= 0) return String(raw);
-    const ms = n < 1e12 ? n * 1000 : n;
-    try {
-      return new Date(ms).toLocaleString("zh-CN", { hour12: false });
-    } catch {
-      return String(raw);
-    }
-  })();
-
-  const authorize = async (patch: Partial<OAuth2Draft>) => {
-    setBusy(true);
-    setError("");
-    setHint("");
-    try {
-      const result = await api.oauth2Authorize({ ...value, ...patch } as OAuth2Auth);
-      if (result && typeof result === "object") {
-        onChange(result as Partial<OAuth2Draft>);
-      }
-      setHint(t("request.editor.oauth.hint.authorized"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("request.editor.oauth.error.authorize"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const openAuthorize = async () => {
-    setError("");
-    setHint("");
-    try {
-      const pair = await generatePkcePair();
-      const verifier = pair.verifier;
-      const challenge = pair.challenge;
-      const state =
-        globalThis.crypto?.randomUUID?.() ??
-        `st_${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
-      const config = { ...value, codeVerifier: verifier, state };
-      onChange({ codeVerifier: verifier, state });
-      const url = buildAuthorizeUrl(config as OAuth2Auth, state, challenge);
-      void api.openUrl(String(url));
-      setHint(t("request.editor.oauth.hint.browser"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("request.editor.oauth.error.openBrowser"));
-    }
-  };
-
-  return (
-    <div className="space-y-3">
-      <div className="wb-auth-grid">
-        <AuthField label={t("request.editor.oauth.label.grant")}>
-          <Select value={value.grant} onChange={(event) => onChange({ grant: event.target.value })}>
-            {OAUTH_GRANTS.map((item) => (
-              <option key={item.value} value={item.value}>{t(item.labelKey)}</option>
-            ))}
-          </Select>
-        </AuthField>
-        <AuthField label={t("request.editor.oauth.label.clientAuth")}>
-          <Select
-            value={value.clientAuth}
-            onChange={(event) => onChange({ clientAuth: event.target.value })}
-          >
-            {OAUTH_CLIENT_AUTH.map((item) => (
-              <option key={item.value} value={item.value}>{t(item.labelKey)}</option>
-            ))}
-          </Select>
-        </AuthField>
-        <AuthTextField
-          label={t("request.editor.oauth.label.authUrl")}
-          value={value.authUrl}
-          onChange={(authUrl) => onChange({ authUrl })}
-          placeholder="https://idp.example.com/oauth2/authorize"
-          full
-        />
-        <AuthTextField
-          label={t("request.editor.oauth.label.tokenUrl")}
-          value={value.tokenUrl}
-          onChange={(tokenUrl) => onChange({ tokenUrl })}
-          placeholder="https://idp.example.com/oauth2/token"
-          full
-        />
-        <AuthTextField label="Client ID" value={value.clientId} onChange={(clientId) => onChange({ clientId })} />
-        <AuthTextField
-          label="Client Secret"
-          value={value.clientSecret}
-          onChange={(clientSecret) => onChange({ clientSecret })}
-          password
-        />
-        <AuthTextField label={t("request.editor.oauth.label.scope")} value={value.scope} onChange={(scope) => onChange({ scope })} placeholder="openid profile" />
-        <AuthTextField label={t("request.editor.oauth.label.audience")} value={value.audience} onChange={(audience) => onChange({ audience })} />
-        <AuthTextField
-          label={t("request.editor.oauth.label.redirectUri")}
-          value={value.redirectUri}
-          onChange={(redirectUri) => onChange({ redirectUri })}
-          placeholder="http://127.0.0.1/callback"
-          full
-        />
-        <AuthTextField label={t("request.editor.oauth.label.tokenPrefix")} value={value.tokenPrefix} onChange={(tokenPrefix) => onChange({ tokenPrefix })} placeholder="Bearer" />
-        {isPassword && (
-          <>
-            <AuthTextField label={t("request.editor.oauth.label.username")} value={value.username} onChange={(username) => onChange({ username })} />
-            <AuthTextField label={t("request.editor.oauth.label.password")} value={value.password} onChange={(password) => onChange({ password })} password />
-          </>
-        )}
-      </div>
-
-      <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-soft">
-        <input
-          type="checkbox"
-          className="accent-brand-500"
-          checked={!!value.pkce}
-          onChange={(event) => onChange({ pkce: event.target.checked })}
-        />
-        {t("request.editor.oauth.pkce")}
-      </label>
-
-      {hasToken && (
-        <div className="wb-auth-help">
-          {t("request.editor.oauth.tokenInfo", {
-            type: value.tokenType
-              ? t("request.editor.oauth.tokenTypeSuffix", { type: value.tokenType })
-              : "",
-            expires: expiresText,
-          })}
-          {value.refreshToken ? t("request.editor.oauth.hasRefresh") : ""}
-          {t("request.editor.oauth.tokenLocalOnly")}
-        </div>
-      )}
-
-      <div className="wb-auth-actions">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={busy}
-          onClick={() => (isAuthCode || isImplicit ? void openAuthorize() : void authorize({}))}
-        >
-          {busy ? t("request.editor.oauth.busy") : t("request.editor.oauth.getToken")}
-        </Button>
-        {isAuthCode && (
-          <Button
-            size="sm"
-            disabled={busy || !value.code?.trim()}
-            onClick={() => void authorize({ code: value.code })}
-          >
-            {t("request.editor.oauth.exchange")}
-          </Button>
-        )}
-      </div>
-
-      {isAuthCode && (
-        <AuthTextField
-          label={t("request.editor.oauth.label.code")}
-          value={value.code}
-          onChange={(code) => onChange({ code })}
-          placeholder={t("request.editor.oauth.placeholder.code")}
-          full
-        />
-      )}
-
-      {hint && <p className="wb-auth-help">{hint}</p>}
-      {error && <div className="wb-auth-error">{error}</div>}
-
-      <p className="wb-auth-help">
-        {t("request.editor.oauth.help")}
-      </p>
-    </div>
-  );
-}
-
-function AwsSigV4Panel({
-  value,
-  onChange,
-}: {
-  value: AwsSigV4Draft;
-  onChange: FieldChange<AwsSigV4Draft>;
-}) {
-  const t = useT();
-  return (
-    <div className="space-y-3">
-      <div className="wb-auth-grid">
-        <AuthTextField label="Access Key ID" value={value.accessKeyId} onChange={(accessKeyId) => onChange({ accessKeyId })} />
-        <AuthTextField
-          label="Secret Access Key"
-          value={value.secretAccessKey}
-          onChange={(secretAccessKey) => onChange({ secretAccessKey })}
-          password
-        />
-        <AuthTextField
-          label={t("request.editor.aws.label.sessionToken")}
-          value={value.sessionToken}
-          onChange={(sessionToken) => onChange({ sessionToken })}
-          password
-        />
-        <AuthTextField label="Region" value={value.region} onChange={(region) => onChange({ region })} placeholder="us-east-1" />
-        <AuthTextField label="Service" value={value.service} onChange={(service) => onChange({ service })} placeholder="execute-api / s3" />
-        <AuthField label={t("request.editor.aws.label.expiresIn")}>
-          <input
-            className={inputClass}
-            type="number"
-            min={1}
-            value={value.expiresIn ?? 3600}
-            aria-label={t("request.editor.aws.expiresIn.aria")}
-            onChange={(event) => onChange({ expiresIn: Number(event.target.value) })}
-          />
-        </AuthField>
-      </div>
-      <div className="flex flex-wrap items-center gap-4">
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-soft">
-          <input
-            type="checkbox"
-            className="accent-brand-500"
-            checked={!!value.signQuery}
-            onChange={(event) => onChange({ signQuery: event.target.checked })}
-          />
-          {t("request.editor.aws.signQuery")}
-        </label>
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-soft">
-          <input
-            type="checkbox"
-            className="accent-brand-500"
-            checked={!!value.unsignedPayload}
-            onChange={(event) => onChange({ unsignedPayload: event.target.checked })}
-          />
-          {t("request.editor.aws.unsignedPayload")}
-        </label>
-      </div>
-      <p className="wb-auth-help">
-        {t("request.editor.aws.help")}
-      </p>
-    </div>
-  );
-}
-
-function MtlsPanel({
-  value,
-  onChange,
-}: {
-  value: MtlsDraft;
-  onChange: FieldChange<MtlsDraft>;
-}) {
-  const t = useT();
-  const pick = async (field: "certPem" | "keyPem" | "caPem") => {
-    try {
-      const file = await api.pickAndReadText();
-      if (file?.content) onChange({ [field]: file.content } as Partial<MtlsDraft>);
-    } catch {
-      // 用户取消选择或读取失败：保持原值，不写日志、不展示凭据内容。
-    }
-  };
-
-  const pemField = (label: string, field: "certPem" | "keyPem" | "caPem", placeholder: string) => (
-    <AuthField label={label} full>
-      <div className="mb-1 flex justify-end">
-        <button
-          type="button"
-          className="wb-chip !h-6 !px-2 !text-[10px]"
-          onClick={() => void pick(field)}
-        >
-          {t("request.editor.mtls.pickFile")}
-        </button>
-      </div>
-      <textarea
-        className={`${inputClass} wb-auth-textarea`}
-        value={value[field] ?? ""}
-        placeholder={placeholder}
-        aria-label={label}
-        spellCheck={false}
-        onChange={(event) => onChange({ [field]: event.target.value } as Partial<MtlsDraft>)}
-      />
-    </AuthField>
-  );
-
-  return (
-    <div className="space-y-3">
-      <div className="wb-auth-grid">
-        {pemField(t("request.editor.mtls.label.certPem"), "certPem", "-----BEGIN CERTIFICATE-----")}
-        {pemField(t("request.editor.mtls.label.keyPem"), "keyPem", "-----BEGIN PRIVATE KEY-----")}
-        {pemField(t("request.editor.mtls.label.caPem"), "caPem", "-----BEGIN CERTIFICATE-----")}
-        <AuthTextField
-          label={t("request.editor.mtls.label.passphrase")}
-          value={value.passphrase}
-          onChange={(passphrase) => onChange({ passphrase })}
-          password
-        />
-        <AuthField label={t("request.editor.mtls.label.minTls")}>
-          <Select
-            value={value.minTlsVersion ?? "1.2"}
-            onChange={(event) => onChange({ minTlsVersion: event.target.value })}
-          >
-            {MIN_TLS_VERSIONS.map((item) => (
-              <option key={item.value} value={item.value}>{item.label}</option>
-            ))}
-          </Select>
-        </AuthField>
-        <AuthTextField
-          label={t("request.editor.mtls.label.serverName")}
-          value={value.serverName}
-          onChange={(serverName) => onChange({ serverName })}
-        />
-        <AuthField label={t("request.editor.mtls.label.p12")} full>
-          <textarea
-            className={`${inputClass} wb-auth-textarea`}
-            value={value.p12Base64 ?? ""}
-            placeholder={t("request.editor.mtls.placeholder.p12")}
-            aria-label="PKCS#12 Base64"
-            spellCheck={false}
-            onChange={(event) => onChange({ p12Base64: event.target.value })}
-          />
-        </AuthField>
-      </div>
-      <p className="wb-auth-help">
-        {t("request.editor.mtls.help")}
-      </p>
-    </div>
-  );
-}
+import { Badge, Select, inputClass } from "./ui";
+import { AwsSigV4Panel, MtlsPanel, OAuth2Panel } from "./requestEditor/authPanels";
+import { BodyEditor } from "./requestEditor/BodyEditor";
+import { SettingsPanel } from "./requestEditor/SettingsPanel";
+import {
+  BULK_TITLES,
+  LABEL_CLASS,
+  STREAM_MODES,
+  enabledCount,
+  type AwsSigV4Draft,
+  type BulkTarget,
+  type EditorTab,
+  type MtlsDraft,
+  type OAuth2Draft,
+} from "./requestEditor/shared";
 
 export function RequestEditor() {
   const t = useT();
@@ -1166,233 +657,21 @@ export function RequestEditor() {
         )}
 
         {tab === "body" && (
-          <div className="space-y-3">
-            <div className="wb-segment">
-              {BODY_TYPES.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={body.type === option.value ? "active" : ""}
-                  onClick={() => {
-                    if (option.value === "json") setBody({ type: "json", content: "" });
-                    else if (option.value === "raw")
-                      setBody({ type: "raw", content: "", contentType: "text/plain" });
-                    else if (option.value === "formUrlEncoded")
-                      setBody({ type: "formUrlEncoded", items: [] });
-                    else if (option.value === "formData")
-                      setBody({ type: "formData", items: [] });
-                    else if (option.value === "binary")
-                      setBody({ type: "binary", data: "", fileName: "", contentType: "" });
-                    else if (option.value === "graphql")
-                      setBody({ type: "graphql", query: "", variables: "" });
-                    else setBody({ type: "none" });
-                  }}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
-            {body.type === "none" && (
-              <p className="wb-hint !py-8 text-center">{t("request.editor.body.none")}</p>
-            )}
-
-            {(body.type === "json" || body.type === "raw") && (
-              <>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-2xs text-ink-faint">
-                    {body.type === "json"
-                      ? "application/json; charset=utf-8"
-                      : body.contentType || "text/plain"}
-                  </span>
-                  {body.type === "json" && (
-                    <button
-                      type="button"
-                      className="wb-chip !h-6 !px-2 !text-[10px]"
-                      disabled={jsonError !== null || !body.content.trim()}
-                      onClick={formatJson}
-                    >
-                      <Wand2 className="h-3 w-3" />
-                      {t("request.editor.body.formatJson")}
-                    </button>
-                  )}
-                  {jsonError && (
-                    <Badge tone="warning">
-                      <Braces className="mr-1 h-3 w-3" />
-                      {t("request.editor.body.jsonHint")}
-                    </Badge>
-                  )}
-                </div>
-                {body.type === "raw" && (
-                  <div className="max-w-sm">
-                    <label className={LABEL_CLASS}>Content-Type</label>
-                    <VariableInput
-                      className={`${inputClass} font-mono`}
-                      value={body.contentType}
-                      suggestions={suggestions}
-                      ariaLabel="Content-Type"
-                      onChange={(contentType) =>
-                        setBody({ type: "raw", content: body.content, contentType })
-                      }
-                    />
-                  </div>
-                )}
-                <div className="wb-script-main !h-52">
-                  <VariableInput
-                    multiline
-                    className="wb-code scrollbar-thin"
-                    value={body.content}
-                    suggestions={suggestions}
-                    spellCheck={false}
-                    placeholder={body.type === "json" ? '{\n  "key": "value"\n}' : t("request.editor.body.rawPlaceholder")}
-                    ariaLabel={t("request.editor.body.aria")}
-                    onChange={(content) =>
-                      body.type === "json"
-                        ? setBody({ type: "json", content })
-                        : setBody({ type: "raw", content, contentType: body.contentType })
-                    }
-                  />
-                </div>
-                {jsonError && <p className="text-2xs text-amber-700">{jsonError}</p>}
-              </>
-            )}
-
-            {body.type === "formUrlEncoded" && (
-              <KeyValueTable
-                items={body.items}
-                onChange={(items) => setBody({ type: "formUrlEncoded", items })}
-                keyPlaceholder="request.editor.body.form.keyPlaceholder"
-                valuePlaceholder="request.editor.body.form.valuePlaceholder"
-                suggestions={suggestions}
-                onBulkEdit={() => setBulkTarget("formUrlEncoded")}
-              />
-            )}
-
-            {body.type === "formData" && (
-              <FormDataEditor
-                items={(body as FormDataBody).items}
-                onChange={(items) => setBody({ type: "formData", items })}
-                suggestions={suggestions}
-                onBulkEdit={() => setBulkTarget("formData")}
-              />
-            )}
-
-            {body.type === "binary" && (
-              <BinaryEditor
-                body={body as BinaryBody}
-                onChange={(next) => setBody(next)}
-              />
-            )}
-
-            {body.type === "graphql" && (
-              <div className="space-y-3">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className={LABEL_CLASS}>Query</label>
-                    <button
-                      type="button"
-                      className="wb-chip !h-6 !px-2 !text-[10px]"
-                      title={t("request.editor.graphql.introspect.title")}
-                      disabled={introspecting}
-                      onClick={() => (introspectionSchema ? clearIntrospection() : void introspect())}
-                    >
-                      <Wand2 className="h-3 w-3" />
-                      {introspecting
-                        ? t("request.editor.graphql.introspecting")
-                        : introspectionSchema
-                          ? t("request.editor.graphql.collapse")
-                          : t("request.editor.graphql.fetch")}
-                    </button>
-                  </div>
-                  <div className="wb-script-main !h-44">
-                    <VariableInput
-                      multiline
-                      className="wb-code scrollbar-thin"
-                      value={(body as GraphQLBody).query}
-                      suggestions={suggestions}
-                      spellCheck={false}
-                      placeholder={"query {\n  user(id: 1) {\n    name\n  }\n}"}
-                      ariaLabel={t("request.editor.graphql.query.aria")}
-                      onChange={(query) =>
-                        setBody({
-                          type: "graphql",
-                          query,
-                          variables: (body as GraphQLBody).variables,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-                {introspectionError && (
-                  <p className="text-xs text-red-500">{introspectionError}</p>
-                )}
-                {introspectionSchema && (
-                  <div className="max-h-60 overflow-y-auto rounded-md border border-surface-border bg-surface p-2.5">
-                    <p className="mb-1.5 text-2xs text-ink-faint">
-                      Schema 大纲 · Query: <span className="font-mono">{introspectionSchema.queryType}</span>
-                      {introspectionSchema.mutationType && (
-                        <>
-                          {" · "}
-                          Mutation: <span className="font-mono">{introspectionSchema.mutationType}</span>
-                        </>
-                      )}
-                    </p>
-                    {introspectionSchema.types.map((type) => (
-                      <div key={type.name} className="mb-2">
-                        <div className="font-mono text-xs font-semibold text-ink">
-                          {type.name}
-                          <span className="ml-1.5 text-2xs font-normal text-ink-faint">{type.kind}</span>
-                        </div>
-                        <div className="ml-3 border-l border-surface-border pl-2.5">
-                          {type.fields.map((field) => (
-                            <div key={field.name} className="font-mono text-2xs text-ink-soft">
-                              {field.name}
-                              {field.args.length > 0 && (
-                                <span className="text-ink-faint">
-                                  ({field.args.map((arg) => `${arg.name}: ${arg.type}`).join(", ")})
-                                </span>
-                              )}
-                              <span className="text-brand-600">: {field.type}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div>
-                  <label className={LABEL_CLASS}>{t("request.editor.graphql.variables.label")}</label>
-                  <div className="wb-script-main !h-28">
-                    <VariableInput
-                      multiline
-                      className="wb-code scrollbar-thin"
-                      value={(body as GraphQLBody).variables}
-                      suggestions={suggestions}
-                      spellCheck={false}
-                      placeholder={'{\n  "id": 1\n}'}
-                      ariaLabel={t("request.editor.graphql.variables.aria")}
-                      onChange={(variables) =>
-                        setBody({
-                          type: "graphql",
-                          query: (body as GraphQLBody).query,
-                          variables,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-                <p className="wb-hint">
-                  {t("request.editor.graphql.hint.1")}{" "}
-                  <code className="font-mono">application/json</code>{" "}
-                  {t("request.editor.graphql.hint.2")}{" "}
-                  <code className="font-mono">{"{ query, variables }"}</code>
-                  {t("request.editor.graphql.hint.3")}
-                  <code className="font-mono">{"{{VAR}}"}</code>{" "}
-                  {t("request.editor.graphql.hint.4")}
-                </p>
-              </div>
-            )}
-          </div>
+          <BodyEditor
+            t={t}
+            body={body}
+            setBody={setBody}
+            suggestions={suggestions}
+            jsonError={jsonError}
+            formatJson={formatJson}
+            introspecting={introspecting}
+            introspectionSchema={introspectionSchema}
+            introspectionError={introspectionError}
+            introspect={introspect}
+            clearIntrospection={clearIntrospection}
+            onBulkEdit={setBulkTarget}
+            inputClass={inputClass}
+          />
         )}
 
         {tab === "auth" && (
@@ -1609,142 +888,19 @@ export function RequestEditor() {
         )}
 
         {tab === "settings" && (
-          <div className="max-w-3xl space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={LABEL_CLASS}>{t("request.editor.settings.description.label")}</label>
-                <input
-                  className={inputClass}
-                  value={draft.description ?? ""}
-                  placeholder={t("request.editor.settings.description.placeholder")}
-                  onChange={(event) => setDraft({ description: event.target.value })}
-                />
-              </div>
-              <div>
-                <label className={LABEL_CLASS}>{t("request.editor.settings.folder.label")}</label>
-                <input
-                  className={inputClass}
-                  value={draft.folder ?? ""}
-                  placeholder={t("request.editor.settings.folder.placeholder")}
-                  onChange={(event) => setDraft({ folder: event.target.value })}
-                />
-              </div>
-            </div>
-
-            <div className="border-t border-surface-border pt-4">
-              <div className="mb-1.5 flex items-center gap-2">
-                <label className={`${LABEL_CLASS} !mb-0`}>{t("request.editor.settings.httpVersion.label")}</label>
-                <span className="wb-tone wb-tone-muted">{t("request.editor.settings.perRequest.override")}</span>
-              </div>
-              <div className="wb-segment !flex-wrap">
-                {HTTP_VERSIONS.map((version) => (
-                  <button
-                    key={version.value}
-                    type="button"
-                    className={(draft.httpVersion ?? "auto") === version.value ? "active" : ""}
-                    onClick={() => setDraft({ httpVersion: version.value })}
-                  >
-                    {version.labelKey ? t(version.labelKey) : version.label}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-2 text-[10.5px] leading-relaxed text-ink-faint">
-                {t("request.editor.settings.httpVersion.hint")}
-              </p>
-              <div className="wb-hint mt-2">
-                {t("request.editor.settings.http3.hint")}
-              </div>
-            </div>
-
-            <div className="border-t border-surface-border pt-4">
-              <div className="mb-1.5 flex items-center gap-2">
-                <label className={`${LABEL_CLASS} !mb-0`}>{t("request.editor.settings.stream.label")}</label>
-                <span className="wb-tone wb-tone-muted">{t("request.editor.settings.perRequest")}</span>
-              </div>
-              <div className="wb-segment !flex-wrap">
-                {STREAM_MODES.map((mode) => (
-                  <button
-                    key={mode.value}
-                    type="button"
-                    className={streamMode === mode.value ? "active" : ""}
-                    onClick={() => setDraft({ stream: mode.value })}
-                  >
-                    {t(mode.labelKey)}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-2 text-[10.5px] leading-relaxed text-ink-faint">
-                {t(STREAM_MODES.find((mode) => mode.value === streamMode)?.hintKey ?? "")}
-              </p>
-              <div className="wb-hint mt-2">
-                {t("request.editor.settings.stream.hint.1")}
-                <strong>{t("request.editor.settings.stream.hint.strong")}</strong>
-                {t("request.editor.settings.stream.hint.2")}
-                <code className="font-mono">node examples/sse-server.mjs</code>
-                {t("request.editor.settings.stream.hint.3")}
-              </div>
-            </div>
-
-            <div className="border-t border-surface-border pt-4">
-              <div className="mb-1.5 flex items-center gap-2">
-                <label className={`${LABEL_CLASS} !mb-0`}>
-                  {t("request.editor.settings.env.label", {
-                    name: activeEnvironment?.name ?? t("request.editor.settings.env.none"),
-                    count: Object.keys(variables).length,
-                  })}
-                </label>
-                <button
-                  type="button"
-                  className="wb-chip !h-6 !px-2 !text-[10px]"
-                  onClick={() => setShowVariableValues((current) => !current)}
-                >
-                  {showVariableValues ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                  {showVariableValues ? t("request.editor.settings.env.hide") : t("request.editor.settings.env.show")}
-                </button>
-                <button
-                  type="button"
-                  className="wb-chip !h-6 !px-2 !text-[10px]"
-                  onClick={() => setEnvironmentModalOpen(true)}
-                >
-                  {t("request.editor.settings.env.manage")}
-                </button>
-              </div>
-              <div className="overflow-hidden rounded-lg border border-surface-border">
-                <table className="wb-table">
-                  <tbody>
-                    {Object.entries(variables).map(([key, value]) => (
-                      <tr key={key}>
-                        <td className="!w-1/3 font-mono text-brand-600">{`{{${key}}}`}</td>
-                        <td className="font-mono">
-                          {showVariableValues ? value : "•".repeat(Math.min(12, Math.max(4, value.length)))}
-                        </td>
-                      </tr>
-                    ))}
-                    {Object.keys(variables).length === 0 && (
-                      <tr>
-                        <td colSpan={2} className="!py-4 text-center text-ink-faint">
-                          {t("request.editor.settings.env.empty")}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="wb-hint">
-              {t("request.editor.settings.summary", {
-                timeout: settings.timeoutSecs,
-                redirects: settings.followRedirects
-                  ? t("request.editor.settings.on")
-                  : t("request.editor.settings.off"),
-                tls: settings.verifyTls
-                  ? t("request.editor.settings.on")
-                  : t("request.editor.settings.off"),
-                script: settings.scriptTimeoutMs ?? 2000,
-              })}
-            </div>
-          </div>
+          <SettingsPanel
+            t={t}
+            draft={draft}
+            setDraft={setDraft}
+            streamMode={streamMode}
+            showVariableValues={showVariableValues}
+            setShowVariableValues={setShowVariableValues}
+            activeEnvironment={activeEnvironment}
+            variables={variables}
+            settings={settings}
+            setEnvironmentModalOpen={setEnvironmentModalOpen}
+            inputClass={inputClass}
+          />
         )}
       </div>
       </fieldset>

@@ -41,10 +41,39 @@ jobs:
             }
           '
 
-  build:
-    name: Build ${{ matrix.label }}
+  quality-gate:
+    name: Re-run quality gates before release
     needs: [verify-version]
     if: always() && (needs['verify-version'].result == 'success' || needs['verify-version'].result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: bun ci
+      - name: Contract / typecheck / lint / i18n
+        run: |
+          bun run contract:check
+          bun run typecheck
+          bun run lint
+          bun run i18n:check
+      - name: Unit tests
+        run: bun run test:unit
+      - name: Supply-chain gate
+        run: node scripts/supply-chain.mjs --ci --offline
+
+  build:
+    name: Build ${{ matrix.label }}
+    needs: [verify-version, quality-gate]
+    if: always() && (needs['verify-version'].result == 'success' || needs['verify-version'].result == 'skipped') && needs['quality-gate'].result == 'success'
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     env:

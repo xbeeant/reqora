@@ -1,0 +1,298 @@
+/**
+ * 极简 YAML 解析器：仅覆盖导入场景需要的常见子集（缩进映射、块列表、标量、
+ * 字面量/折叠块、流式 {} []）。不支持锚点/别名/多文档/复杂键，遇到解析不了的
+ * 结构直接抛带中文说明的 Error。
+ *
+ * 独立成模块供 OpenAPI / Insomnia / 测试资产导入器共用，无 transfer/ 内依赖。
+ */
+
+interface YLine {
+  line: number; // 原始行号（1 起）
+  indent: number;
+  content: string;
+}
+
+export function parseMinimalYaml(text: string): unknown {
+  const all: YLine[] = [];
+  const rawLines = text.split(/\r?\n/);
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const raw = rawLines[idx];
+    if (/^\s*---\s*(#.*)?$/.test(raw)) {
+      if (all.some((l) => l.content !== "")) break; // 第二个文档开始，忽略余下内容
+      continue;
+    }
+    if (/^\s*\.\.\.\s*$/.test(raw)) break;
+    const noIndent = raw.replace(/^[ ]+/, "");
+    const indent = raw.length - noIndent.length;
+    if (noIndent.includes("\t")) {
+      throw new Error(`YAML 解析失败：第 ${idx + 1} 行使用了 Tab 缩进，请改为空格缩进`);
+    }
+    const content = noIndent.replace(/\r$/, "");
+    if (content.trim() === "") continue;
+    if (content.trimStart().startsWith("#")) continue;
+    all.push({ line: idx + 1, indent, content });
+  }
+  const first = all[0];
+  if (!first) throw new Error("YAML 解析失败：没有可解析的内容");
+  const [value, next] = parseYamlBlock(all, 0, first.indent);
+  if (next < all.length) {
+    throw new Error(`YAML 解析失败：第 ${all[next].line} 行附近结构无法识别（缩进或语法有误）`);
+  }
+  return value;
+}
+
+function isDashItem(content: string): boolean {
+  return content === "-" || content.startsWith("- ");
+}
+
+function parseYamlBlock(items: YLine[], i: number, indent: number): [unknown, number] {
+  const line = items[i];
+  if (!line || line.indent < indent) return [null, i];
+  return isDashItem(line.content) ? parseYamlSeq(items, i, indent) : parseYamlMap(items, i, indent);
+}
+
+function parseYamlSeq(items: YLine[], i: number, indent: number): [unknown[], number] {
+  const out: unknown[] = [];
+  while (i < items.length && items[i].indent === indent && isDashItem(items[i].content)) {
+    const it = items[i];
+    const restOffset = it.content.length - it.content.slice(1).trimStart().length; // “-”+空格数
+    const rest = it.content.slice(restOffset);
+    if (rest.trim() === "") {
+      // “-” 后无内容：值为后续缩进的块
+      if (i + 1 < items.length && items[i + 1].indent > indent) {
+        const [v, ni] = parseYamlBlock(items, i + 1, items[i + 1].indent);
+        out.push(v);
+        i = ni;
+      } else {
+        out.push(null);
+        i++;
+      }
+      continue;
+    }
+    const innerIndent = indent + restOffset;
+    // 把 “- xxx” 重写为一个以 xxx 开头、缩进为 innerIndent 的行，再按块解析
+    const rewritten = items.slice();
+    rewritten[i] = { ...it, indent: innerIndent, content: rest };
+    const [v, ni] = parseYamlBlock(rewritten, i, innerIndent);
+    out.push(v);
+    i = ni;
+  }
+  return [out, i];
+}
+
+/** 找到 key 后的 “:”（冒号后必须是结尾或空格），返回冒号下标；找不到返回 -1。 */
+function findKeySeparator(s: string): number {
+  if (s.startsWith("'") || s.startsWith('"')) {
+    const quote = s[0];
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "\\" && quote === '"') i++;
+      else if (s[i] === quote) {
+        let j = i + 1;
+        while (j < s.length && s[j] === " ") j++;
+        return s[j] === ":" ? j : -1;
+      }
+    }
+    return -1;
+  }
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === ":" && (i + 1 === s.length || s[i + 1] === " ")) return i;
+  }
+  return -1;
+}
+
+function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string, unknown>, number] {
+  const out: Record<string, unknown> = {};
+  while (i < items.length) {
+    const it = items[i];
+    if (it.indent !== indent || isDashItem(it.content)) break;
+    const sep = findKeySeparator(it.content);
+    if (sep === -1) {
+      throw new Error(`YAML 解析失败：第 ${it.line} 行无法识别（缺少 “key:” 形式的冒号）`);
+    }
+    const rawKey = it.content.slice(0, sep).trim();
+    const key =
+      (rawKey.startsWith("'") && rawKey.endsWith("'")) || (rawKey.startsWith('"') && rawKey.endsWith('"'))
+        ? rawKey.slice(1, -1)
+        : rawKey;
+    const valueRaw = it.content.slice(sep + 1).trim();
+    i++;
+    if (valueRaw === "") {
+      if (i < items.length && items[i].indent > indent) {
+        const [v, ni] = parseYamlBlock(items, i, items[i].indent);
+        out[key] = v;
+        i = ni;
+      } else {
+        out[key] = null;
+      }
+    } else if (/^[|>][+-]?$/.test(valueRaw)) {
+      // 块标量：收集后续所有更深缩进的行
+      const parts: string[] = [];
+      while (i < items.length && items[i].indent > indent) {
+        parts.push(items[i].content);
+        i++;
+      }
+      out[key] = valueRaw.startsWith(">") ? parts.join(" ") : parts.join("\n");
+    } else {
+      out[key] = parseYamlScalar(valueRaw);
+    }
+  }
+  return [out, i];
+}
+
+function indexOfComment(s: string): number {
+  let quote: string | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = null;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+    } else if (c === "#" && (i === 0 || s[i - 1] === " ")) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function parseYamlScalar(input: string): unknown {
+  let s = input.trim();
+  if (s === "") return null;
+  if (s !== "''" && s !== '""' && s[0] !== "'" && s[0] !== '"') {
+    const cIdx = indexOfComment(s);
+    if (cIdx !== -1) s = s.slice(0, cIdx).trim();
+    if (s === "") return null;
+  }
+  if (s === "null" || s === "Null" || s === "~") return null;
+  if (s === "true" || s === "True") return true;
+  if (s === "false" || s === "False") return false;
+  if (/^[+-]?\d+$/.test(s)) return parseInt(s, 10);
+  if (/^[+-]?\d*\.\d+$/.test(s)) return parseFloat(s);
+  if (s === "[]") return [];
+  if (s === "{}") return {};
+  if (s[0] === "[" || s[0] === "{") return parseYamlFlow(s);
+  if (s.startsWith("'")) {
+    // 单引号：'' 转义为 '
+    let out = "";
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "'") {
+        if (s[i + 1] === "'") {
+          out += "'";
+          i++;
+          continue;
+        }
+        break;
+      }
+      out += s[i];
+    }
+    return out;
+  }
+  if (s.startsWith('"')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  return s;
+}
+
+/** 流式集合解析：{a: 1, b: [x, y]} / [1, 2, {k: v}]。 */
+function parseYamlFlow(input: string): unknown {
+  let i = 0;
+  const fail = (): Error => new Error(`YAML 解析失败：流式集合 “${input}” 语法有误`);
+  const skipWs = () => {
+    while (i < input.length && /\s/.test(input[i])) i++;
+  };
+  const parseKey = (): string => {
+    skipWs();
+    const c = input[i];
+    if (c === "'" || c === '"') {
+      i++;
+      const start = i;
+      while (i < input.length && input[i] !== c) i++;
+      const key = input.slice(start, i);
+      i++;
+      return key;
+    }
+    const start = i;
+    while (i < input.length && !/[:},\]]/.test(input[i])) i++;
+    return input.slice(start, i).trim();
+  };
+  const parseQuoted = (quote: string): string => {
+    i++;
+    let out = "";
+    while (i < input.length && input[i] !== quote) {
+      if (input[i] === "\\" && quote === '"' && i + 1 < input.length) {
+        out += input[i + 1];
+        i += 2;
+      } else {
+        out += input[i];
+        i++;
+      }
+    }
+    i++;
+    return out;
+  };
+  const parseValue = (): unknown => {
+    skipWs();
+    if (i >= input.length) throw fail();
+    const c = input[i];
+    if (c === "{") {
+      i++;
+      const obj: Record<string, unknown> = {};
+      skipWs();
+      if (input[i] === "}") {
+        i++;
+        return obj;
+      }
+      for (;;) {
+        const key = parseKey();
+        skipWs();
+        if (input[i] !== ":") throw fail();
+        i++;
+        obj[key] = parseValue();
+        skipWs();
+        if (input[i] === ",") {
+          i++;
+          continue;
+        }
+        if (input[i] === "}") {
+          i++;
+          return obj;
+        }
+        throw fail();
+      }
+    }
+    if (c === "[") {
+      i++;
+      const arr: unknown[] = [];
+      skipWs();
+      if (input[i] === "]") {
+        i++;
+        return arr;
+      }
+      for (;;) {
+        arr.push(parseValue());
+        skipWs();
+        if (input[i] === ",") {
+          i++;
+          continue;
+        }
+        if (input[i] === "]") {
+          i++;
+          return arr;
+        }
+        throw fail();
+      }
+    }
+    if (c === "'" || c === '"') return parseQuoted(c);
+    const start = i;
+    while (i < input.length && !/[,}\]]/.test(input[i])) i++;
+    return parseYamlScalar(input.slice(start, i));
+  };
+  const value = parseValue();
+  skipWs();
+  if (i < input.length) throw fail();
+  return value;
+}

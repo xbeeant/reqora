@@ -141,7 +141,15 @@ test("auto-decompression is disabled so the Content-Encoding chain survives", ()
 });
 
 test("workspace saves diff staged rows instead of deleting every table", () => {
-  const storage = source("../src-tauri/src/storage.rs");
+  // storage.rs 已拆为 facade + schema/snapshot/delta/store 子模块；
+  // 这里读取全部源码后再断言，使静态契约跟随模块布局而不是绑定单文件。
+  const storage = [
+    "../src-tauri/src/storage.rs",
+    "../src-tauri/src/storage/schema.rs",
+    "../src-tauri/src/storage/snapshot.rs",
+    "../src-tauri/src/storage/delta.rs",
+    "../src-tauri/src/storage/store.rs",
+  ].map(source).join("\n");
   assert.match(storage, /create_stage_tables/);
   assert.match(storage, /apply_staged_changes/);
   assert.match(storage, /ON CONFLICT\(id\) DO UPDATE SET/);

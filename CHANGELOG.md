@@ -4,6 +4,18 @@
 
 > **首个发布版本 0.0.1**，与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`server/build.gradle.kts` 四处保持一致。发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，下载与校验见发布页。
 
+## [Unreleased]
+
+### Added
+
+- 前端 Biome 静态检查（`bun run lint`）与 i18n 门禁接入 CI；Rust workspace 启用 Clippy 基线。
+- TS 与 Rust 模板解析共享 golden vectors 对称性测试，文档改为如实描述双实现边界（见 `docs/ARCHITECTURE.md`）。
+
+### Changed
+
+- 发布工作流在构建前重跑 contract / typecheck / lint / i18n / 单测 / 供应链门禁。
+- `src/lib/transfer.ts`、`src-tauri/src/storage.rs` 与四个巨型 React 组件按职责拆分，对外 API 不变。
+
 ## [0.0.1] - 2026-11-15
 
 Reqora 的首个可交付版本：一个本地优先、可自托管的多协议 API 工作台，把接口调试、用例回归、场景编排与协作同步收拢进同一个本地工作区。数据默认留在用户机器上，凭据进入本地保险库，不依赖任何外部服务即可完整使用。

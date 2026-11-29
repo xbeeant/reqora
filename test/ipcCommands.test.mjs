@@ -89,8 +89,16 @@ test("每个定义的 tauri command 都被注册，不留死命令", () => {
 
 test("设置页的快照上限命令确实存在且可调", () => {
   const api = read("src/lib/api.ts");
-  const storage = read("src-tauri/src/storage.rs");
+  // storage.rs 已按 schema/snapshot/delta/store 拆分；静态闭合检查必须
+  // 覆盖 facade 及其子模块，否则模块重构会被误判为功能丢失。
+  const storageSources = [
+    "src-tauri/src/storage.rs",
+    "src-tauri/src/storage/schema.rs",
+    "src-tauri/src/storage/snapshot.rs",
+    "src-tauri/src/storage/delta.rs",
+    "src-tauri/src/storage/store.rs",
+  ].map(read).join("\n");
   assert.match(api, /setWorkspaceLimit:\s*\(limit: number\)/);
-  assert.match(storage, /pub fn set_max_bytes\(&self, limit: u64\)/);
-  assert.match(storage, /max_bytes: AtomicUsize::new/);
+  assert.match(storageSources, /pub fn set_max_bytes\(&self, limit: u64\)/);
+  assert.match(storageSources, /max_bytes: AtomicUsize::new/);
 });

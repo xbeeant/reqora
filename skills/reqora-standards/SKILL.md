@@ -17,7 +17,8 @@ description: Reqora（驿）架构、分层、隐私/脱敏与测试约定。在
 
 ## 发送链（唯一真相源）
 
-- `reqora-core` 是**唯一**发送路径（变量解析、鉴权、代理、TLS、重定向、Cookie Jar、分段计时、响应解码）。桌面直接链接它；进程外通过 `reqora-send` sidecar（NDJSON）调用。CLI / MCP 复用 `src/lib/` —— 不存在第二份语义。
+- `reqora-core` 是**唯一发送路径**（变量解析、鉴权、代理、TLS、重定向、Cookie Jar、分段计时、响应解码）。桌面直接链接它；进程外通过 `reqora-send` sidecar（NDJSON）调用。CLI / MCP 复用 `src/lib/`。
+- 注意：模板解析、动态变量、请求预处理、SigV4 在 TS 与 Rust **各有一份镜像实现**（详见 `docs/ARCHITECTURE.md` 的"镜像实现"表）。发送链唯一 ≠ 所有语义唯一。改动镜像实现必须双侧同步，能写 golden vector 的写入 `test/fixtures/dual/` 并让两侧测试共读。
 - `src/lib/wireSpec.ts` 是唯一的 `RequestSpec` 构造出口（桌面 / CLI / MCP 共用）。
 
 ## 脱敏与隐私（关键）
@@ -35,7 +36,8 @@ description: Reqora（驿）架构、分层、隐私/脱敏与测试约定。在
 
 ## 测试（三套运行器）
 
-- 前端纯逻辑：`node --test test/*.test.mjs`（可直接 import `.ts`）。`bun run test`。
+- 前端纯逻辑：`bun run test`（由 `scripts/run-tests.mjs` 编排，显式传文件、带超时、排除 e2e；可直接 import `.ts`）。
+- 静态检查：`bun run lint`（Biome，error 阻断 / warn 可见）与 `bun run i18n:check`。
 - Rust：`cd src-tauri && cargo test --lib`（cwd 必须在 `src-tauri/` 内以加载 `.cargo/config.toml` 的 rustflags）。
 - 后端：JUnit + `node scripts/smoke.mjs`（需真实 MySQL + `.env`）。
 - CI 门禁：`bin/evidence.mjs` → `reqora.run.v1` 证据（确定性、可 diff、可 --gate）。`reqora.test.v1` 是测试资产包。

@@ -6,6 +6,9 @@ license = "MIT"
 description = "Headless NDJSON sidecar for reqora-core: lets the Node CLI / MCP server use the desktop HTTP sending chain."
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "reqora-send"
 path = "src/main.rs"

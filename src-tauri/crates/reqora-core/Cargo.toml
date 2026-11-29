@@ -6,6 +6,9 @@ license = "MIT"
 description = "Reqora request engine: the Tauri-free HTTP sending chain shared by the desktop app, the CLI and the MCP server."
 publish = false
 
+[lints]
+workspace = true
+
 # No `tauri`, no `tauri-build`, no build.rs: this crate compiles as a plain
 # rlib and can be linked by the desktop shell, a headless sidecar binary, or a
 # future CLI/web runner without pulling in WebView/IPC dependencies.

@@ -104,6 +104,9 @@ jobs:
       - name: Cargo tests
         shell: bash
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - name: Cargo clippy
+        shell: bash
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
 
   backend:
     name: Backend (Gradle + real MySQL + HTTP/SSE smoke)

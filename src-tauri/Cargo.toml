@@ -8,6 +8,9 @@ repository = "https://github.com/xbeeant/reqora"
 homepage = "https://github.com/xbeeant/reqora"
 edition = "2024"
 
+[lints]
+workspace = true
+
 [lib]
 # The `_lib` suffix keeps the lib target name distinct from the binary target on Windows.
 name = "reqora_lib"
@@ -23,6 +26,15 @@ members = ["crates/reqora-core", "crates/reqora-send"]
 # 共享依赖统一在此声明，成员 crate 用 `workspace = true` 引用，避免版本与
 # feature 双处维护漂移（尤其是 reqwest：代理 / TLS / 压缩 / HTTP3 行为必须
 # 在桌面壳、reqora-core 与 reqora-send 三端完全一致）。
+# Workspace-wide Clippy baseline. Warn-level so existing code isn't blocked;
+# CI runs `cargo clippy --workspace --all-targets` to keep the signal visible.
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+needless_borrow = "warn"
+redundant_clone = "warn"
+
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
