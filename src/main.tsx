@@ -1,9 +1,15 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
+import { installGlobalErrorHandlers, logDiagnostic } from "./lib/diagnostics.ts";
+import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 
 const root = createRoot(document.getElementById("root") as HTMLElement);
 const docToken = new URLSearchParams(window.location.search).get("doc");
+
+// 渲染错误由 ErrorBoundary 兜住；其余同步异常 / Promise 拒绝写进 errors.log，
+// 否则安装版用户只能看到白屏或按钮无反应，开发者拿不到任何线索。
+installGlobalErrorHandlers(window);
 
 /**
  * 同一个 SPA 的两个入口：
@@ -15,19 +21,31 @@ const docToken = new URLSearchParams(window.location.search).get("doc");
  * 仍然由两条链路共享同一份源码，不会出现两套渲染逻辑。
  */
 if (docToken) {
-  void import("./DocSiteApp").then(({ DocSiteApp }) => {
-    root.render(
-      <React.StrictMode>
-        <DocSiteApp token={docToken} />
-      </React.StrictMode>,
-    );
-  });
+  void import("./DocSiteApp")
+    .then(({ DocSiteApp }) => {
+      root.render(
+        <React.StrictMode>
+          <ErrorBoundary>
+            <DocSiteApp token={docToken} />
+          </ErrorBoundary>
+        </React.StrictMode>,
+      );
+    })
+    .catch((error: unknown) => {
+      logDiagnostic({ level: "error", op: "app.import.docSite", message: String(error) });
+    });
 } else {
-  void import("./App").then(({ default: App }) => {
-    root.render(
-      <React.StrictMode>
-        <App />
-      </React.StrictMode>,
-    );
-  });
+  void import("./App")
+    .then(({ default: App }) => {
+      root.render(
+        <React.StrictMode>
+          <ErrorBoundary>
+            <App />
+          </ErrorBoundary>
+        </React.StrictMode>,
+      );
+    })
+    .catch((error: unknown) => {
+      logDiagnostic({ level: "error", op: "app.import.workbench", message: String(error) });
+    });
 }

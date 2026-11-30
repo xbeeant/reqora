@@ -1,6 +1,7 @@
 import { emptyRequest } from "../../../lib/defaults.ts";
 import { normalizeRequest } from "../../../lib/defaults.ts";
 import { uid } from "../../../lib/id.ts";
+import { measureSync } from "../../../lib/diagnostics.ts";
 import { createFolderInTree } from "../../../lib/collectionTree.ts";
 import { deleteFolderInTree } from "../../../lib/collectionTree.ts";
 import type { Collection } from "../../../types.ts";
@@ -48,39 +49,44 @@ export const createCollectionsSlice = (ctx: StoreContext): CollectionsSlice => {
       });
     },
 
-    newRequest: (collectionId) => {
-      const state = get();
-      const request = emptyRequest();
-      const target =
-        collectionId ??
-        state.activeCollectionId ??
-        state.snapshot.collections[0]?.id;
-      const exists = state.snapshot.collections.some(
-        (collection) => collection.id === target,
-      );
+    newRequest: (collectionId) =>
+      measureSync(
+        "workspace.newRequest",
+        () => {
+          const state = get();
+          const request = emptyRequest();
+          const target =
+            collectionId ??
+            state.activeCollectionId ??
+            state.snapshot.collections[0]?.id;
+          const exists = state.snapshot.collections.some(
+            (collection) => collection.id === target,
+          );
 
-      if (target && exists) {
-        mutate((snapshot) => ({
-          ...snapshot,
-          collections: snapshot.collections.map((collection) =>
-            collection.id === target
-              ? { ...collection, items: [...collection.items, clone(request)] }
-              : collection,
-          ),
-        }));
-      }
-      const tab: OpenTab = { kind: "request", id: request.id };
-      set({
-        draft: request,
-        activeTab: tab,
-        activeCollectionId: target ?? null,
-        tabs: [...get().tabs, tab],
-        response: null,
-        scriptOutcome: null,
-        sse: emptySseState(),
-        sendError: null,
-      });
-    },
+          if (target && exists) {
+            mutate((snapshot) => ({
+              ...snapshot,
+              collections: snapshot.collections.map((collection) =>
+                collection.id === target
+                  ? { ...collection, items: [...collection.items, clone(request)] }
+                  : collection,
+              ),
+            }));
+          }
+          const tab: OpenTab = { kind: "request", id: request.id };
+          set({
+            draft: request,
+            activeTab: tab,
+            activeCollectionId: target ?? null,
+            tabs: [...get().tabs, tab],
+            response: null,
+            scriptOutcome: null,
+            sse: emptySseState(),
+            sendError: null,
+          });
+        },
+        { collections: get().snapshot.collections?.length ?? 0 },
+      ),
 
     saveRequest: () => {
       const state = get();

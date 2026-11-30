@@ -168,8 +168,11 @@ export function stampEntity(
       changed: true,
     };
   }
-  if (entity === prior.entity && placement === prior.placement) {
-    return { entity, changed: false };
+  if (entity === prior.entity) {
+    // 引用相同即内容不可能变化：连一次 stableStringify 都不必做。位置变了仍需
+    // 刷新 updatedAt 并写位置行，但绝不能因为“内容没变”再去算两遍全量指纹。
+    if (placement === prior.placement) return { entity, changed: false };
+    return { entity: { ...entity, updatedAt: now }, changed: true };
   }
   const changed = signatureOf(kind, entity, false) !== signatureOf(kind, prior.entity, false);
   const moved = placement !== prior.placement;
@@ -220,7 +223,24 @@ function stampDomain(
   return { rows, changedCount };
 }
 
-/** 辅助表差分：按 id 判定新增 / 删除，行内容只增不改。 */export function diffAux(previous: WorkspaceSnapshot, next: WorkspaceSnapshot): AuxDirty {
+/** 辅助表差分：按 id 判定新增 / 删除，行内容只增不改。 */
+export function diffAux(previous: WorkspaceSnapshot, next: WorkspaceSnapshot): AuxDirty {
+  // 创建接口这类高频操作不会碰 history / trash / revisions。引用相同即没有
+  // 任何辅助行变化，跳过对所有修订（每接口最多 20 条）的全量扫描。
+  if (
+    previous.history === next.history &&
+    previous.trash === next.trash &&
+    previous.revisions === next.revisions
+  ) {
+    return {
+      history: [],
+      historyDeletes: [],
+      trash: [],
+      trashDeletes: [],
+      revisions: [],
+      revisionDeletes: [],
+    };
+  }
   const aux: AuxDirty = {
     history: [],
     historyDeletes: [],

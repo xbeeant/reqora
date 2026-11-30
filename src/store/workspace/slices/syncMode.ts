@@ -36,6 +36,7 @@ import {
   gitConflictStore,
   gitSyncStateStore,
 } from "../../../lib/syncStateStore.ts";
+import { measureAsync } from "../../../lib/diagnostics.ts";
 import { rowsToSnapshot, snapshotToRows } from "../../../lib/workspaceRows.ts";
 import type { WorkspaceRowsPayload } from "../../../lib/workspaceRows.ts";
 import { t } from "../../../i18n/index.ts";
@@ -377,7 +378,12 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
       const minutes = state.snapshot.settings.autoSyncMinutes ?? 5;
       if (minutes <= 0 || state.isLoading || state.syncConverting) return;
       if (state.syncMode === "server") {
-        await get().cloudAutoSyncTick();
+        await measureAsync("autosync.cloud", () => get().cloudAutoSyncTick(), {
+          requests: state.snapshot.collections?.reduce(
+            (sum, item) => sum + (item.items?.length ?? 0),
+            0,
+          ) ?? 0,
+        });
         return;
       }
       if (state.syncMode !== "git") return;
@@ -389,7 +395,12 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
       ) {
         return;
       }
-      await get().gitSyncNow();
+      await measureAsync("autosync.git", () => get().gitSyncNow(), {
+        requests: state.snapshot.collections?.reduce(
+          (sum, item) => sum + (item.items?.length ?? 0),
+          0,
+        ) ?? 0,
+      });
     },
   };
 };

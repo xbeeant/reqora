@@ -7,6 +7,7 @@ import { setCloudProjectFor } from "../../lib/cloudConnection.ts";
 import { writeCloudConnection } from "../../lib/cloudConnection.ts";
 import { emptyDoc, normalizeSnapshot } from "../../lib/defaults.ts";
 import { uid } from "../../lib/id.ts";
+import { measureAsync, measureSync } from "../../lib/diagnostics.ts";
 import type { HistoryEntry } from "../../types.ts";
 import type { RequestDoc } from "../../types.ts";
 import type { RequestDraft } from "../../types.ts";
@@ -248,9 +249,24 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
     let saved = false;
     runtime.saving = true;
     try {
+      const delta = full ? null : buildDelta();
+      const rowCount = delta
+        ? Object.values(delta.rows ?? {}).reduce(
+            (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+            0,
+          )
+        : 0;
       const rev = full
-        ? await api.saveWorkspace(get().snapshot, { expectedRev })
-        : await api.saveWorkspaceRows(buildDelta(), { expectedRev });
+        ? await measureAsync(
+            "ipc.saveWorkspace",
+            () => api.saveWorkspace(get().snapshot, { expectedRev }),
+            { full, rows: rowCount },
+          )
+        : await measureAsync(
+            "ipc.saveWorkspaceRows",
+            () => api.saveWorkspaceRows(delta!, { expectedRev }),
+            { full, rows: rowCount },
+          );
       saved = true;
       if (full) {
         clearPending();
@@ -420,7 +436,18 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
    */
   const commit = (next: WorkspaceSnapshot, patch: Partial<WorkspaceState> = {}) => {
     const previous = get().snapshot;
-    const { stamped: snapshot, dirty, aux } = stampSharedChanges(previous, next);
+    // 每次提交都会扫一遍全部共享实体：大工作区下这是最容易出现「点一下卡住」
+    // 的地方。慢操作写诊断行，才能让用户在没有 console 的安装版里提供证据。
+    const { stamped: snapshot, dirty, aux } = measureSync(
+      "workspace.commit",
+      () => stampSharedChanges(previous, next),
+      {
+        requests: next.collections?.reduce((sum, item) => sum + (item.items?.length ?? 0), 0) ?? 0,
+        collections: next.collections?.length ?? 0,
+        cases: next.cases?.length ?? 0,
+        revisions: Object.keys(next.revisions ?? {}).length,
+      },
+    );
     // 本机域（dbConnections / mcpServers）的删除无法用墓碑行表达，delta 不
     // 覆盖：变化时退回整份保存（低频设置操作，代价可接受）。
     if (

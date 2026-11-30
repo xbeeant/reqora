@@ -32,6 +32,7 @@ import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import { sortCases } from "../lib/cases.ts";
 import { docPageGroupLabel } from "../lib/docPages.ts";
+import { measureSync } from "../lib/diagnostics.ts";
 import {
   folderGroups,
   folderHiddenByAncestor,
@@ -164,17 +165,21 @@ export function Sidebar({ view }: { view: SideView }) {
     [cases],
   );
 
-  const requestById = useMemo(() => {
-    const map = new Map<string, { request: RequestDraft; collectionId: string }>();
-    for (const collection of collections) {
-      for (const item of collection.items) map.set(item.id, { request: item, collectionId: collection.id });
-    }
-    return map;
-  }, [collections]);
+  const requestById = useMemo(
+    () =>
+      measureSync("render.sidebar.requestIndex", () => {
+        const map = new Map<string, { request: RequestDraft; collectionId: string }>();
+        for (const collection of collections) {
+          for (const item of collection.items) map.set(item.id, { request: item, collectionId: collection.id });
+        }
+        return map;
+      }, { requests: collections.reduce((sum, c) => sum + c.items.length, 0) }),
+    [collections],
+  );
 
   const groups = useMemo<GroupedCollection[]>(
     () =>
-      collections.map((collection) => {
+      measureSync("render.sidebar.groups", () => collections.map((collection) => {
         const loose: RequestDraft[] = [];
         const folderMap = new Map<string, RequestDraft[]>();
         for (const item of collection.items) {
@@ -204,7 +209,7 @@ export function Sidebar({ view }: { view: SideView }) {
           loose,
           folders: buildFolderTree(folderMap),
         };
-      }),
+      }), { requests: collections.reduce((sum, c) => sum + c.items.length, 0), filtered: !!needle }),
     [collections, needle],
   );
 
@@ -227,16 +232,19 @@ export function Sidebar({ view }: { view: SideView }) {
 
   // 文档视图：按「集合 → 文件夹」分组，顺序与接口视图的侧边栏一致
   // （集合按原顺序，根级接口在前，文件夹按路径 localeCompare 排序）。
-  const docGroups = useMemo(() => {
-    return collections.map((collection) => {
-      const matched = collection.items.filter((item) =>
-        needle
-          ? `${item.name} ${item.url} ${item.doc?.summary ?? ""}`.toLowerCase().includes(needle)
-          : true,
-      );
-      return { collectionId: collection.id, name: collection.name, groups: folderGroups(matched) };
-    });
-  }, [collections, needle]);
+  const docGroups = useMemo(
+    () =>
+      measureSync("render.sidebar.docGroups", () =>
+        collections.map((collection) => {
+          const matched = collection.items.filter((item) =>
+            needle
+              ? `${item.name} ${item.url} ${item.doc?.summary ?? ""}`.toLowerCase().includes(needle)
+              : true,
+          );
+          return { collectionId: collection.id, name: collection.name, groups: folderGroups(matched) };
+        }), { requests: collections.reduce((sum, c) => sum + c.items.length, 0) }),
+    [collections, needle],
+  );
   const docRequestsTotal = docGroups.reduce(
     (sum, entry) => sum + entry.groups.reduce((count, group) => count + group.requests.length, 0),
     0,

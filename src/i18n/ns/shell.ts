@@ -32,16 +32,24 @@ export const zh = {
 
   /* ErrorLogModal.tsx */
   "shell.errorLog.title": "错误日志",
-  "shell.errorLog.description": "桌面端失败的接口调用与 MCP 服务的写入错误都记录在这里。",
+  "shell.errorLog.description": "桌面端失败的调用、慢操作、界面异常与 MCP 写入错误都记录在这里，可直接复制给支持人员。",
   "shell.errorLog.view": "查看错误日志",
   "shell.errorLog.path": "日志文件位置",
   "shell.errorLog.copy": "复制路径",
   "shell.errorLog.copied": "已复制",
+  "shell.errorLog.copyAll": "复制全部",
+  "shell.errorLog.copiedAll": "已复制全部",
   "shell.errorLog.refresh": "刷新",
   "shell.errorLog.empty": "暂无错误记录。",
   "shell.errorLog.loadFailed": "读取日志失败：{message}",
   "shell.errorLog.raw": "原始错误：",
-  "shell.errorLog.hint": "MCP 服务的日志在同一目录下的 reqora-mcp.log。",
+  "shell.errorLog.hint": "MCP 服务的日志在同一目录下的 reqora-mcp.log；带 ms 的条目是耗时超阈值的操作。",
+
+  /* ErrorBoundary.tsx */
+  "shell.diagnostics.crashedTitle": "界面发生错误",
+  "shell.diagnostics.crashedDescription": "错误详情已写入错误日志。可查看日志定位问题，或重新加载工作台。",
+  "shell.diagnostics.viewLog": "查看错误日志",
+  "shell.diagnostics.reload": "重新加载",
 
   /* ActivityRail.tsx */
   "shell.viewSwitcher": "视图切换",
@@ -499,16 +507,24 @@ export const en: Record<string, string> = {
 
   /* ErrorLogModal.tsx */
   "shell.errorLog.title": "Error Log",
-  "shell.errorLog.description": "Failed desktop IPC calls and MCP write errors are recorded here.",
+  "shell.errorLog.description": "Failed IPC calls, slow operations, UI exceptions and MCP write errors are recorded here — copy them when reporting a problem.",
   "shell.errorLog.view": "View error log",
   "shell.errorLog.path": "Log file location",
   "shell.errorLog.copy": "Copy path",
   "shell.errorLog.copied": "Copied",
+  "shell.errorLog.copyAll": "Copy all",
+  "shell.errorLog.copiedAll": "All copied",
   "shell.errorLog.refresh": "Refresh",
   "shell.errorLog.empty": "No errors recorded yet.",
   "shell.errorLog.loadFailed": "Failed to read the log: {message}",
   "shell.errorLog.raw": "Original error:",
-  "shell.errorLog.hint": "The MCP service writes reqora-mcp.log in the same directory.",
+  "shell.errorLog.hint": "The MCP service writes reqora-mcp.log in the same directory. Entries with ms are slow operations.",
+
+  /* ErrorBoundary.tsx */
+  "shell.diagnostics.crashedTitle": "The interface hit an error",
+  "shell.diagnostics.crashedDescription": "Details were written to the error log. Open the log to diagnose, or reload the workbench.",
+  "shell.diagnostics.viewLog": "View error log",
+  "shell.diagnostics.reload": "Reload",
 
   /* ActivityRail.tsx */
   "shell.viewSwitcher": "View switcher",

@@ -139,14 +139,21 @@ function recordIpcError(command: string, error: ApiClientError, cause: unknown):
         : typeof cause === "object" && cause !== null && "message" in cause
           ? String((cause as { message: unknown }).message ?? "")
           : "";
+  // 原始 Error.stack / 后端 message 是定位 IPC 失败的唯一线索；query string
+  // 可能带 token，只剥掉 `?k=v` 部分，不记录请求体 / 头部。三条文本都要过，
+  // 否则后端把 URL 塞进错误文本时仍会把凭据写进 errors.log。
+  const scrub = (value: string): string =>
+    value.replace(/[?&][^=\s/?&]+=[^\s&]*/g, "?").slice(0, 4096);
+  const stack = cause instanceof Error && cause.stack ? scrub(cause.stack) : "";
   const entry = JSON.stringify({
     at: Date.now(),
     source: "desktop",
     command,
     code: error.code,
     requestId: error.requestId,
-    message: error.message,
-    ...(raw && raw !== error.message ? { raw } : {}),
+    message: scrub(error.message),
+    ...(raw && raw !== error.message ? { raw: scrub(raw) } : {}),
+    ...(stack ? { stack } : {}),
   });
   // Direct invoke (not `call`) keeps this path free of recursion.
   void invoke<string>("append_error_log", { entry }).catch(() => {});
@@ -244,6 +251,8 @@ export const api = {
     call<Record<string, unknown>>("get_entity", { kind, id }),
   /** User-readable error log, shared with the MCP service's logs directory. */
   errorLogPath: () => call<string>("error_log_path"),
+  /** Append one JSON line from the UI (diagnostics / slow operations). */
+  appendErrorLog: (entry: string) => call<string>("append_error_log", { entry }),
   readErrorLog: (limit = 100) =>
     call<{ path: string; lines: string[] }>("read_error_log", { limit }),
   /** Auto-save with optimistic locking. Omit `expectedRev` for unchecked

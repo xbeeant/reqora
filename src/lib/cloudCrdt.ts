@@ -50,22 +50,49 @@ export interface CloudCrdtOptions {
   fetchFn?: typeof fetch;
   /** 5xx 重试次数，默认 3。 */
   retries?: number;
+  /** 单次请求超时，默认 15s。没有它，卡住的连接会让同步永久 busy。 */
+  timeoutMs?: number;
 }
 
+/** 默认单次请求超时；自动同步的间隔通常只有几分钟，不能无限等一个请求。 */
+export const DEFAULT_CLOUD_TIMEOUT_MS = 15_000;
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 用 AbortController 给每次 fetch 加超时；成功 / 失败都清掉定时器。 */
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** 401 时刷新一次访问令牌并重写会话；失败抛错，绝不带着旧令牌重试。 */
 async function refreshSession(
   baseUrl: string,
   fetchFn: typeof fetch,
+  timeoutMs: number,
 ): Promise<void> {
   const session = cloudSession();
   if (!session?.refresh) throw new CrdtRequestError("cloud session expired", 401, 1008, false);
-  const response = await fetchFn(`${baseUrl}/api/v1/auth/refresh`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ refreshToken: session.refresh }),
-  });
+  const response = await fetchWithTimeout(
+    fetchFn,
+    `${baseUrl}/api/v1/auth/refresh`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ refreshToken: session.refresh }),
+    },
+    timeoutMs,
+  );
   if (!response.ok) throw new CrdtRequestError("cloud session refresh failed", 401, 1008, false);
   const envelope = (await response.json()) as ApiEnvelope<{
     accessToken?: string;
@@ -87,9 +114,10 @@ async function requestJson<T>(
   fetchFn: typeof fetch,
   path: string,
   init: RequestInit = {},
-  options: { retries?: number; allowNotFound?: boolean } = {},
+  options: { retries?: number; allowNotFound?: boolean; timeoutMs?: number } = {},
 ): Promise<T | null> {
   const retries = options.retries ?? 3;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CLOUD_TIMEOUT_MS;
   let refreshed = false;
   let lastError: CrdtRequestError | null = null;
 
@@ -101,10 +129,15 @@ async function requestJson<T>(
     if (session?.access) headers.authorization = `Bearer ${session.access}`;
     let response: Response;
     try {
-      response = await fetchFn(`${baseUrl}${path}`, { ...init, headers });
+      response = await fetchWithTimeout(fetchFn, `${baseUrl}${path}`, { ...init, headers }, timeoutMs);
     } catch (error) {
+      const aborted = error instanceof Error && error.name === "AbortError";
       lastError = new CrdtRequestError(
-        error instanceof Error ? error.message : String(error),
+        aborted
+          ? `cloud crdt request timed out after ${timeoutMs}ms`
+          : error instanceof Error
+            ? error.message
+            : String(error),
         0,
         0,
         true,
@@ -119,7 +152,7 @@ async function requestJson<T>(
     if (response.status === 404 && options.allowNotFound) return null;
     if (response.status === 401 && !refreshed) {
       refreshed = true;
-      await refreshSession(baseUrl, fetchFn);
+      await refreshSession(baseUrl, fetchFn, timeoutMs);
       attempt -= 1; // 刷新后重试同一请求，不计入 5xx 预算
       continue;
     }
@@ -172,10 +205,16 @@ export function createCloudCrdtTransport(
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_CLOUD_TIMEOUT_MS;
+  const request = <T>(
+    path: string,
+    init: RequestInit = {},
+    requestOptions: { retries?: number; allowNotFound?: boolean } = {},
+  ) => requestJson<T>(root, fetchFn, path, init, { timeoutMs, ...requestOptions });
 
   return {
     async bootstrap(): Promise<CrdtBootstrap | null> {
-      const data = await requestJson<CrdtBootstrap>(root, fetchFn, `${base}/bootstrap`, {}, {
+      const data = await request<CrdtBootstrap>(`${base}/bootstrap`, {}, {
         allowNotFound: true,
         retries: 0,
       });
@@ -193,12 +232,7 @@ export function createCloudCrdtTransport(
     },
 
     async createGenesis(genesis: string): Promise<CrdtBootstrap> {
-      const data = await requestJson<CrdtBootstrap>(
-        root,
-        fetchFn,
-        `${base}/bootstrap`,
-        json({ genesis }),
-      );
+      const data = await request<CrdtBootstrap>(`${base}/bootstrap`, json({ genesis }));
       if (!data || typeof data.genesis !== "string") {
         throw new CrdtRequestError("crdt bootstrap did not return a genesis", 200, 0, false);
       }
@@ -215,9 +249,7 @@ export function createCloudCrdtTransport(
     },
 
     async changes(since: number, limit = 500): Promise<CrdtChangesPage> {
-      const data = await requestJson<CrdtChangesPage>(
-        root,
-        fetchFn,
+      const data = await request<CrdtChangesPage>(
         `${base}/changes?since=${Math.max(0, Math.floor(since))}&limit=${limit}`,
       );
       return {
@@ -231,9 +263,7 @@ export function createCloudCrdtTransport(
       if (changes.length === 0) {
         return { accepted: [], duplicates: [], cursor: 0, version: 0 };
       }
-      const data = await requestJson<CrdtPostResult>(
-        root,
-        fetchFn,
+      const data = await request<CrdtPostResult>(
         `${base}/changes`,
         json({
           // hash 由 Automerge decodeChange 给出，是 change 的内容寻址 id；
@@ -253,9 +283,7 @@ export function createCloudCrdtTransport(
     },
 
     async postSnapshot(doc: string, heads: string[], seq: number): Promise<void> {
-      await requestJson<null>(root, fetchFn, `${base}/snapshot`, json({ doc, heads, seq }), {
-        retries: 0,
-      });
+      await request<null>(`${base}/snapshot`, json({ doc, heads, seq }), { retries: 0 });
     },
   };
 }

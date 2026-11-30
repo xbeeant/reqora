@@ -10,7 +10,12 @@ interface LogLine {
   command?: string;
   code?: string;
   requestId?: string;
+  level?: string;
+  op?: string;
+  durationMs?: number;
+  context?: Record<string, string | number | boolean>;
   message?: string;
+  stack?: string;
   raw?: string;
 }
 
@@ -39,6 +44,7 @@ export function ErrorLogModal({ open, onClose }: { open: boolean; onClose: () =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -69,6 +75,17 @@ export function ErrorLogModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   };
 
+  const copyAll = async () => {
+    if (lines.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedAll(true);
+      setTimeout(() => setCopiedAll(false), 1600);
+    } catch {
+      setCopiedAll(false);
+    }
+  };
+
   return (
     <Modal
       open={open}
@@ -78,6 +95,15 @@ export function ErrorLogModal({ open, onClose }: { open: boolean; onClose: () =>
       width="max-w-3xl"
       footer={
         <>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => void copyAll()}
+            disabled={lines.length === 0}
+          >
+            <Copy className="h-3.5 w-3.5" />
+            {copiedAll ? t("shell.errorLog.copiedAll") : t("shell.errorLog.copyAll")}
+          </Button>
           <Button size="sm" variant="secondary" onClick={() => void load()} disabled={busy}>
             <RefreshCw className="h-3.5 w-3.5" />
             {t("shell.errorLog.refresh")}
@@ -124,7 +150,16 @@ export function ErrorLogModal({ open, onClose }: { open: boolean; onClose: () =>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-faint">
                   {when && <span className="font-mono">{when}</span>}
                   {item.source && <span className="rounded bg-surface-sunken px-1.5 py-0.5">{item.source}</span>}
+                  {item.level && (
+                    <span className={item.level === "error" ? "text-red-600" : "text-amber-600"}>
+                      {item.level}
+                    </span>
+                  )}
+                  {item.op && <span className="font-mono">{item.op}</span>}
                   {item.command && <span className="font-mono">{item.command}</span>}
+                  {item.durationMs !== undefined && (
+                    <span className="font-mono text-amber-600">{item.durationMs}ms</span>
+                  )}
                   {item.code && <span className="font-mono text-amber-600">{item.code}</span>}
                   {item.requestId && item.requestId !== "-" && (
                     <span className="font-mono">#{item.requestId}</span>
@@ -136,6 +171,16 @@ export function ErrorLogModal({ open, onClose }: { open: boolean; onClose: () =>
                 {structured && item.raw && item.raw !== item.message && (
                   <div className="mt-1 whitespace-pre-wrap break-words font-mono text-[11px] text-ink-faint">
                     {t("shell.errorLog.raw")} {item.raw}
+                  </div>
+                )}
+                {structured && item.context && Object.keys(item.context).length > 0 && (
+                  <div className="mt-1 break-words font-mono text-[11px] text-ink-faint">
+                    {JSON.stringify(item.context)}
+                  </div>
+                )}
+                {structured && item.stack && (
+                  <div className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-ink-faint">
+                    {item.stack}
                   </div>
                 )}
               </div>
