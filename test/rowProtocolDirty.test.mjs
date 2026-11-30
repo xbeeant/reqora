@@ -7,10 +7,12 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deltaRowsFromDirty, stampSharedChanges } from "../src/store/workspace/rowProtocol.ts";
+import {
+  deltaPositionsFromDirty,
+  deltaRowsFromDirty,
+  stampSharedChanges,
+} from "../src/store/workspace/rowProtocol.ts";
 import { snapshotToRows } from "../src/lib/workspaceRows.ts";
-
-const NOW = 1_700_000_000_000;
 
 function request(overrides = {}) {
   return {
@@ -111,6 +113,29 @@ test("reorder dirties moved rows via placement change", () => {
   for (const entry of dirty) {
     assert.equal(entry.entity.contentUpdatedAt, undefined, "move is not a content change");
   }
+});
+
+test("pure reorder emits compact position tuples, not full entity rows", () => {
+  const a = request({ id: "r1", updatedAt: 1 });
+  const b = request({ id: "r2", url: "{{base}}/b", updatedAt: 1 });
+  const prev = snapshot({ collections: [{ id: "c1", name: "集合", items: [a, b], updatedAt: 1 }] });
+  const next = snapshot({
+    collections: [{ ...prev.collections[0], items: [b, a] }],
+  });
+  const { dirty } = stampSharedChanges(prev, next);
+  const requests = dirty.filter((entry) => entry.kind === "request");
+  assert.deepEqual(requests.map((entry) => entry.id).sort(), ["r1", "r2"]);
+  assert.ok(requests.every((entry) => entry.positionOnly === true));
+
+  // 完整实体一行都不发：否则大集合里一次拖拽会把每个 doc 再序列化一遍。
+  const rows = deltaRowsFromDirty(dirty);
+  assert.equal(rows.requests, undefined);
+  const positions = deltaPositionsFromDirty(dirty);
+  assert.ok(positions.at > 0);
+  assert.deepEqual(positions.rows.requests.sort(), [
+    ["r1", 1],
+    ["r2", 0],
+  ]);
 });
 
 test("new entities are dirty with fresh timestamps", () => {

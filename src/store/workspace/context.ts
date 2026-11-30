@@ -16,7 +16,11 @@ import type { StoreApi } from "zustand";
 import { messageOf } from "./helpers.ts";
 import { clone } from "./helpers.ts";
 import { MAX_HISTORY } from "./helpers.ts";
-import { deltaRowsFromDirty, stampSharedChanges } from "./rowProtocol.ts";
+import {
+  deltaPositionsFromDirty,
+  deltaRowsFromDirty,
+  stampSharedChanges,
+} from "./rowProtocol.ts";
 import type { AuxDirty, DirtyEntry } from "./rowProtocol.ts";
 import type { WorkspaceDeltaPayload } from "../../lib/workspaceRows.ts";
 import { t } from "../../i18n/index.ts";
@@ -155,7 +159,20 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
 
   const queueDirty = (dirty: DirtyEntry[], aux: AuxDirty) => {
     for (const entry of dirty) {
-      runtime.pendingRows.set(`${entry.kind}:${entry.id}`, entry);
+      const key = `${entry.kind}:${entry.id}`;
+      const pending = runtime.pendingRows.get(key);
+      if (pending && entry.positionOnly) {
+        // 内容行优先：先改内容后拖动，保留完整行但采用最新位置与时间戳；
+        // 若两次都是纯移动，后一次的位置行整体覆盖前一次。
+        pending.position = entry.position;
+        if (pending.positionOnly) {
+          pending.entity = entry.entity;
+        } else if (pending.entity && entry.entity) {
+          pending.entity = { ...pending.entity, updatedAt: entry.entity.updatedAt };
+        }
+        continue;
+      }
+      runtime.pendingRows.set(key, entry);
     }
     for (const row of aux.history) runtime.pendingHistory.set(row.id, row);
     for (const id of aux.historyDeletes) runtime.pendingHistoryDeletes.add(id);
@@ -180,9 +197,12 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
   };
 
   const buildDelta = (): WorkspaceDeltaPayload => {
+    const pending = [...runtime.pendingRows.values()];
     const delta: WorkspaceDeltaPayload = {
-      rows: deltaRowsFromDirty([...runtime.pendingRows.values()]),
+      rows: deltaRowsFromDirty(pending),
     };
+    const positions = deltaPositionsFromDirty(pending);
+    if (positions) delta.positions = positions;
     if (runtime.pendingHistory.size > 0) delta.history = [...runtime.pendingHistory.values()];
     if (runtime.pendingHistoryDeletes.size > 0) {
       delta.historyDeletes = [...runtime.pendingHistoryDeletes];

@@ -142,12 +142,26 @@ export type AnyRow =
  * 由前端 pending 队列累积、400ms 防抖后发送；Rust 侧逐行 upsert（列级
  * diff 语义与整份保存一致），并发语义（workspace_rev CAS）也保持不变。
  */
-export interface WorkspaceDeltaPayload {  rows: Partial<
-    Pick<
-      WorkspaceRowsPayload,
-      "folders" | "requests" | "environments" | "cases" | "scenarios" | "suites" | "artifacts"
-    >
-  >;
+export type DeltaDomain =
+  | "folders"
+  | "requests"
+  | "environments"
+  | "cases"
+  | "scenarios"
+  | "suites"
+  | "artifacts";
+
+export interface WorkspaceDeltaPayload {
+  rows: Partial<Pick<WorkspaceRowsPayload, DeltaDomain>>;
+  /**
+   * 仅位置变化的紧凑行：`[id, position]` 元组 + 统一的 `at`（updatedAt）。
+   * 拖拽重排会改变一整串行的位置，但实体内容没变；走这条通道可以避免把
+   * 每个实体的完整 doc 再序列化、再通过 IPC 发一遍。
+   */
+  positions?: {
+    at: number;
+    rows: Partial<Record<DeltaDomain, Array<[id: string, position: number]>>>;
+  };
   history?: { id: string; at: number; data: unknown }[];
   /** 辅助表裁剪（history 200 条 / trash 200 条 / 每接口 20 条修订的淘汰）。 */
   historyDeletes?: string[];

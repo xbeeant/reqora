@@ -136,6 +136,46 @@ impl WorkspaceStore {
             }
         }
 
+        // 位置专用紧凑行：`[id, position]` 元组 + 统一时间戳。没有实体内容
+        // 需要密封，事务里只更新 position / updated_at / rev 三列。
+        let mut staged_positions: Vec<PositionPatch> = Vec::new();
+        if let Some(positions) = object.get("positions").and_then(Value::as_object) {
+            let at = positions
+                .get("at")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| crate::logging::now_millis() as i64);
+            let domains = positions
+                .get("rows")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty_map);
+            for (domain, items) in domains {
+                let (kind, domain_sub_kind) = delta_domain_kind(domain)
+                    .ok_or_else(|| AppError::Storage(format!("未知的位置行域: {domain}")))?;
+                let items = items
+                    .as_array()
+                    .ok_or_else(|| AppError::Storage(format!("位置行域 {domain} 必须是数组")))?;
+                for item in items {
+                    let pair = item.as_array().ok_or_else(|| {
+                        AppError::Storage("位置行必须是 [id, position] 元组".into())
+                    })?;
+                    let id = pair.first().and_then(Value::as_str).unwrap_or("");
+                    if id.is_empty() {
+                        return Err(AppError::Storage(format!(
+                            "位置行域 {domain} 存在缺少 id 的行"
+                        )));
+                    }
+                    let position = pair.get(1).and_then(Value::as_i64).unwrap_or(0);
+                    staged_positions.push(PositionPatch {
+                        id: id.to_string(),
+                        kind,
+                        sub_kind: domain_sub_kind,
+                        position,
+                        updated_at: at,
+                    });
+                }
+            }
+        }
+
         // 辅助行（history / trash / revisions）与 meta：同样先密封。
         let mut staged_history: Vec<(String, i64, String)> = Vec::new();
         for entry in delta_array(object, "history") {
@@ -216,6 +256,7 @@ impl WorkspaceStore {
             save_rows_transaction(
                 conn,
                 &staged,
+                &staged_positions,
                 &staged_history,
                 &staged_trash,
                 &staged_revisions,
@@ -465,6 +506,38 @@ fn upsert_entity_row(tx: &Connection, row: &StagedEntityRow, rev: i64) -> Result
     Ok(())
 }
 
+/// 紧凑位置行：只更新排序相关的三列，其它列（尤其加密后的 data）保持原样。
+/// 找不到行或 id 属于别的域时报错，避免拖拽重排静默丢位置。
+fn update_position_row(tx: &Connection, patch: &PositionPatch, rev: i64) -> Result<(), AppError> {
+    let changed = tx
+        .execute(
+            r#"UPDATE entity
+                  SET position = ?2, updated_at = ?3, rev = ?4
+                WHERE id = ?1
+                  AND kind = ?5
+                  AND (?6 IS NULL OR sub_kind = ?6)
+                  AND deleted = 0"#,
+            rusqlite::params![
+                patch.id,
+                patch.position,
+                patch.updated_at,
+                rev,
+                patch.kind,
+                patch.sub_kind,
+            ],
+        )
+        .map_err(|error| {
+            AppError::Storage(format!("更新位置行失败 ({}:{}): {error}", patch.kind, patch.id))
+        })?;
+    if changed == 0 {
+        return Err(AppError::Storage(format!(
+            "位置行不存在或已删除 ({}:{})",
+            patch.kind, patch.id
+        )));
+    }
+    Ok(())
+}
+
 /// 单域数量上限（与 validate_snapshot 保持一致；墓碑行不计入）。
 pub(crate) fn delta_kind_cap(kind: &str) -> Option<usize> {
     match kind {
@@ -481,6 +554,7 @@ pub(crate) fn delta_kind_cap(kind: &str) -> Option<usize> {
 pub(crate) fn save_rows_transaction(
     conn: &mut Connection,
     staged: &[StagedEntityRow],
+    staged_positions: &[PositionPatch],
     staged_history: &[(String, i64, String)],
     staged_trash: &[(String, i64, String)],
     staged_revisions: &[(String, String, i64, String)],
@@ -546,6 +620,9 @@ pub(crate) fn save_rows_transaction(
     let before = tx.total_changes();
     for row in staged {
         upsert_entity_row(&tx, row, new_rev)?;
+    }
+    for patch in staged_positions {
+        update_position_row(&tx, patch, new_rev)?;
     }
 
     for (id, at, data) in staged_history {

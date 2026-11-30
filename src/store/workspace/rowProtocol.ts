@@ -11,6 +11,7 @@ import {
 } from "../../lib/workspaceRows.ts";
 import type {
   AnyRow,
+  DeltaDomain,
   WorkspaceDeltaPayload,
 } from "../../lib/workspaceRows.ts";
 import type { ApiCase } from "../../types.ts";
@@ -118,6 +119,8 @@ export interface DirtyEntry {
   /** request 行需要：所属集合 id 与位置；folder / 其他域为位置。 */
   collectionId?: string | null;
   position?: number;
+  /** 只有位置变了、实体内容完全没变：走紧凑位置行，不写完整实体。 */
+  positionOnly?: boolean;
   tombstone?: WorkspaceTombstone;
 }
 
@@ -140,6 +143,8 @@ export interface StampOutcome {
 interface StampResult {
   entity: Record<string, unknown>;
   changed: boolean;
+  /** 引用相同 + 位置变动：只需刷新 updatedAt 与 position，不重序列化内容。 */
+  positionOnly?: boolean;
 }
 
 /**
@@ -170,9 +175,13 @@ export function stampEntity(
   }
   if (entity === prior.entity) {
     // 引用相同即内容不可能变化：连一次 stableStringify 都不必做。位置变了仍需
-    // 刷新 updatedAt 并写位置行，但绝不能因为“内容没变”再去算两遍全量指纹。
+    // 刷新 updatedAt，但只需发一条 id+position 的紧凑行，绝不重新序列化 doc。
     if (placement === prior.placement) return { entity, changed: false };
-    return { entity: { ...entity, updatedAt: now }, changed: true };
+    return {
+      entity: { ...entity, updatedAt: now },
+      changed: true,
+      positionOnly: true,
+    };
   }
   const changed = signatureOf(kind, entity, false) !== signatureOf(kind, prior.entity, false);
   const moved = placement !== prior.placement;
@@ -215,6 +224,7 @@ function stampDomain(
         kind,
         id: item.id as string,
         entity: result.entity,
+        ...(result.positionOnly ? { positionOnly: true } : {}),
         ...(contextOf?.(item, index) ?? {}),
       });
     }
@@ -372,11 +382,34 @@ export function deltaRowsFromDirty(
 ): WorkspaceDeltaPayload["rows"] {
   const rows: WorkspaceDeltaPayload["rows"] = {};
   for (const entry of dirty) {
+    // 位置专用行走紧凑通道，不重复序列化整个实体。
+    if (entry.positionOnly) continue;
     const domain = DIRTY_DOMAIN[entry.kind];
     if (!rows[domain]) rows[domain] = [];
     (rows[domain] as unknown[]).push(dirtyEntryToRow(entry));
   }
   return rows;
+}
+
+/**
+ * 位置专用增量：拖拽重排时整串后续实体的 index 都会变，但内容一字未改。
+ * 这里只发 `[id, position]` 元组 + 统一时间戳，Rust 侧用 UPDATE 只改
+ * position / updated_at / rev 三列，避免 13 MB 级的完整实体 delta。
+ */
+export function deltaPositionsFromDirty(
+  dirty: DirtyEntry[],
+): WorkspaceDeltaPayload["positions"] | undefined {
+  const rows: Partial<Record<DeltaDomain, Array<[string, number]>>> = {};
+  let at = 0;
+  for (const entry of dirty) {
+    if (!entry.positionOnly || entry.position === undefined) continue;
+    const domain = DIRTY_DOMAIN[entry.kind];
+    if (!rows[domain]) rows[domain] = [];
+    rows[domain]!.push([entry.id, entry.position]);
+    at = Math.max(at, Number(entry.entity?.updatedAt ?? 0));
+  }
+  if (at <= 0 || Object.keys(rows).length === 0) return undefined;
+  return { at, rows };
 }
 
 /**

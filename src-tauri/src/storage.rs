@@ -129,6 +129,17 @@ struct StagedEntityRow {
     data: String,
 }
 
+/// 仅位置变化的紧凑行：只更新 entity 表的 position / updated_at / rev 三列，
+/// 不携带也不需要完整实体内容（拖拽重排时整串行的 index 都会变）。
+struct PositionPatch {
+    id: String,
+    /// 仅用于校验元组确实属于该域，防止错域 id 静默改动别的实体。
+    kind: &'static str,
+    sub_kind: Option<&'static str>,
+    position: i64,
+    updated_at: i64,
+}
+
 // --------------------------------------------- external delta read ----
 
 /// 增量载荷里的一条装配好的实体（item 仍是密封值，由调用方 vault 解密）。

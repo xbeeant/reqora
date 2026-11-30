@@ -1037,6 +1037,123 @@ fn save_rows_keeps_explicit_position() {
     let _ = fs::remove_dir_all(&directory);
 }
 
+/// P0 回归：拖拽重排的紧凑位置行只准改 position / updated_at / rev 三列，
+/// 绝不能因为没带完整实体就把 name / url / data 清空。
+#[test]
+fn save_rows_position_patch_preserves_entity_data() {
+    let directory = std::env::temp_dir().join(format!(
+        "reqora-save-rows-position-patch-{}",
+        crate::logging::now_millis()
+    ));
+    let store = test_store(&directory);
+    store
+        .save_rows_checked(
+            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
+            None,
+        )
+        .unwrap();
+    let rev0 = store.workspace_rev().unwrap().rev;
+    let mut first = delta_request_row("r1", "{{base}}/one", 100);
+    first["name"] = json!("接口一");
+    let mut second = delta_request_row("r2", "{{base}}/two", 100);
+    second["name"] = json!("接口二");
+    store
+        .save_rows_checked(&delta(json!([first, second])), Some(rev0))
+        .unwrap();
+    let base = store.workspace_rev().unwrap().rev;
+
+    let read_rows = || {
+        store
+            .with_conn(|conn| {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT id, position, updated_at, name, data FROM entity
+                         WHERE kind = 'request' ORDER BY id",
+                    )
+                    .map_err(|error| AppError::Storage(format!("读取行失败: {error}")))?;
+                let mapped = statement
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, String>(4)?,
+                        ))
+                    })
+                    .map_err(|error| AppError::Storage(format!("读取行失败: {error}")))?;
+                mapped
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| AppError::Storage(format!("读取行失败: {error}")))
+            })
+            .map(|(_, rows)| rows)
+            .unwrap()
+    };
+    let before = read_rows();
+
+    // 没有 rows 载荷，只有 [id, position] 元组 + 统一时间戳。
+    store
+        .save_rows_checked(
+            &json!({
+                "positions": {
+                    "at": 777,
+                    "rows": { "requests": [["r2", 0], ["r1", 1]] }
+                }
+            }),
+            Some(base),
+        )
+        .unwrap();
+    let after = read_rows();
+
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0].0, "r1");
+    assert_eq!(after[0].1, 1);
+    assert_eq!(after[1].0, "r2");
+    assert_eq!(after[1].1, 0);
+    assert_eq!(after[0].2, 777);
+    assert_eq!(after[1].2, 777);
+    assert_eq!(after[0].3, before[0].3, "紧凑位置行不得清空 name");
+    assert_eq!(after[1].3, before[1].3, "紧凑位置行不得清空 name");
+    assert_eq!(after[0].4, before[0].4, "紧凑位置行不得清空 data");
+    assert_eq!(after[1].4, before[1].4, "紧凑位置行不得清空 data");
+
+    // 水位推进：增量读取必须能把新位置交给外部实例。
+    let delta = store.workspace_delta(base).unwrap();
+    let entries = delta["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "位置变化应出现在增量里: {delta}");
+    let positions = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["item"]["id"].as_str().unwrap().to_string(),
+                entry["position"].as_i64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(positions, vec![("r2".to_string(), 0), ("r1".to_string(), 1)]);
+    let _ = fs::remove_dir_all(&directory);
+}
+
+/// 位置行必须是 [id, position] 元组；缺 id 必须报错而不是静默丢行。
+#[test]
+fn save_rows_rejects_malformed_position_patch() {
+    let directory = std::env::temp_dir().join(format!(
+        "reqora-save-rows-position-invalid-{}",
+        crate::logging::now_millis()
+    ));
+    let store = test_store(&directory);
+    let error = store
+        .save_rows_checked(
+            &json!({
+                "positions": { "at": 1, "rows": { "requests": [["", 3]] } }
+            }),
+            None,
+        )
+        .expect_err("missing id must be rejected");
+    assert!(error.to_string().contains("缺少 id"), "{error}");
+    let _ = fs::remove_dir_all(&directory);
+}
+
 /// P1 回归：整份保存只删除"载荷实际提供的域"里的多余行。云同步 / 旧快照
 /// 常常只带 collections，缺 suites / docPages 等键时不能把库里现有行抹掉；
 /// 显式空数组仍然表示"这个域被清空了"。
