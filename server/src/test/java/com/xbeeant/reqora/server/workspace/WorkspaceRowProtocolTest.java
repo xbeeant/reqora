@@ -137,7 +137,8 @@ class WorkspaceRowProtocolTest {
                   "scenarios": [],
                   "suites": [],
                   "artifacts": [{"id":"d1","updatedAt":13,"deleted":false,"kind":"docPage","name":"快速开始","position":0,"data":{}}],
-                  "meta": {"seeded":true,"activeEnvironmentId":"e1","settings":{"timeoutSecs":30}}
+                  "meta": {"seeded":true,"activeEnvironmentId":"e1","settings":{"timeoutSecs":30}},
+                  "positions": {"at":14,"rows":{"requests":[["r1",4]]}}
                 }
                 """;
         WorkspaceRowDtos.SyncRequest request =
@@ -151,6 +152,9 @@ class WorkspaceRowProtocolTest {
         assertEquals("r1", request.cases().get(0).requestId());
         assertEquals("docPage", request.artifacts().get(0).kind());
         assertEquals(30, request.meta().settings().get("timeoutSecs"));
+        assertEquals(14L, request.positions().at());
+        assertEquals("r1", request.positions().rows().get("requests").get(0).get(0));
+        assertEquals(4, request.positions().rows().get("requests").get(0).get(1));
 
         // Round trip keeps the wire names the desktop client expects.
         String back = mapper.writeValueAsString(request);

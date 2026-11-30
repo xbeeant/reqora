@@ -308,6 +308,26 @@ export function sanitizeRowsForUpload(
   if (payload.meta?.settings) {
     clean({ settings: payload.meta.settings }, "settings", "meta.settings");
   }
+  // 位置补丁是紧凑协议：只做标量规整，不做深度 data 清洗。
+  if (payload.positions) {
+    const at = payload.positions.at;
+    if (typeof at === "number" && (!Number.isInteger(at) || at < 0)) {
+      payload.positions.at = Math.max(0, Math.floor(at));
+      fixed.push("positions.at");
+    }
+    for (const domain of POSITION_DOMAINS) {
+      const list = payload.positions.rows?.[domain];
+      if (!Array.isArray(list)) continue;
+      payload.positions.rows[domain] = list
+        .filter((item): item is [string, number] => Array.isArray(item) && typeof item[0] === "string")
+        .map((item) => {
+          const position = typeof item[1] === "number" ? item[1] : 0;
+          const normalized = Math.max(0, Math.floor(Number.isFinite(position) ? position : 0));
+          if (normalized !== item[1]) fixed.push(`positions.${domain}#${item[0]} position→${normalized}`);
+          return [item[0], normalized] as [string, number];
+        });
+    }
+  }
 
   return { payload, fixed };
 }
@@ -339,6 +359,15 @@ const CHUNK_DOMAINS = [
   "requests",
   "environments",
   "cases",
+  "scenarios",
+  "suites",
+  "artifacts",
+] as const;
+
+const POSITION_DOMAINS = [
+  "folders",
+  "requests",
+  "environments",
   "scenarios",
   "suites",
   "artifacts",
@@ -379,6 +408,12 @@ export function findOversizedRows(
           bytes,
         });
       }
+    }
+  }
+  if (payload.positions) {
+    const bytes = rowBytes(payload.positions);
+    if (bytes > maxBytes) {
+      oversized.push({ domain: "positions", id: "positions", name: "position patches", bytes });
     }
   }
   return oversized;
@@ -424,6 +459,18 @@ export function chunkRowsForUpload(
     for (const row of (payload[domain] as unknown[] | undefined) ?? []) {
       push(domain, row);
     }
+  }
+  // 位置补丁通常远小于行预算；无法与现有行并块时单独成块，保持语义简单。
+  if (payload.positions) {
+    const bytes = rowBytes(payload.positions);
+    if (current === null || (total > 0 && currentBytes + bytes > maxBytes)) {
+      current = emptyChunk();
+      chunks.push(current);
+      currentBytes = 0;
+    }
+    current.positions = payload.positions;
+    currentBytes += bytes;
+    total += bytes;
   }
   return chunks;
 }

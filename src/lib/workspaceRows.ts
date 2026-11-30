@@ -151,17 +151,19 @@ export type DeltaDomain =
   | "suites"
   | "artifacts";
 
+/** 仅位置变化的紧凑行：`[id, position]` 元组 + 统一的 `at`（updatedAt）。 */
+export interface PositionPatchPayload {
+  at: number;
+  rows: Partial<Record<DeltaDomain, Array<[id: string, position: number]>>>;
+}
+
 export interface WorkspaceDeltaPayload {
   rows: Partial<Pick<WorkspaceRowsPayload, DeltaDomain>>;
   /**
-   * 仅位置变化的紧凑行：`[id, position]` 元组 + 统一的 `at`（updatedAt）。
    * 拖拽重排会改变一整串行的位置，但实体内容没变；走这条通道可以避免把
    * 每个实体的完整 doc 再序列化、再通过 IPC 发一遍。
    */
-  positions?: {
-    at: number;
-    rows: Partial<Record<DeltaDomain, Array<[id: string, position: number]>>>;
-  };
+  positions?: PositionPatchPayload;
   history?: { id: string; at: number; data: unknown }[];
   /** 辅助表裁剪（history 200 条 / trash 200 条 / 每接口 20 条修订的淘汰）。 */
   historyDeletes?: string[];
@@ -186,6 +188,11 @@ export interface WorkspaceRowsPayload {
   suites: SuiteRow[];
   artifacts: ArtifactRow[];
   meta?: WorkspaceMetaRow;
+  /**
+   * 可选紧凑通道：仅位置变化时上传 `[id, position] + at`，避免把整行重新序列化。
+   * 旧服务端 / 旧客户端不认识该字段时可忽略；缺失即无位置补丁。
+   */
+  positions?: PositionPatchPayload;
 }
 
 const rowOf = (updatedAt: unknown): number =>
@@ -651,6 +658,8 @@ export interface MergeOutcome {
   remote: WorkspaceRowsPayload;
   /** 本地比远端新的行，调用方把它们上传给服务端。 */
   localChanges: WorkspaceRowsPayload;
+  /** 仅位置变化的紧凑补丁。 */
+  localPositionPatches: PositionPatchPayload | null;
   /** 被远端软删标记删除的本地行 id（按域分组）。 */
   removed: string[];
 }
@@ -806,6 +815,7 @@ export function mergeRows(
       meta: remote.meta ?? local.meta,
     },
     localChanges: localChanges as unknown as WorkspaceRowsPayload,
+    localPositionPatches: null,
     removed,
   };
 }
@@ -831,6 +841,8 @@ export interface ThreeWayOutcome {
   remote: WorkspaceRowsPayload;
   /** 待上传的行（本地获胜且确实变更过；冲突行不自动上传）。 */
   localChanges: WorkspaceRowsPayload;
+  /** 仅位置变化的紧凑补丁：避免上传整行大字段。 */
+  localPositionPatches: PositionPatchPayload | null;
   /** 被远端删除传播掉的本地行 id。 */
   removed: string[];
   /** 双方都修改过的冲突行（保留本地版本，待用户裁决）。 */
@@ -853,6 +865,33 @@ const rowsEqual = (a: RowData | null, b: RowData | null): boolean => {
   return stableStringify(a) === stableStringify(b);
 };
 
+const POSITION_PATCH_DOMAINS = new Set<RowDomain>([
+  "folders",
+  "requests",
+  "environments",
+  "scenarios",
+  "suites",
+  "artifacts",
+]);
+
+/**
+ * 拖拽重排只改 position / updatedAt（请求内容不变时 contentUpdatedAt 也不变）。
+ * 这种变化与基线比是“仅位置变”，可以走紧凑 positions 通道，避免上传整行 doc。
+ */
+function isPositionOnlyChange(local: RowData | null, baseline: RowData | null): boolean {
+  if (!local || !baseline) return false;
+  if (local.deleted === true || baseline.deleted === true) return false;
+  const localPos = typeof local.position === "number" ? local.position : undefined;
+  const basePos = typeof baseline.position === "number" ? baseline.position : undefined;
+  if (localPos === undefined || basePos === undefined || localPos === basePos) return false;
+  const keys = new Set([...Object.keys(local), ...Object.keys(baseline)]);
+  for (const key of keys) {
+    if (key === "position" || key === "updatedAt") continue;
+    if (stableStringify(local[key]) !== stableStringify(baseline[key])) return false;
+  }
+  return true;
+}
+
 /**
  * 基线三方合并：以「上次成功同步时的服务端行集」为共同祖先，
  * - 仅本地变 → 保留本地并上传；
@@ -874,7 +913,7 @@ export function threeWayMerge(
   // 不产生冲突——否则所有行都会被误判为「双方都改了」。
   if (!baseline) {
     const fallback = mergeRows(local, remote);
-    return { ...fallback, removed: [], conflicts: [] };
+    return { ...fallback, localPositionPatches: null, removed: [], conflicts: [] };
   }
   const skip = options?.skipIds;
   const rejected = options?.rejectedIds;
@@ -905,6 +944,8 @@ export function threeWayMerge(
   const remoteMerged = {} as Record<RowDomain, unknown[]>;
   const localChanges = {} as Record<RowDomain, unknown[]>;
   const conflicts: ThreeWayConflict[] = [];
+  const positionPatchRows: Partial<Record<DeltaDomain, Array<[string, number]>>> = {};
+  let positionPatchAt = 0;
 
   for (const domain of ROW_DOMAINS) {
     const localMap = localByDomain.get(domain) ?? new Map<string, RowData>();
@@ -953,7 +994,14 @@ export function threeWayMerge(
           mergedRows.push(R as RowData); // 理论不可达（内容不同至少一方变了）。
         } else if (lChanged && !rChanged) {
           mergedRows.push(L as RowData);
-          changedRows.push(L as RowData);
+          if (POSITION_PATCH_DOMAINS.has(domain) && isPositionOnlyChange(L as RowData, B)) {
+            const position = Number((L as RowData).position ?? 0);
+            if (!positionPatchRows[domain]) positionPatchRows[domain] = [];
+            positionPatchRows[domain]!.push([id, position]);
+            positionPatchAt = Math.max(positionPatchAt, Number((L as RowData).updatedAt ?? 0));
+          } else {
+            changedRows.push(L as RowData);
+          }
         } else if (!lChanged && rChanged) {
           mergedRows.push(restoreRowCredentials(R as RowData, L as RowData));
         } else {
@@ -1007,12 +1055,18 @@ export function threeWayMerge(
     localChanges[domain] = changedRows;
   }
 
+  const localPositionPatches =
+    positionPatchAt > 0 && Object.keys(positionPatchRows).length > 0
+      ? { at: positionPatchAt, rows: positionPatchRows }
+      : null;
+
   return {
     remote: {
       ...(remoteMerged as unknown as Omit<WorkspaceRowsPayload, "meta">),
       meta: remote.meta ?? local.meta,
     },
     localChanges: localChanges as unknown as WorkspaceRowsPayload,
+    localPositionPatches,
     removed: [],
     conflicts,
   };

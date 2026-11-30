@@ -365,7 +365,11 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
 
         // 上传前规整数据：把非有限数字显式转成 null（JSON.stringify 也会这么
         // 做），并在同步通知里报出被污染的行；协议标量列取整。
-        const sanitized = sanitizeRowsForUpload(upload as unknown as WorkspaceRowsPayload);
+        const uploadPayload = {
+          ...(upload as unknown as WorkspaceRowsPayload),
+          ...(outcome.localPositionPatches ? { positions: outcome.localPositionPatches } : {}),
+        };
+        const sanitized = sanitizeRowsForUpload(uploadPayload);
         const fixedRows = sanitized.fixed;
 
         // 大字段外置：超过阈值的行 data 以 sha256 内容寻址上传对象存储，行内
@@ -402,6 +406,14 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           for (const domain of domains) {
             for (const row of (chunk[domain] ?? []) as unknown as Array<{ id: string }>) {
               domainById.set(row.id, `${domain}:${row.id}`);
+            }
+          }
+          if (chunk.positions?.rows) {
+            for (const domain of domains) {
+              for (const tuple of chunk.positions.rows[domain] ?? []) {
+                const id = Array.isArray(tuple) ? tuple[0] : undefined;
+                if (typeof id === "string") domainById.set(id, `${domain}:${id}`);
+              }
             }
           }
           for (const item of ack.accepted ?? []) {

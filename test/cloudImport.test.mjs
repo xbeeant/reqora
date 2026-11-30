@@ -214,6 +214,63 @@ test("三方合并：仅本地变 → 上传；仅云端变 → 下载；无基�
   assert.equal(coldR2.name, "local-edit", "本地更新时 LWW 保留本地");
 });
 
+test("三方合并：纯拖拽重排走紧凑位置补丁，不上传整行数据", () => {
+  const bigData = { doc: "x".repeat(128 * 1024) };
+  const baseRow = {
+    id: "r1",
+    name: "接口",
+    method: "GET",
+    url: "/api",
+    protocol: "http",
+    folderId: "f1",
+    position: 0,
+    updatedAt: 100,
+    data: bigData,
+  };
+  const baseline = rowsWith("requests", baseRow);
+  const remote = rowsWith("requests", { ...baseRow });
+  const local = rowsWith("requests", { ...baseRow, position: 5, updatedAt: 200 });
+
+  const outcome = threeWayMerge(local, remote, baseline);
+  assert.equal(outcome.localChanges.requests.length, 0, "仅位置变化不能再上传整行");
+  assert.deepEqual(
+    outcome.localPositionPatches,
+    { at: 200, rows: { requests: [["r1", 5]] } },
+    "应只上传 [id, position] 元组与统一时间戳",
+  );
+  const kept = outcome.remote.requests.find((row) => row.id === "r1");
+  assert.equal(kept.position, 5, "本地新顺序不能被云端旧位置覆盖");
+  assert.equal(outcome.conflicts.length, 0);
+});
+
+test("3000 行重排：云端增量只含位置元组，不重发整行", () => {
+  const count = 3000;
+  const baseRows = Array.from({ length: count }, (_, index) => ({
+    id: `r${index}`,
+    name: `接口 ${index}`,
+    method: "GET",
+    url: `/api/${index}`,
+    protocol: "http",
+    folderId: "f1",
+    position: index,
+    updatedAt: 100,
+    data: { headers: [], query: [], body: { kind: "json", raw: "{}" } },
+  }));
+  const baseline = rowsWith("requests", ...baseRows);
+  const remote = rowsWith("requests", ...baseRows.map((row) => ({ ...row })));
+  const local = rowsWith(
+    "requests",
+    ...baseRows.map((row, index) => ({ ...row, position: count - 1 - index, updatedAt: 200 })),
+  );
+
+  const outcome = threeWayMerge(local, remote, baseline);
+  assert.equal(outcome.localChanges.requests.length, 0);
+  assert.equal(outcome.localPositionPatches?.rows.requests?.length, count);
+  const bytes = new TextEncoder().encode(JSON.stringify(outcome.localPositionPatches)).length;
+  assert.ok(bytes < 100_000, `3k 位置补丁应远小于整行上传，实际 ${bytes} 字节`);
+  assert.equal(outcome.conflicts.length, 0);
+});
+
 test("三方合并：双方都改 → 冲突，保留本地版本且不上传；挂起冲突行继续跳过", () => {
   const baseline = rowsWith("requests", { id: "r1", name: "base", updatedAt: 10 });
   const local = rowsWith("requests", { id: "r1", name: "local-edit", updatedAt: 20 });
@@ -375,6 +432,18 @@ test("架构护栏：同步目标必须显式绑定，不存在静默自动创�
   assert.ok(
     source.includes("renameProject"),
     "空默认项目绑定空间 / 拉取项目时必须把本地项目重命名为协作空间名",
+  );
+});
+
+test("架构护栏：纯位置重排走云端紧凑补丁通道", async () => {
+  const source = readWorkspaceSource();
+  assert.ok(
+    source.includes("outcome.localPositionPatches"),
+    "云同步必须把三方合并产出的位置补丁带上行",
+  );
+  assert.ok(
+    source.includes("chunk.positions?.rows") && source.includes("applied === false"),
+    "ackOnly 必须把位置补丁的拒绝行纳入收敛处理",
   );
 });
 

@@ -45,6 +45,19 @@ test("empty payload produces no chunks", () => {
   assert.deepEqual(chunkRowsForUpload(emptyRows()), []);
 });
 
+test("position patches ride along with chunked uploads without becoming rows", () => {
+  const payload = emptyRows();
+  payload.positions = {
+    at: 1731300000000,
+    rows: { requests: [["r1", 3], ["r2", 1]] },
+  };
+  const chunks = chunkRowsForUpload(payload, 1024);
+  assert.equal(chunks.length, 1);
+  assert.deepEqual(chunks[0].positions, payload.positions);
+  assert.equal(chunks[0].requests.length, 0, "紧凑位置补丁不能被展开成完整行");
+  assert.equal(findOversizedRows(payload, 1024).length, 0);
+});
+
 test("payload under budget stays a single chunk with original order", () => {
   const payload = emptyRows();
   payload.folders.push({ id: "f1", updatedAt: 1, name: "集合", position: 0 });

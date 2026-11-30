@@ -99,6 +99,10 @@ public final class WorkspaceRowDtos {
             Map<String, Object> settings) {
     }
 
+    /** 紧凑位置补丁：`[id, position]` 元组 + 统一时间戳。 */
+    public record PositionPatch(long at, Map<String, List<List<Object>>> rows) {
+    }
+
     /** Upload: clients may send only the locally-winner rows per domain. */
     public record SyncRequest(
             List<FolderRow> folders,
@@ -108,7 +112,19 @@ public final class WorkspaceRowDtos {
             List<ScenarioRow> scenarios,
             List<SuiteRow> suites,
             List<ArtifactRow> artifacts,
-            MetaRow meta) {
+            MetaRow meta,
+            PositionPatch positions) {
+        public SyncRequest(
+                List<FolderRow> folders,
+                List<RequestRow> requests,
+                List<EnvironmentRow> environments,
+                List<CaseRow> cases,
+                List<ScenarioRow> scenarios,
+                List<SuiteRow> suites,
+                List<ArtifactRow> artifacts,
+                MetaRow meta) {
+            this(folders, requests, environments, cases, scenarios, suites, artifacts, meta, null);
+        }
     }
 
     /** Download / sync result: the merged, per-project row set (incl. tombstones). */

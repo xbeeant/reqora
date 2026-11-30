@@ -145,9 +145,14 @@ steps …）是 JSON `data` payload；每行携带 `updatedAt`（毫秒）与 `d
 ```
 
 同步请求体即同一形状（只送本地获胜的行，可为空对象域）；`meta` 可省略——
-只有显式提交设置时才覆盖协作空间的 meta，普通同步不影响他人设置。限制：
-单次最多 10,000 行；全部行 `data` 合计 ≤ `REQORA_WORKSPACE_MAX_BYTES`（默认 5 MiB）；
-行 id ≤ 64 字符且不得与其它协作空间的行冲突。
+只有显式提交设置时才覆盖协作空间的 meta，普通同步不影响他人设置。纯拖拽重排
+可追加可选紧凑通道 `positions`：`at` 为统一 `updatedAt`，`rows` 按域给出
+`[[id, position], ...]`（仅 `folders`/`requests`/`environments`/`scenarios`/
+`suites`/`artifacts`，无 `cases`）。服务端只改这些行的 `position`、`updatedAt`
+与 `rowVersion`，保留其余业务列；旧客户端不发送该字段时行为不变。限制：
+单次最多 10,000 行（紧凑补丁按 1 行/元组计入）；全部行 `data` 合计 ≤
+`REQORA_WORKSPACE_MAX_BYTES`（默认 5 MiB）；行 id ≤ 64 字符且不得与其它
+协作空间的行冲突。
 
 ```bash
 # 上传本地更新的行，响应为服务端合并后的全量行集
@@ -159,7 +164,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/projects/1/workspace/rows \
 # 分片上传：变更行总量可能超过单次请求上限时，客户端按字节切块逐次 POST，
 # 每块带 ?ackOnly=true 只拿确认（不回全量，避免每块都付一次全量下载的代价），
 # 全部块送达后再 GET /rows 拉一次全量行集重建本地。
-# 确认响应形状：{"projectId":1,"version":5,"accepted":[{"id":"c1","updatedAt":100}]}
+# 确认响应形状：{"projectId":1,"version":5,"accepted":[{"id":"c1","updatedAt":100,"applied":true}]}
 curl -s -X POST "http://127.0.0.1:8080/api/v1/projects/1/workspace/rows?ackOnly=true" \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"folders":[{"id":"c1","name":"示例集合","auth":null,"position":0,"updatedAt":100}],

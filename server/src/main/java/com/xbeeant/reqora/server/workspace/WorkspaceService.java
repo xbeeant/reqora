@@ -175,6 +175,7 @@ public class WorkspaceService {
         rowCount += collect(request.scenarios(), row -> toScenario(projectId, row), incoming);
         rowCount += collect(request.suites(), row -> toSuite(projectId, row), incoming);
         rowCount += collect(request.artifacts(), row -> toArtifact(projectId, row), incoming);
+        rowCount += collectPositionPatches(request.positions(), incoming);
         if (rowCount > MAX_ROWS_PER_SYNC) {
             throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE,
                     "一次同步最多 " + MAX_ROWS_PER_SYNC + " 行，收到 " + rowCount + " 行");
@@ -342,6 +343,67 @@ public class WorkspaceService {
         return rows.size();
     }
 
+    /** 位置补丁展开为“占位实体”：只带 id/position/updatedAt，由 upsert 再合并真实行。 */
+    private int collectPositionPatches(
+            WorkspaceRowDtos.PositionPatch patch, List<WorkspaceRowEntity> out) {
+        if (patch == null || patch.rows() == null) {
+            return 0;
+        }
+        if (patch.at() < 0L) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "位置补丁 at 不能为负");
+        }
+        long at = patch.at();
+        int count = 0;
+        for (Map.Entry<String, List<List<Object>>> entry : patch.rows().entrySet()) {
+            String domain = entry.getKey();
+            String kind = positionKind(domain);
+            if (kind == null) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "未知的位置补丁域: " + domain);
+            }
+            List<List<Object>> tuples = entry.getValue();
+            if (tuples == null) continue;
+            for (List<Object> tuple : tuples) {
+                if (tuple == null || tuple.size() != 2) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "位置补丁格式错误");
+                }
+                String id = tuple.get(0) == null ? "" : String.valueOf(tuple.get(0));
+                if (id.isBlank()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "位置补丁缺少 id");
+                }
+                int position;
+                if (tuple.get(1) instanceof Number number) {
+                    position = number.intValue();
+                } else {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "位置补丁 position 必须是数字（id=" + id + "）");
+                }
+                if (position < 0) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "位置补丁 position 不能为负（id=" + id + "）");
+                }
+                WorkspaceRowEntity entity = base(id, at, false);
+                entity.setKind(kind);
+                entity.setPosition(position);
+                entity.setData(null); // sentinel: position-only patch
+                out.add(entity);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static String positionKind(String domain) {
+        return switch (domain == null ? "" : domain) {
+            case "folders" -> KIND_FOLDER;
+            case "requests" -> KIND_REQUEST;
+            case "environments" -> KIND_ENVIRONMENT;
+            case "scenarios" -> KIND_SCENARIO;
+            case "suites" -> KIND_SUITE;
+            case "artifacts" -> KIND_ARTIFACT;
+            default -> null;
+        };
+    }
+
     private WorkspaceMetaEntity lockOrCreateMeta(long projectId, long actorId) {
         WorkspaceMetaEntity meta = metaMapper.lockForProject(projectId);
         if (meta != null) {
@@ -378,6 +440,9 @@ public class WorkspaceService {
      */
     private boolean upsert(
             long projectId, WorkspaceRowEntity incoming, long actorId, long newVersion) {
+        if (incoming.getData() == null) {
+            return upsertPositionPatch(projectId, incoming, newVersion);
+        }
         validateRow(incoming);
         WorkspaceRowEntity existing = rowMapper.selectById(incoming.getId());
         if (existing != null && !existing.getProjectId().equals(projectId)) {
@@ -422,6 +487,48 @@ public class WorkspaceService {
             rowMapper.deleteById(incoming.getId());
             rowMapper.insert(incoming);
         }
+        return true;
+    }
+
+    /** 位置补丁：只允许移动已存在的活行；不创建空壳行，避免破坏数据完整性。 */
+    private boolean upsertPositionPatch(long projectId, WorkspaceRowEntity patch, long newVersion) {
+        String id = patch.getId();
+        if (id == null || id.isBlank() || id.length() > MAX_ID_LENGTH) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "行 id 缺失或超长");
+        }
+        long incomingAt = patch.getUpdatedAt() == null ? 0L : patch.getUpdatedAt();
+        if (incomingAt < 0L) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "行 updatedAt 缺失（id=" + id + "）");
+        }
+        WorkspaceRowEntity existing = rowMapper.selectById(id);
+        if (existing == null || !existing.getProjectId().equals(projectId)) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(existing.getTombstone())) {
+            return false;
+        }
+        if (!Objects.equals(existing.getKind(), patch.getKind())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "位置补丁 kind 不匹配（id=" + id + "）");
+        }
+        long storedAt = existing.getUpdatedAt() == null ? 0L : existing.getUpdatedAt();
+        boolean positionChanged = !Objects.equals(existing.getPosition(), patch.getPosition());
+        boolean tieSameContent = incomingAt == storedAt && !positionChanged;
+        if (!shouldReplaceRow(storedAt, Boolean.TRUE.equals(existing.getTombstone()),
+                incomingAt, false, tieSameContent)) {
+            if (!tieSameContent) {
+                WorkspaceRowEntity cursorMarker = new WorkspaceRowEntity();
+                cursorMarker.setId(existing.getId());
+                cursorMarker.setRowVersion(newVersion);
+                rowMapper.updateById(cursorMarker);
+            }
+            return false;
+        }
+        WorkspaceRowEntity marker = new WorkspaceRowEntity();
+        marker.setId(existing.getId());
+        marker.setPosition(Math.max(0, patch.getPosition() == null ? 0 : patch.getPosition()));
+        marker.setUpdatedAt(incomingAt);
+        marker.setRowVersion(newVersion);
+        rowMapper.updateById(marker);
         return true;
     }
 
