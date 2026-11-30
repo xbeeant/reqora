@@ -10,6 +10,7 @@ import { cloudLogout as cloudLogoutRequest } from "../../../lib/cloud.ts";
 import { cloudPutObject } from "../../../lib/cloud.ts";
 import { cloudSyncRows } from "../../../lib/cloud.ts";
 import { cloudSyncRowsAck } from "../../../lib/cloud.ts";
+import type { CloudSyncAck } from "../../../lib/cloud.ts";
 import { ensureCloudProject } from "../../../lib/cloud.ts";
 import { cloudProjectFor } from "../../../lib/cloudConnection.ts";
 import { forgetCloudProject } from "../../../lib/cloudConnection.ts";
@@ -392,14 +393,35 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           );
         }
         const chunks = chunkRowsForUpload(refPayload);
+        // 服务端明确拒绝的行必须在最终三方合并里让位给服务端版本：权威行的
+        // 内容可能和基线一模一样（本地时钟偏慢的陈旧编辑被拒），只靠增量
+        // 拉取看不出变化，普通合并会把它当成「仅本地变」并无休止重传。
+        const rejectedIds = new Set<string>();
+        const recordRejected = (ack: CloudSyncAck, chunk: WorkspaceRowsPayload) => {
+          const domainById = new Map<string, string>();
+          for (const domain of domains) {
+            for (const row of (chunk[domain] ?? []) as unknown as Array<{ id: string }>) {
+              domainById.set(row.id, `${domain}:${row.id}`);
+            }
+          }
+          for (const item of ack.accepted ?? []) {
+            if (item.applied === false) {
+              const key = domainById.get(item.id);
+              if (key) rejectedIds.add(key);
+            }
+          }
+        };
         if (chunks.length > 1) {
           for (let index = 0; index < chunks.length; index += 1) {
             set({ cloudNotice: t("store.cloud.chunkProgress", { index: index + 1, total: chunks.length }) });
-            await retryConflicts(() => cloudSyncRowsAck(target.id, chunks[index]));
+            const ack = await retryConflicts(() => cloudSyncRowsAck(target.id, chunks[index]));
+            recordRejected(ack, chunks[index]);
           }
         } else if (chunks.length === 1) {
-          // 单块整包路径（响应由收尾增量拉取统一取代，不再单独应用）。
-          await retryConflicts(() => cloudSyncRows(target.id, chunks[0]));
+          // 单块也走 ackOnly，才能拿到逐行 applied；旧服务端忽略该参数时仍
+          // 返回全量行集（accepted 缺失 ⇒ 不标记拒绝），行为与之前一致。
+          const ack = await retryConflicts(() => cloudSyncRowsAck(target.id, chunks[0]));
+          recordRejected(ack, chunks[0]);
         }
 
         // 收尾增量拉取（同游标）：服务端在我们上传期间写入的行——包括自己
@@ -412,7 +434,10 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         const freshRedactedRows = snapshotToRows(
           stripForUpload(get().snapshot) as unknown as WorkspaceSnapshot,
         );
-        const outcome2 = threeWayMerge(freshRedactedRows, remoteView2, baselineRows, { skipIds });
+        const outcome2 = threeWayMerge(freshRedactedRows, remoteView2, baselineRows, {
+          skipIds,
+          rejectedIds,
+        });
 
         // 本地视图必须用三方合并结果（outcome2.remote）重建，而不是直接套用
         // 服务端行集：threeWayMerge 会保留挂起冲突行的本地版本、本地新建行，

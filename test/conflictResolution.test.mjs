@@ -143,3 +143,21 @@ test("merged row keeps its shape through the snapshot round-trip", () => {
   assert.equal(typeof merged.position, "number");
   assert.equal(typeof merged.method, "string");
 });
+
+test("server-rejected upload converges even when the server row equals the baseline", () => {
+  // 本地时钟偏慢：陈旧编辑被服务端拒绝，而服务端权威行的内容与基线完全相同。
+  // 只靠增量拉取无法区分，普通三方合并会把它误判成「仅本地变」再次上传。
+  const base = row({ updatedAt: 20, name: "ServerWinner" });
+  const local = row({ updatedAt: 15, name: "LocalStaleEdit" });
+
+  const withoutAck = threeWayMerge(rowsWith(local), rowsWith(base), rowsWith(base));
+  assert.equal(withoutAck.remote.requests[0].name, "LocalStaleEdit");
+  assert.equal(withoutAck.localChanges.requests.length, 1, "无 ack 信号时确实会误判");
+
+  const withAck = threeWayMerge(rowsWith(local), rowsWith(base), rowsWith(base), {
+    rejectedIds: new Set(["requests:r1"]),
+  });
+  assert.equal(withAck.remote.requests[0].name, "ServerWinner");
+  assert.equal(withAck.localChanges.requests.length, 0, "被拒绝的编辑不得再次上传");
+  assert.equal(withAck.conflicts.length, 0);
+});

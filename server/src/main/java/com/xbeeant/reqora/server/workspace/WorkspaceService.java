@@ -188,21 +188,23 @@ public class WorkspaceService {
         }
 
         WorkspaceMetaEntity meta = lockOrCreateMeta(projectId, actorId);
-        // rowVersion = the meta.version of the sync that applied the row; it
-        // feeds the incremental-download cursor. Rows the merge skips (stored
-        // is newer) keep their original stamp and stay invisible to deltas.
+        // rowVersion = the meta.version of the sync that last settled the row;
+        // it feeds the incremental-download cursor. A merge that skips a stale
+        // upload is still a settlement: the authoritative stored row is
+        // re-stamped so rowsSince(cursor) exposes it to the uploading client.
         long newVersion = meta.getVersion() + 1;
         for (WorkspaceRowEntity row : incoming) {
             row.setRowVersion(newVersion);
         }
         // Accepted = every row this request carried, with the merge outcome.
         // applied=false means the server kept its own stored row (stored
-        // updatedAt is newer or equal-timestamp); the row is still settled
-        // server-side, and its server version reaches the client through the
-        // next delta pull (rowVersion > cursor ⇒ row appears again).
+        // updatedAt is newer or equal-timestamp). Except for an idempotent
+        // same-content resend, that stored row is re-stamped to newVersion and
+        // therefore reaches the client through the next delta pull
+        // (rowVersion > cursor ⇒ row appears again).
         List<WorkspaceRowDtos.AcceptedRow> accepted = new ArrayList<>(incoming.size());
         for (WorkspaceRowEntity row : incoming) {
-            boolean applied = upsert(projectId, row, actorId);
+            boolean applied = upsert(projectId, row, actorId, newVersion);
             accepted.add(new WorkspaceRowDtos.AcceptedRow(
                     row.getId(), row.getUpdatedAt() == null ? 0L : row.getUpdatedAt(), applied));
         }
@@ -368,8 +370,14 @@ public class WorkspaceService {
      * Per-row last-writer-wins. Returns whether the incoming row was actually
      * applied (inserted or replaced the stored row); false = stored row was
      * newer, equal without a deletion marker, or already deleted.
+     *
+     * <p>A false result still has to be visible to the incremental-download
+     * cursor: otherwise a client with a stale clock re-uploads its losing edit
+     * on every sync and never converges. Only a true idempotent re-upload
+     * (same timestamp and same content) keeps the old rowVersion.</p>
      */
-    private boolean upsert(long projectId, WorkspaceRowEntity incoming, long actorId) {
+    private boolean upsert(
+            long projectId, WorkspaceRowEntity incoming, long actorId, long newVersion) {
         validateRow(incoming);
         WorkspaceRowEntity existing = rowMapper.selectById(incoming.getId());
         if (existing != null && !existing.getProjectId().equals(projectId)) {
@@ -389,6 +397,17 @@ public class WorkspaceService {
                     && sameRowContent(existing, incoming);
             if (!shouldReplaceRow(storedAt, storedDeleted,
                     incomingAt == null ? 0L : incomingAt, incomingDeleted, tieSameContent)) {
+                // 权威行留在库里，但必须借本次同步的版本号重新盖戳，否则它的
+                // rowVersion 不 > 客户端游标，收尾增量拉取看不到它，三方合并
+                // 会把陈旧本地编辑当成新变更再次上传，永远无法收敛。
+                // 同时间戳 + 同内容的纯幂等重传是唯一例外：保持版本稳定，
+                // 避免同一行无意义地反复出现在增量里。
+                if (!tieSameContent) {
+                    WorkspaceRowEntity cursorMarker = new WorkspaceRowEntity();
+                    cursorMarker.setId(existing.getId());
+                    cursorMarker.setRowVersion(newVersion);
+                    rowMapper.updateById(cursorMarker);
+                }
                 return false; // stored row wins under the merge rules
             }
         }
@@ -423,7 +442,8 @@ public class WorkspaceService {
      *   <li>live vs live tie: server-receipt-order — the row arriving later is
      *       the latest intent and wins when content actually differs; identical
      *       content is an idempotent re-upload (no-op keeps rowVersion stable,
-     *       so the row does not reappear in delta pulls).</li>
+     *       so the row does not reappear in delta pulls); other skips re-stamp
+     *       the stored row so the next delta pull exposes the winner.</li>
      * </ul>
      * A missing stored timestamp always loses. Client clocks remain the
      * primary comparator (needed for idempotent re-uploads and offline edits

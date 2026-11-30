@@ -847,12 +847,14 @@ const rowsEqual = (a: RowData | null, b: RowData | null): boolean => {
  *   记入 conflicts 交由用户裁决（用本地 / 用云端）。
  * 无基线（首次同步 / 基线失效）时退化为现有 LWW 语义，不产生冲突——
  * 第一轮同步的目的就是建立基线。相等时间戳与墓碑的收敛规则同 `mergeRows`。
+ * `rejectedIds`（服务端 ack 中 applied=false 的行）强制采用服务端版本，
+ * 避免陈旧本地时钟让被拒绝的编辑反复上传、永不收敛。
  */
 export function threeWayMerge(
   local: WorkspaceRowsPayload,
   remote: WorkspaceRowsPayload,
   baseline: WorkspaceRowsPayload | null,
-  options?: { skipIds?: Set<string> },
+  options?: { skipIds?: Set<string>; rejectedIds?: Set<string> },
 ): ThreeWayOutcome {
   // 无基线（首次同步 / 换绑后基线失效）：退化为现有 LWW 语义建立基线，
   // 不产生冲突——否则所有行都会被误判为「双方都改了」。
@@ -861,6 +863,7 @@ export function threeWayMerge(
     return { ...fallback, removed: [], conflicts: [] };
   }
   const skip = options?.skipIds;
+  const rejected = options?.rejectedIds;
   const localByDomain = new Map<RowDomain, Map<string, RowData>>(
     ROW_DOMAINS.map((domain) => [
       domain,
@@ -907,6 +910,16 @@ export function threeWayMerge(
       // 挂起中的冲突行：保留本地版本，不上传、不覆盖、不重复报告。
       if (skip?.has(`${domain}:${id}`)) {
         if (L) mergedRows.push(L as RowData);
+        continue;
+      }
+
+      // 服务端明确拒绝的上传（ackOnly 的 applied=false）：服务端权威行留在
+      // 库中，内容和基线可能完全相同；若按普通三方合并会判成「仅本地变」
+      // 并把陈旧编辑（本地时钟偏慢）再次上传，永远收敛不了。这里直接让位
+      // 给服务端版本，同时回填本机凭据，且不再标为待上传。
+      if (rejected?.has(`${domain}:${id}`)) {
+        if (R) mergedRows.push(restoreRowCredentials(R as RowData, L as RowData));
+        else if (B) mergedRows.push(B as RowData);
         continue;
       }
 
