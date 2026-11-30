@@ -80,6 +80,47 @@ function asConflicts(raw: Record<string, unknown> | null): GitSyncConflict[] {
 
 const conflictKey = (domain: string, id: string): string => `${domain}:${id}`;
 
+/**
+ * Git IPC 没有内建超时：一个永不 settle 的 await 会让 gitBusy / syncConverting
+ * 永远为 true，自动同步心跳从此每次都提前返回。
+ */
+const GIT_IPC_TIMEOUT_MS = 30_000;
+
+/**
+ * 给 Git IPC 加超时闸门。它不能取消 Tauri 侧的调用，但能保证等待方一定
+ * settle：超时后 Promise 直接 reject，调用方的 catch/finally 照常释放锁。
+ * 迟到的原始结果不会被 race 的胜者采纳，因此不会覆盖后续操作的状态。
+ */
+function withGitTimeout<T>(
+  work: Promise<T>,
+  action: string,
+  timeoutMs: number = GIT_IPC_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error(
+              t("sync.error.gitTimeout", {
+                action,
+                duration:
+                  timeoutMs >= 1000
+                    ? `${Math.round(timeoutMs / 1000)}s`
+                    : `${timeoutMs}ms`,
+              }),
+            ),
+          ),
+        timeoutMs,
+      );
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
   const { set, get, persistFull } = ctx;
 
@@ -102,7 +143,7 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
       return;
     }
     try {
-      set({ gitStatus: await api.gitSyncStatus(dir) });
+      set({ gitStatus: await withGitTimeout(api.gitSyncStatus(dir), "status") });
     } catch {
       set({ gitStatus: null });
     }
@@ -113,9 +154,16 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
     dir: string,
     action: "init" | "pull" | "commit" | "push",
     message?: string,
-    { fatal = true }: { fatal?: boolean } = {},
+    {
+      fatal = true,
+      timeoutMs = GIT_IPC_TIMEOUT_MS,
+    }: { fatal?: boolean; timeoutMs?: number } = {},
   ): Promise<string> => {
-    const result = await api.gitSyncRun(dir, action, message);
+    const result = await withGitTimeout(
+      api.gitSyncRun(dir, action, message),
+      action,
+      timeoutMs,
+    );
     if (!result.ok) {
       const detail = (result.stderr || result.stdout).trim() || `exit ${result.code}`;
       if (fatal) throw new Error(t("sync.error.gitFailed", { action, message: detail }));
@@ -214,19 +262,31 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
         return;
       }
       set({ gitBusy: true, gitError: null, gitNotice: null });
+      const timeoutMs = options.timeoutMs ?? GIT_IPC_TIMEOUT_MS;
       try {
         let pullWarning = "";
         const shouldPull = options.pull === true || (options.pull === undefined && state.gitAutoPull);
         if (shouldPull) {
-          const status = await api.gitSyncStatus(dir);
+          const status = await withGitTimeout(
+            api.gitSyncStatus(dir),
+            "status",
+            timeoutMs,
+          );
           if (status.available && status.repo) {
             // 无远端 / 无 tracking 分支的仓库 pull 会失败，但本地同步仍可继续：
             // 这里只把它作为提示带进同步结果，绝不阻断读写。
-            pullWarning = await runGit(dir, "pull", undefined, { fatal: false });
+            pullWarning = await runGit(dir, "pull", undefined, {
+              fatal: false,
+              timeoutMs,
+            });
           }
         }
 
-        const files = await api.gitSyncReadFiles(dir);
+        const files = await withGitTimeout(
+          api.gitSyncReadFiles(dir),
+          "read files",
+          timeoutMs,
+        );
         const baseline = asBaseline(await gitSyncStateStore.load(projectId()), dir);
         const plan = planGitSync(get().snapshot, files, {
           baseline,
@@ -251,7 +311,11 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
         set({ snapshot: plan.snapshot });
         persistFull();
         if (Object.keys(plan.changedFiles).length > 0) {
-          await api.gitSyncWriteFiles(dir, plan.changedFiles);
+          await withGitTimeout(
+            api.gitSyncWriteFiles(dir, plan.changedFiles),
+            "write files",
+            timeoutMs,
+          );
         }
         await gitSyncStateStore.save(projectId(), {
           dir,
@@ -271,9 +335,10 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
             dir,
             "commit",
             options.message || t("sync.action.commitMessage"),
+            { timeoutMs },
           );
         }
-        if (options.push) await runGit(dir, "push");
+        if (options.push) await runGit(dir, "push", undefined, { timeoutMs });
         void refreshGitStatus();
         set({
           gitNotice: t("sync.notice.syncDone", {
@@ -316,7 +381,7 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
           const snapshot = get().snapshot;
           const files = snapshotToGitFiles(snapshot);
           const rows = projectGitSyncRows(snapshot);
-          await api.gitSyncWriteFiles(dir, files);
+          await withGitTimeout(api.gitSyncWriteFiles(dir, files), "write files");
           await gitSyncStateStore.save(id, {
             dir,
             files,

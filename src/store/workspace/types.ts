@@ -437,6 +437,8 @@ interface WorkspaceShape {
     commit?: boolean;
     push?: boolean;
     message?: string;
+    /** 单次 Git IPC 的超时上限；缺省 30s，测试可注入短值。 */
+    timeoutMs?: number;
   }) => Promise<void>;
   gitResolveConflict: (domain: string, id: string, choice: "local" | "git") => void;
   gitApplyResolutions: () => Promise<void>;

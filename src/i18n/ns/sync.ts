@@ -70,6 +70,7 @@ export const zh = {
 
   "sync.error.dirRequired": "请先选择 Git-native 同步目录",
   "sync.error.gitFailed": "git {action} 失败：{message}",
+  "sync.error.gitTimeout": "git {action} 超时（{duration}），已释放同步锁",
   "sync.error.resolveFirst": "请先裁决 Git 同步冲突，再执行通道转换",
   "sync.error.loginRequired": "请先登录协作服务端，再进行 Git → 服务端转换",
   "sync.error.bindSpaceFirst": "请先为当前项目绑定协作空间，再进行转换",
@@ -145,6 +146,7 @@ export const en: Record<string, string> = {
 
   "sync.error.dirRequired": "Choose a Git-native sync directory first",
   "sync.error.gitFailed": "git {action} failed: {message}",
+  "sync.error.gitTimeout": "git {action} timed out after {duration}; sync lock released",
   "sync.error.resolveFirst": "Resolve Git sync conflicts before transferring channels",
   "sync.error.loginRequired": "Sign in to the collaboration server before a Git → server transfer",
   "sync.error.bindSpaceFirst": "Bind this project to a collaboration space before transferring",
