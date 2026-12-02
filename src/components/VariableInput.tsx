@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   filterVariableSuggestions,
@@ -28,6 +28,8 @@ function detectTrigger(value: string, caret: number): Trigger | null {
 interface Props {
   value: string;
   onChange: (value: string) => void;
+  /** Return true when the paste was handled (the default paste is cancelled). */
+  onPaste?: (text: string) => boolean;
   /** Candidates offered when the user types `{{`. */
   suggestions: readonly VariableSuggestion[];
   className?: string;
@@ -66,6 +68,7 @@ interface KeyEventLike {
 export function VariableInput({
   value,
   onChange,
+  onPaste,
   suggestions,
   className = "",
   placeholder,
@@ -167,6 +170,15 @@ export function VariableInput({
     refresh(next, event.currentTarget.selectionStart ?? next.length);
   };
 
+  const handlePaste = (event: ClipboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (!onPaste) return;
+    const handled = onPaste(event.clipboardData.getData("text/plain"));
+    if (handled) {
+      event.preventDefault();
+      close();
+    }
+  };
+
   const handleClick = (event: EditorEvent) => {
     refresh(event.currentTarget.value, event.currentTarget.selectionStart ?? 0);
   };
@@ -209,6 +221,7 @@ export function VariableInput({
     spellCheck,
     "aria-label": ariaLabel,
     onChange: handleChange,
+    onPaste: handlePaste,
     onClick: handleClick,
     onKeyDown: handleKeyDown,
     onBlur: close,

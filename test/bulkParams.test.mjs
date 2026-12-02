@@ -6,6 +6,7 @@ import {
   applyCaseStyle,
   itemsToBulkText,
   parseBulkText,
+  parseUrlQueryPaste,
   serializeBulkRows,
 } from "../src/lib/bulkParams.ts";
 
@@ -192,4 +193,34 @@ test("applyBulkEdit: duplicate keys collapse, empty keys are ignored, ids are un
   assert.equal(items[0].value, "2");
   assert.deepEqual(descriptions, { [items[0].id]: "页码" });
   assert.equal(new Set(items.map((row) => row.id)).size, items.length);
+});
+
+test("parseUrlQueryPaste: appends parsed query without clearing existing rows", () => {
+  const existing = [
+    kvRow("p", "page", "1", { enabled: false, secret: true }),
+    kvRow("blank", "", ""),
+  ];
+  const parsed = parseUrlQueryPaste(
+    " https://api.example.com/users?page=9&token=a%20b+c&ids[]=1&ids[]=2&flag&page=10#section ",
+    existing,
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.url, "https://api.example.com/users");
+  assert.equal(parsed.count, 4);
+  assert.deepEqual(
+    parsed.query.find((row) => row.key === "page"),
+    kvRow("p", "page", "10", { enabled: false, secret: true }),
+  );
+  assert.equal(parsed.query.find((row) => row.key === "token")?.value, "a b c");
+  assert.equal(parsed.query.find((row) => row.key === "ids[]")?.value, "2");
+  assert.equal(parsed.query.find((row) => row.key === "flag")?.value, "");
+  assert.equal(parsed.query.some((row) => row.key === ""), false);
+});
+
+test("parseUrlQueryPaste: keeps template expressions and skips non-query text", () => {
+  const parsed = parseUrlQueryPaste("{{baseUrl}}/users?filter={{a?b}}#top", []);
+  assert.equal(parsed?.url, "{{baseUrl}}/users");
+  assert.equal(parsed?.query[0].value, "{{a?b}}");
+  assert.equal(parseUrlQueryPaste("page=1&size=2", []), null);
+  assert.equal(parseUrlQueryPaste("https://example.com/#top?a=1", []), null);
 });

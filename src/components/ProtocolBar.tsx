@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { ArrowLeft, Cable } from "lucide-react";
 import { collectVariableSuggestions } from "../lib/variables.ts";
+import { parseUrlQueryPaste } from "../lib/bulkParams.ts";
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import type { RequestProtocol } from "../types";
@@ -35,6 +36,9 @@ export function ProtocolBar() {
   const activeEnvironmentId = useWorkspace((state) => state.snapshot.activeEnvironmentId);
   const setDraft = useWorkspace((state) => state.setDraft);
   const setDetailTab = useWorkspace((state) => state.setDetailTab);
+  const readOnly = useWorkspace(
+    (state) => state.activeTab?.kind === "history" || state.activeTab?.kind === "revision",
+  );
   const protocol: RequestProtocol = draft.protocol ?? "http";
   const activeEnvironment = environments.find(
     (environment) => environment.id === activeEnvironmentId,
@@ -47,6 +51,13 @@ export function ProtocolBar() {
       }),
     [activeEnvironment, draft.url],
   );
+  const handleUrlPaste = (text: string): boolean => {
+    if (readOnly || protocol === "tcp" || protocol === "mqtt") return false;
+    const parsed = parseUrlQueryPaste(text, draft.query);
+    if (!parsed) return false;
+    setDraft({ url: parsed.url, query: parsed.query });
+    return true;
+  };
 
   return (
     <div className="wb-protocol-bar">
@@ -77,6 +88,7 @@ export function ProtocolBar() {
         className="wb-url-input !h-7 !py-0 !text-[11px]"
         value={draft.url}
         onChange={(url) => setDraft({ url })}
+        onPaste={handleUrlPaste}
         suggestions={suggestions}
         spellCheck={false}
         ariaLabel={t("request.protocol.url.aria")}

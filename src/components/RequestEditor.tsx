@@ -17,7 +17,13 @@ import {
   variablesFrom,
 } from "../lib/template";
 import { collectVariableSuggestions } from "../lib/variables.ts";
-import { applyBulkEdit, type BulkMode, type BulkRow, type CaseStyle } from "../lib/bulkParams.ts";
+import {
+  applyBulkEdit,
+  parseUrlQueryPaste,
+  type BulkMode,
+  type BulkRow,
+  type CaseStyle,
+} from "../lib/bulkParams.ts";
 import { emptyDoc, emptyParamMeta } from "../lib/defaults.ts";
 import {
   defaultAuth,
@@ -294,6 +300,13 @@ export function RequestEditor() {
   const isTcp = protocol === "tcp";
   const isMqtt = protocol === "mqtt";
   const isSoap = protocol === "soap";
+  const handleUrlPaste = (text: string): boolean => {
+    if (readOnly || isTcp || isMqtt) return false;
+    const parsed = parseUrlQueryPaste(text, draft.query);
+    if (!parsed) return false;
+    setDraft({ url: parsed.url, query: parsed.query });
+    return true;
+  };
   // MQTT 由专属面板发布 / 订阅，没有「发送 / 历史 / 压测」这些 HTTP 动作。
   const hideHttpActions = isWs || isMqtt;
 
@@ -351,6 +364,7 @@ export function RequestEditor() {
           className="wb-url-input"
           value={draft.url}
           onChange={(url) => setDraft({ url })}
+          onPaste={handleUrlPaste}
           disabled={readOnly}
           suggestions={suggestions}
           placeholder={

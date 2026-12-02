@@ -12,6 +12,7 @@ import { uid } from "./id.ts";
  *
  * The result is always a plain `KeyValue[]` compatible with the request
  * draft (query / headers / form-urlencoded / form-data rows all share it).
+ * `parseUrlQueryPaste` reuses the same row-merging rules for URL addresses.
  */
 
 export type BulkFormat = "kv" | "json" | "desc";
@@ -367,4 +368,61 @@ export function applyBulkEdit(options: BulkApplyOptions): BulkApplyResult {
       ? built
       : [...clean.filter((item) => !usedIds.has(item.id)), ...built];
   return { items, descriptions };
+}
+
+// ------------------------------------------------------- URL pasting ----
+
+export interface UrlQueryPaste {
+  /** URL without the query string or fragment. */
+  url: string;
+  /** Existing rows plus parsed query rows (same key reuses the existing row). */
+  query: KeyValue[];
+  /** Number of distinct keys found in the pasted query string. */
+  count: number;
+}
+
+/** Index of the first delimiter outside template expressions like `{{a?b}}`. */
+function topLevelIndex(text: string, delimiter: "?" | "#"): number {
+  let depth = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "{") depth += 1;
+    else if (char === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && char === delimiter) return index;
+  }
+  return -1;
+}
+
+/**
+ * Parse a URL pasted into the address bar into `{ url, query }`.
+ * Returns `null` for text that is not a URL with a query string, so callers
+ * can leave the browser's native paste behaviour untouched in that case.
+ */
+export function parseUrlQueryPaste(text: string, existing: KeyValue[]): UrlQueryPaste | null {
+  const raw = (text ?? "").trim();
+  const queryIndex = topLevelIndex(raw, "?");
+  if (queryIndex <= 0) return null;
+  const hashIndex = topLevelIndex(raw, "#");
+  if (hashIndex >= 0 && hashIndex < queryIndex) return null;
+
+  const queryText = raw.slice(queryIndex + 1, hashIndex >= 0 ? hashIndex : raw.length);
+  if (!queryText) return null;
+
+  const rows: BulkRow[] = [];
+  const seen = new Set<string>();
+  for (const [key, value] of new URLSearchParams(queryText)) {
+    const trimmed = key.trim();
+    if (!trimmed) continue;
+    seen.add(trimmed.toLowerCase());
+    rows.push({ key: trimmed, value, description: "" });
+  }
+  if (rows.length === 0) return null;
+
+  const { items } = applyBulkEdit({
+    existing,
+    rows,
+    caseStyle: "as-is",
+    mode: "append",
+  });
+  return { url: raw.slice(0, queryIndex), query: items, count: seen.size };
 }
