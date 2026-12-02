@@ -69,6 +69,55 @@ test("stale hint fires only when the interface changed after the sync", () => {
   assert.equal(synced.request.updatedAt, 0, "case keeps its own identity");
 });
 
+test("syncCaseFromRequest keeps scenario values while refreshing the interface definition", () => {
+  const base = request();
+  const item = newCaseFromRequest(base, "异常参数", "负向");
+  item.request = normalizeRequest({
+    ...item.request,
+    query: item.request.query.map((row) => {
+      if (row.key === "page") return { ...row, value: "9" };
+      if (row.key === "size") return { ...row, value: "5", enabled: true };
+      return row;
+    }),
+    headers: item.request.headers.map((row) =>
+      row.key === "X-Client" ? { ...row, value: "CaseClient" } : row,
+    ),
+    body: { type: "json", content: '{"user":{"name":"bob","age":30,"tags":["x"]},"ok":false}' },
+    preScript: "pm.variables.set('case', '1');",
+  });
+  const changed = normalizeRequest({
+    ...base,
+    method: "GET",
+    url: "{{baseUrl}}/logout",
+    query: [...base.query, { id: uid(), key: "trace", value: "on", enabled: true }],
+    body: { type: "json", content: '{"user":{"name":"","age":0,"tags":[]},"ok":true,"version":2}' },
+    updatedAt: 200,
+    contentUpdatedAt: 200,
+  });
+
+  const synced = syncCaseFromRequest(item, changed);
+  assert.equal(synced.request.url, changed.url);
+  assert.equal(synced.request.method, "GET");
+  assert.equal(synced.request.id, item.request.id);
+  assert.deepEqual(
+    synced.request.query.map((row) => `${row.key}=${row.value}`),
+    ["page=9", "size=5", "trace=on"],
+  );
+  assert.equal(
+    synced.request.headers.find((row) => row.key === "X-Client")?.value,
+    "CaseClient",
+  );
+  assert.equal(synced.request.preScript, "pm.variables.set('case', '1');");
+  assert.deepEqual(
+    JSON.parse(synced.request.body.type === "json" ? synced.request.body.content : "{}"),
+    { user: { name: "bob", age: 30, tags: ["x"] }, ok: false, version: 2 },
+  );
+  assert.equal(isCaseStale(synced, changed), false);
+  assert.equal(synced.request.updatedAt, 0);
+  synced.request.query[0].value = "mutated";
+  assert.equal(changed.query[0].value, "1", "case does not share mutable rows with the interface");
+});
+
 test("group counts and ordering follow the Apifox chip order", () => {
   const base = request();
   const items = [

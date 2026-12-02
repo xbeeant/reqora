@@ -275,7 +275,7 @@ export const zh = {
   "request.detail.case.rename.title": "双击修改用例名称",
   "request.detail.case.stale": "接口已变更 · 点击同步",
   "request.detail.case.stale.title":
-    "用例创建后接口发生了变更；同步会用接口最新定义覆盖用例的请求部分",
+    "用例创建后接口发生了变更；同步会用接口最新定义刷新用例请求，并保留用例已有的参数值",
   "request.detail.case.expectedStatus": "期望状态码 {status}",
   "request.detail.case.lastRun.title": "最近运行 {time}",
   "request.detail.case.passed": "通过",
@@ -679,7 +679,7 @@ export const en = {
   "request.detail.case.rename.title": "Double-click to rename the case",
   "request.detail.case.stale": "API changed · click to sync",
   "request.detail.case.stale.title":
-    "The API changed after this case was created; syncing overwrites the case's request with the API's latest definition",
+    "The API changed after this case was created; syncing refreshes the case request with the latest API definition while keeping the values already set in the case",
   "request.detail.case.expectedStatus": "Expected status {status}",
   "request.detail.case.lastRun.title": "Last run {time}",
   "request.detail.case.passed": "Passed",

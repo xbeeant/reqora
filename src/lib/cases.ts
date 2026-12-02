@@ -1,4 +1,4 @@
-import type { ApiCase, CaseGroup, CaseRunResult, RequestDraft } from "../types";
+import type { ApiCase, AuthSpec, BodySpec, CaseGroup, CaseRunResult, KeyValue, RequestDraft } from "../types";
 import { CASE_GROUPS } from "../types.ts";
 import { normalizeRequest } from "./defaults.ts";
 import { uid } from "./id.ts";
@@ -36,17 +36,131 @@ export function newCaseFromRequest(request: RequestDraft, name = "新用例", gr
   };
 }
 
-/** Re-copy the request part from the interface, keeping case identity/metadata. */
+const CASE_ROW_VALUE_FIELDS = ["value", "enabled", "secret", "file", "fileName", "contentType"] as const;
+
+/** Match by stable id first, then by key; the interface owns rows, the case owns their values. */
+function mergeCaseRows<T extends KeyValue>(incoming: readonly T[], existing: readonly T[]): T[] {
+  const used = new Set<number>();
+  return incoming.map((row) => {
+    if (!row?.key) return structuredClone(row);
+    const lowerKey = row.key.trim().toLowerCase();
+    let match = existing.findIndex((old, at) => !used.has(at) && old?.id === row.id);
+    if (match < 0) {
+      match = existing.findIndex(
+        (old, at) => !used.has(at) && old?.key.trim().toLowerCase() === lowerKey,
+      );
+    }
+    if (match < 0) return structuredClone(row);
+    used.add(match);
+    const saved = existing[match];
+    const merged = { ...row, id: saved.id } as T;
+    for (const field of CASE_ROW_VALUE_FIELDS) {
+      const value = (saved as unknown as Record<string, unknown>)[field];
+      if (value !== undefined) (merged as unknown as Record<string, unknown>)[field] = value;
+    }
+    return merged;
+  });
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Keep values typed in the case while accepting new fields added to the interface body. */
+function mergeJsonValue(template: unknown, saved: unknown): unknown {
+  if (Array.isArray(template) && Array.isArray(saved)) {
+    const merged = template.map((item, index) => mergeJsonValue(item, saved[index]));
+    for (let index = template.length; index < saved.length; index += 1) merged.push(saved[index]);
+    return merged;
+  }
+  if (isObject(template) && isObject(saved)) {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(template)) {
+      out[key] = Object.prototype.hasOwnProperty.call(saved, key)
+        ? mergeJsonValue(value, saved[key])
+        : value;
+    }
+    for (const [key, value] of Object.entries(saved)) {
+      if (!Object.prototype.hasOwnProperty.call(out, key)) out[key] = value;
+    }
+    return out;
+  }
+  return saved === undefined ? template : saved;
+}
+
+function mergeJsonContent(existing: string, incoming: string): string {
+  const saved = (existing ?? "").trim();
+  const next = (incoming ?? "").trim();
+  if (!saved) return incoming;
+  if (!next) return saved;
+  try {
+    const merged = mergeJsonValue(JSON.parse(next), JSON.parse(saved));
+    return JSON.stringify(merged, null, 2);
+  } catch {
+    return saved;
+  }
+}
+
+function mergeCaseBody(existing: BodySpec, incoming: BodySpec): BodySpec {
+  if (incoming.type === "formUrlEncoded" && existing.type === "formUrlEncoded") {
+    return { ...incoming, items: mergeCaseRows(incoming.items, existing.items) };
+  }
+  if (incoming.type === "formData" && existing.type === "formData") {
+    return { ...incoming, items: mergeCaseRows(incoming.items, existing.items) };
+  }
+  if (incoming.type === "json" && existing.type === "json") {
+    return { ...incoming, content: mergeJsonContent(existing.content, incoming.content) };
+  }
+  if (incoming.type === "raw" && existing.type === "raw") {
+    return { ...incoming, content: existing.content?.trim() ? existing.content : incoming.content };
+  }
+  if (incoming.type === "graphql" && existing.type === "graphql") {
+    return {
+      ...incoming,
+      query: existing.query?.trim() ? existing.query : incoming.query,
+      variables: mergeJsonContent(existing.variables ?? "", incoming.variables ?? ""),
+    };
+  }
+  if (incoming.type === "binary" && existing.type === "binary" && existing.data?.trim()) {
+    return { ...incoming, data: existing.data };
+  }
+  return incoming;
+}
+
+function mergeCaseAuth(existing: AuthSpec | undefined, incoming: AuthSpec | undefined): AuthSpec {
+  const next = incoming ?? { type: "none" };
+  if (!existing || existing.type !== next.type) return next;
+  return existing;
+}
+
+const hasText = (value: string | undefined): boolean => !!value?.trim();
+
+/**
+ * Refresh the interface definition in a case while keeping the values entered
+ * for the scenario. New interface rows/fields are added; rows removed from the
+ * interface disappear, but every surviving row keeps the case's own value.
+ */
 export function syncCaseFromRequest(caseItem: ApiCase, request: RequestDraft): ApiCase {
   const now = Date.now();
+  const incoming = structuredClone(normalizeRequest(request));
+  const saved = structuredClone(normalizeRequest(caseItem.request));
+  const merged = normalizeRequest({
+    ...incoming,
+    id: saved.id,
+    doc: undefined,
+    headers: mergeCaseRows(incoming.headers, saved.headers),
+    query: mergeCaseRows(incoming.query, saved.query),
+    pathVariables: mergeCaseRows(incoming.pathVariables ?? [], saved.pathVariables ?? []),
+    body: mergeCaseBody(saved.body, incoming.body),
+    auth: mergeCaseAuth(saved.auth, incoming.auth),
+    preScript: hasText(saved.preScript) ? saved.preScript : incoming.preScript,
+    postScript: hasText(saved.postScript) ? saved.postScript : incoming.postScript,
+    assertions: saved.assertions?.length ? saved.assertions : incoming.assertions,
+    stream: saved.stream && saved.stream !== "auto" ? saved.stream : incoming.stream,
+    updatedAt: 0,
+  });
   return {
     ...caseItem,
-    request: normalizeRequest({
-      ...request,
-      id: caseItem.request.id,
-      doc: undefined,
-      updatedAt: 0,
-    }),
+    request: merged,
     syncedAt: request.contentUpdatedAt ?? request.updatedAt ?? now,
     updatedAt: now,
   };

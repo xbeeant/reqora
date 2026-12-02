@@ -340,7 +340,8 @@ export interface CaseRunResult {
 /**
  * One case = one scenario of an interface. It stores an editable snapshot of
  * the interface request plus test intent; `syncedAt` lets the UI hint when the
- * interface changed afterwards ("从接口同步" re-copies the request part).
+ * interface changed afterwards ("从接口同步" refreshes the definition while
+ * keeping the case's own parameter values).
  */
 export interface ApiCase {
   id: string;
