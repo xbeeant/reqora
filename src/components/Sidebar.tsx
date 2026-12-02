@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,10 @@ import {
   dropKey,
   historyKindLabel,
   methodClass,
+  readTreeCollapse,
+  toggleCollapseList,
+  writeTreeCollapse,
+  type TreeCollapseState,
   type DragItem,
   type GroupedCollection,
   type InsertHint,
@@ -62,8 +67,20 @@ import {
 
 export function Sidebar({ view }: { view: SideView }) {
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  // Keys: "<collection id>" | "req:<request id>" | "folder:<collection id>|<path>".
+  const activeProjectId = useWorkspace((state) => state.projectsState?.activeProjectId ?? "");
+  // Keys: "<collection id>" | dropKey("<collection id>", "<folder path>").
+  const [collapseState, setCollapseState] = useState<TreeCollapseState>(() =>
+    readTreeCollapse(activeProjectId),
+  );
+  const collapsed = collapseState.api;
+  const setCollapsed = (
+    updater: (current: Record<string, boolean>) => Record<string, boolean>,
+  ) => {
+    setCollapseState((current) => ({ ...current, api: updater(current.api) }));
+  };
+  useLayoutEffect(() => {
+    writeTreeCollapse(activeProjectId, collapseState);
+  }, [activeProjectId, collapseState]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -251,24 +268,26 @@ export function Sidebar({ view }: { view: SideView }) {
   );
   // 文档视图的集合折叠状态（按集合 id，默认全部展开）。文档目录按
   // 「集合 → 文件夹(可嵌套) → 接口」呈现，集合与文件夹各自可独立折叠。
-  const [collapsedDocCollections, setCollapsedDocCollections] = useState<Set<string>>(new Set());
+  const collapsedDocCollections = useMemo(
+    () => new Set(collapseState.docCollections),
+    [collapseState.docCollections],
+  );
   const toggleDocCollectionCollapse = (collectionId: string) => {
-    setCollapsedDocCollections((prev) => {
-      const next = new Set(prev);
-      if (next.has(collectionId)) next.delete(collectionId);
-      else next.add(collectionId);
-      return next;
-    });
+    setCollapseState((current) => ({
+      ...current,
+      docCollections: toggleCollapseList(current.docCollections, collectionId),
+    }));
   };
   // 文档视图的文件夹折叠状态（按完整路径，默认全部展开）。
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const collapsedFolders = useMemo(
+    () => new Set(collapseState.docFolders),
+    [collapseState.docFolders],
+  );
   const toggleFolderCollapse = (path: string) => {
-    setCollapsedFolders((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+    setCollapseState((current) => ({
+      ...current,
+      docFolders: toggleCollapseList(current.docFolders, path),
+    }));
   };
 
   // 公共章节与接口文档共用侧栏搜索框。
@@ -412,7 +431,7 @@ export function Sidebar({ view }: { view: SideView }) {
     setCollapsed((current) => ({
       ...current,
       [collectionId]: false,
-      ...(parent ? { [parent]: false } : {}),
+      ...(parent ? { [dropKey(collectionId, parent)]: false } : {}),
     }));
   };
 
@@ -458,7 +477,7 @@ export function Sidebar({ view }: { view: SideView }) {
     setCollapsed((current) => ({
       ...current,
       [collectionId]: false,
-      ...(folder ? { [folder]: false } : {}),
+      ...(folder ? { [dropKey(collectionId, folder)]: false } : {}),
     }));
     clearDrag();
   };
@@ -495,7 +514,7 @@ export function Sidebar({ view }: { view: SideView }) {
     setCollapsed((current) => ({
       ...current,
       [treeMenu.collectionId]: false,
-      ...(target ? { [target]: false } : {}),
+      ...(target ? { [dropKey(treeMenu.collectionId, target)]: false } : {}),
     }));
     setTreeMenu(null);
   };
@@ -514,7 +533,7 @@ export function Sidebar({ view }: { view: SideView }) {
     setCollapsed((current) => ({
       ...current,
       [treeMenu.collectionId]: false,
-      ...(target ? { [target]: false } : {}),
+      ...(target ? { [dropKey(treeMenu.collectionId, target)]: false } : {}),
     }));
     setTreeMenu(null);
   };

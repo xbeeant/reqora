@@ -9,6 +9,12 @@ import {
 } from "../src/lib/docSitePayload.ts";
 import { exportDocSiteHtml } from "../src/lib/docsite.ts";
 import { exportMarkdown } from "../src/lib/transfer.ts";
+import {
+  dropKey,
+  mergeTreeCollapseState,
+  normalizeTreeCollapse,
+  toggleCollapseList,
+} from "../src/components/sidebar/treeUtils.ts";
 
 // 最小快照：一个集合，根级接口 + 两个文件夹（字母序 WS < SSE 会被 localeCompare 排序验证）。
 const request = (overrides) => ({
@@ -204,4 +210,25 @@ test("exportMarkdown：多级文件夹按层级降级标题", () => {
   assert.ok(indexOf("## 流式") < indexOf("### SSE"));
   assert.ok(indexOf("### SSE") < indexOf("#### GET /sse SSE 调试"));
   assert.ok(indexOf("### WS") < indexOf("#### GET /ws WS 调试"));
+});
+
+test("tree collapse state normalizes malformed persisted values", () => {
+  const normalized = normalizeTreeCollapse({
+    api: { c1: true, [dropKey("c1", "a/b")]: false, bad: "yes" },
+    docCollections: ["d1", "d1", 7],
+    docFolders: ["a", "a/b", ""],
+  });
+  assert.deepEqual(normalized.api, { c1: true, "c1::a/b": false });
+  assert.deepEqual(normalized.docCollections, ["d1"]);
+  assert.deepEqual(normalized.docFolders, ["a", "a/b"]);
+});
+
+test("tree collapse state is scoped per project and list toggles are reversible", () => {
+  const first = { api: { c1: true }, docCollections: [], docFolders: [] };
+  const second = { api: { [dropKey("c2", "orders")]: true }, docCollections: [], docFolders: [] };
+  const all = mergeTreeCollapseState({ p1: first }, "p2", second);
+  assert.deepEqual(all.p1, first);
+  assert.deepEqual(all.p2, second);
+  assert.deepEqual(toggleCollapseList(["a"], "b"), ["a", "b"]);
+  assert.deepEqual(toggleCollapseList(["a", "b"], "a"), ["b"]);
 });

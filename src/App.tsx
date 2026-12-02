@@ -194,7 +194,7 @@ export default function App() {
 
       <div className="wb-body">
         <ActivityRail view={view} onViewChange={setView} />
-        <Sidebar view={view} />
+        <Sidebar key={activeProjectId ?? "loading"} view={view} />
 
         <main className="wb-main">
           {view === "models" ? (

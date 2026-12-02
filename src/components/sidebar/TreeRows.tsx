@@ -249,8 +249,8 @@ export function FolderNodeRow({
   node: FolderNode;
   depth: number;
 }) {
-  const collapsedFlag = p.collapsed[node.path] ?? false;
   const key = dropKey(collectionId, node.path);
+  const collapsedFlag = p.collapsed[key] ?? false;
   const isDropTarget = p.dropTarget === key && p.canDropIntoFolder(node.path);
   const total = countFolder(node);
   const isEditing = p.editingId === `folder:${collectionId}|${node.path}`;
@@ -270,7 +270,7 @@ export function FolderNodeRow({
         onClick={() => {
           // Do not collapse while the name is being edited on this row.
           if (isEditing) return;
-          p.setCollapsed((current) => ({ ...current, [node.path]: !current[node.path] }));
+          p.setCollapsed((current) => ({ ...current, [key]: !current[key] }));
         }}
         onDragStart={(event) => {
           event.stopPropagation();
