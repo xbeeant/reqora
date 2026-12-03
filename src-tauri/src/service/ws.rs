@@ -5,12 +5,12 @@
 //! The variable substitution (`{{var}}`) deliberately reuses `template.rs` the
 //! same way `http.rs` does, so a request spec resolves identically in both.
 
+use base64::Engine;
+use futures_util::{SinkExt, StreamExt};
 use reqora_core::config::Config;
 use reqora_core::error::AppError;
 use reqora_core::models::{ApiKeyLocation, AuthSpec, RequestSpec, ResponseHeader, Variables};
 use reqora_core::service::template::resolve;
-use base64::Engine;
-use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
-use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, Request, Uri};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, Request, Uri};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 const MAX_TIMEOUT_SECS: u64 = 300;

@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 #[tauri::command]
 pub fn history_append(
     state: State<'_, AppState>,

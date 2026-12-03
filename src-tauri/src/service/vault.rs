@@ -33,10 +33,10 @@
 //! readable by any process running as the same OS user. It still does not
 //! protect against a process able to call the same keychain APIs. See README.
 
-use reqora_core::error::AppError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey, NONCE_LEN};
+use reqora_core::error::AppError;
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value};

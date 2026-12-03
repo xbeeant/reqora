@@ -4,9 +4,9 @@
 //! 用信号量限制并发度，聚合出延迟分位数与状态分布。测试在 0 延迟的本地
 //! echo 服务上做，避免真实网络抖动让断言不可靠。
 
+use futures_util::future::join_all;
 use reqora_core::models::RequestSpec;
 use reqora_core::service::http::HttpService;
-use futures_util::future::join_all;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;

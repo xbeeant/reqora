@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 #[tauri::command]
 pub async fn check_update(
     state: State<'_, AppState>,

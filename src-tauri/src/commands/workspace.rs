@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 #[tauri::command]
 pub fn load_workspace(state: State<'_, AppState>) -> Result<Value, ErrorPayload> {
     let request_id = new_request_id();

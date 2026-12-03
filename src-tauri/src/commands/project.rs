@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 /// Desktop equivalent of a health/readiness probe.
 #[tauri::command]
 pub fn get_runtime_info(state: State<'_, AppState>) -> RuntimeInfo {

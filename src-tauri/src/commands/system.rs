@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 /// Append one formatted JSON line; returns the absolute log file path.
 #[tauri::command]
 pub fn append_error_log(entry: String) -> Result<String, ErrorPayload> {

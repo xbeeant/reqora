@@ -14,17 +14,17 @@
 //! and dependency-light, in line with the self-managed cookie jar / mock server.
 
 use base64::Engine as _;
+use bytes::Bytes;
 use prost::Message as _;
 use prost_reflect::{
-    prost_types::{FileDescriptorProto, FileDescriptorSet},
     DescriptorPool, DynamicMessage, MessageDescriptor,
+    prost_types::{FileDescriptorProto, FileDescriptorSet},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use bytes::Bytes;
 use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 

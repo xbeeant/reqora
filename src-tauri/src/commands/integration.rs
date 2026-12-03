@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 #[tauri::command]
 pub async fn pick_and_read_text(state: State<'_, AppState>) -> Result<PickedFile, ErrorPayload> {
     let request_id = new_request_id();

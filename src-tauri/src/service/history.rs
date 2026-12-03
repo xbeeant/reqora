@@ -29,7 +29,7 @@
 
 use crate::service::vault::Vault;
 use reqora_core::error::AppError;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};

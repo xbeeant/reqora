@@ -123,8 +123,8 @@ async fn connect_common<E>(connect: impl std::future::Future<Output = Result<E, 
 
 async fn run_mysql(url: &str, sql: &str, mode: &str, max_rows: u32) -> Result<DbQueryResult, String> {
     use futures_util::TryStreamExt;
-    use sqlx::{Column, Row};
     use sqlx::mysql::MySqlPoolOptions;
+    use sqlx::{Column, Row};
 
     let pool = connect_common(MySqlPoolOptions::new().connect(url)).await?;
     if mode == "execute" {
@@ -224,8 +224,8 @@ async fn run_postgres(
     max_rows: u32,
 ) -> Result<DbQueryResult, String> {
     use futures_util::TryStreamExt;
-    use sqlx::{Column, Row};
     use sqlx::postgres::PgPoolOptions;
+    use sqlx::{Column, Row};
 
     let pool = connect_common(PgPoolOptions::new().connect(url)).await?;
     if mode == "execute" {

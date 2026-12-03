@@ -3,7 +3,6 @@
 use super::*;
 
 
-
 #[tauri::command]
 pub async fn send_request(
     state: State<'_, AppState>,

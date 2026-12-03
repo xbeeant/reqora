@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 
 // ---------------------------------------------------------------------------
 // 公共契约类型（主会话按此接线，签名严格保持一致）

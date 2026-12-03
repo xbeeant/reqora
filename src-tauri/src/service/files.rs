@@ -3,9 +3,9 @@
 //! The rfd sync dialog API must not run on the macOS main thread, so both
 //! functions run inside `spawn_blocking` on the tokio blocking pool.
 
+use crate::service::grpc::GrpcFileRef;
 use reqora_core::error::AppError;
 use reqora_core::service::body_store::BodyStore;
-use crate::service::grpc::GrpcFileRef;
 use serde::Serialize;
 use std::io::{BufWriter, Write};
 use std::path::Path;

@@ -16,8 +16,8 @@ use crate::service::vault::Vault;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicUsize;
 
 const DB_FILE: &str = "workspace.db";
 const LEGACY_FILE: &str = "workspace.json";
@@ -56,7 +56,6 @@ mod store;
 
 // Re-export 所有迁移到子模块的项，保持 `crate::storage::Xxx` 路径不变，
 // 也让 `storage::tests` 的 `use super::*` 继续拿到原有私有函数/常量。
-pub(crate) use delta::*;
 pub(crate) use schema::*;
 pub(crate) use snapshot::*;
 pub(crate) use store::*;
@@ -71,7 +70,7 @@ pub struct WorkspaceStore {
     vault: Vault,
 }
 
-struct StoreInner {
+pub(crate) struct StoreInner {
     /// The project data directory. Switched at runtime by the project registry.
     dir: PathBuf,
     /// Lazily opened connection; taken and re-opened when the directory changes.
@@ -96,7 +95,7 @@ pub enum SaveResult {
 }
 
 /// Internal outcome: also carries the incremental write count used by tests.
-enum StoreOutcome {
+pub(crate) enum StoreOutcome {
     Saved {
         /// Incremental write count; asserted by delta tests via
         /// `save_with_write_count`. Written in all builds, read in tests only.

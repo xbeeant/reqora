@@ -1,24 +1,24 @@
 //! Controller layer: parse IPC input, delegate to services, shape the response.
 //! No business rules live here. Every failure becomes a sanitised ErrorPayload.
 
-use reqora_core::config::{Config, LogLevel};
-use reqora_core::error::{AppError, ErrorPayload};
 use crate::logging::{log, new_request_id, safe_target};
-use reqora_core::models::{BodyInfo, BodyLines, BodySlice, RequestSpec, ResponsePayload, RuntimeInfo};
 use crate::projects::{ProjectRegistry, ProjectsState};
 use crate::service::ai::{self, AiSettings};
-use reqora_core::service::body_store::BodyStore;
-use reqora_core::service::cookies::StoredCookie;
 use crate::service::files::{self, PickedFile};
 use crate::service::git_sync::{self, GitSyncActionResult, GitSyncStatus};
 use crate::service::history::{HistoryCursor, HistoryStore, ListQuery};
-use reqora_core::service::http::HttpService;
 use crate::service::mcp::{McpCallOutcome, McpConnectResult, McpManager, McpServerConfig};
+use crate::service::ws::{self, WsClientMessage, WsSessions};
+use crate::storage::WorkspaceStore;
+use reqora_core::config::{Config, LogLevel};
+use reqora_core::error::{AppError, ErrorPayload};
+use reqora_core::models::{BodyInfo, BodyLines, BodySlice, RequestSpec, ResponsePayload, RuntimeInfo};
+use reqora_core::service::body_store::BodyStore;
+use reqora_core::service::cookies::StoredCookie;
+use reqora_core::service::http::HttpService;
 use reqora_core::service::mock::{self, MockHandle, MockRule, MockStartInfo, MockStatus};
 use reqora_core::service::sse::{MAX_FRAMES, SseMessage, SseMeta, SseParser};
 use reqora_core::service::timing::wire_response;
-use crate::service::ws::{self, WsClientMessage, WsSessions};
-use crate::storage::WorkspaceStore;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
