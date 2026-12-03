@@ -1,6 +1,7 @@
 package com.xbeeant.reqora.server;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -16,16 +17,22 @@ import com.xbeeant.reqora.server.common.JsonSupport;
 import com.xbeeant.reqora.server.config.AppProperties;
 import com.xbeeant.reqora.server.config.ConfigurationValidator;
 import com.xbeeant.reqora.server.config.IdentityProperties;
+import com.xbeeant.reqora.server.config.I18nConfig;
 import com.xbeeant.reqora.server.config.SecurityConfig;
 import com.xbeeant.reqora.server.identity.IdentityService;
 import com.xbeeant.reqora.server.identity.TrustedHeaderFilter;
 import jakarta.servlet.Filter;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.context.support.MessageSourceAccessor;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.web.SecurityFilterChain;
 
 class InfrastructureTest {
@@ -82,6 +89,37 @@ class InfrastructureTest {
                 List.of("tauri://localhost", "http://localhost:1420"),
                 Duration.ofMinutes(15), Duration.ofDays(7));
         new ConfigurationValidator(properties).validate();
+    }
+
+    /**
+     * Undici (Node fetch, used by the smoke test) sends {@code Accept-Language: *}.
+     * Spring Security 7 resolves that to an empty locale and asks the MessageSource
+     * for a message before writing the 401. Without a fallback this threw
+     * MissingResourceException and produced a 500 instead of the expected 401.
+     */
+    @Test
+    void i18nFallsBackForEmptyLocaleInSecurityFilterChain() {
+        I18nConfig config = new I18nConfig();
+        MockHttpServletRequest wildcard = new MockHttpServletRequest();
+        wildcard.addHeader("Accept-Language", "*");
+        Locale resolved = config.localeResolver().resolveLocale(wildcard);
+        assertTrue(I18nConfig.SUPPORTED_LOCALES.contains(resolved),
+                "wildcard Accept-Language must resolve to a supported locale, got " + resolved);
+        assertEquals(I18nConfig.DEFAULT_LOCALE, I18nConfig.normalize(Locale.ROOT));
+        assertEquals(I18nConfig.DEFAULT_LOCALE, I18nConfig.normalize(null));
+
+        MessageSource messages = config.messageSource();
+        assertEquals("未登录或登录已失效", messages.getMessage("error.unauthenticated", null, Locale.ROOT));
+
+        LocaleContextHolder.setLocale(Locale.ROOT);
+        try {
+            MessageSourceAccessor accessor = new MessageSourceAccessor(messages);
+            assertDoesNotThrow(() -> accessor.getMessage(
+                    "ExceptionTranslationFilter.insufficientAuthentication",
+                    "Full authentication is required to access this resource"));
+        } finally {
+            LocaleContextHolder.resetLocaleContext();
+        }
     }
 
     /**

@@ -57,7 +57,6 @@ public final class Messages {
     }
 
     private static Locale currentLocale() {
-        Locale locale = LocaleContextHolder.getLocale();
-        return locale == null ? com.xbeeant.reqora.server.config.I18nConfig.DEFAULT_LOCALE : locale;
+        return com.xbeeant.reqora.server.config.I18nConfig.normalize(LocaleContextHolder.getLocale());
     }
 }
