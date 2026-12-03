@@ -474,11 +474,23 @@ fn reflection_pool_embeds_server_reflection_schema() {
 }
 
 fn demo_pool() -> DescriptorPool {
-    let dir = std::env::temp_dir().join("reqora-grpc-demo-pool");
+    // Parallel tests must not share the same demo.proto: a concurrent
+    // truncate/write can be observed as an empty file and yield a pool with
+    // no services (reflection returns no service, bidi server panics).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "reqora-grpc-demo-pool-{}-{}-{}",
+        std::process::id(),
+        crate::logging::now_millis(),
+        seq,
+    ));
     std::fs::create_dir_all(&dir).expect("mkdir");
     std::fs::write(dir.join("demo.proto"), HELLO_PROTO).expect("write");
     let set = protox::compile(["demo.proto"], [&dir]).expect("compile");
-    DescriptorPool::from_file_descriptor_set(set).expect("pool")
+    let pool = DescriptorPool::from_file_descriptor_set(set).expect("pool");
+    let _ = std::fs::remove_dir_all(&dir);
+    pool
 }
 
 fn encode_message(message: &DynamicMessage) -> Vec<u8> {
