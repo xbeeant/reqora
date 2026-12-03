@@ -17,8 +17,9 @@ name = "reqora_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 # One lockfile / one target dir for the desktop shell and the two headless
-# crates. Kept inside src-tauri/ so `.cargo/config.toml` (MSVC toolchain
-# pinning for bundled SQLite) is still discovered by every build command.
+# crates. Kept inside src-tauri/; the shared `--cfg reqwest_unstable` flag lives
+# in the repository-root `.cargo/config.toml` so both `--manifest-path` builds
+# from the root and builds started inside src-tauri/ see the same config.
 [workspace]
 resolver = "2"
 members = ["crates/reqora-core", "crates/reqora-send"]

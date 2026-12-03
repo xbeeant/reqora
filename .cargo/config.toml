@@ -1,0 +1,7 @@
+# reqwest 0.12 gates its HTTP/3 (QUIC) feature behind this cfg. Cargo discovers
+# config from the current working directory (not `--manifest-path`), and CI runs
+# `cargo clippy --manifest-path src-tauri/Cargo.toml ...` from the repository
+# root. Keeping the flag here makes that invocation — and every other cargo
+# command started from the root or any subdirectory — see the same feature set.
+[build]
+rustflags = ["--cfg", "reqwest_unstable"]
