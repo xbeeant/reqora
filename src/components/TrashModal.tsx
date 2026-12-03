@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { RotateCcw, Trash2, X } from "lucide-react";
+import { isValidTrashEntry } from "../lib/defaults.ts";
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import type { TrashEntry } from "../types";
@@ -45,8 +46,9 @@ export function TrashModal() {
     setOpen(false);
   };
 
+  // 旧工作区可能存在缺 payload 的坏条目：不展示、也不给无法恢复的按钮。
   // Newest first for display.
-  const ordered = [...entries].reverse();
+  const ordered = entries.filter(isValidTrashEntry).reverse();
 
   return (
     <Modal

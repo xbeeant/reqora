@@ -2,7 +2,7 @@ import { api } from "../../../lib/api.ts";
 import { uid } from "../../../lib/id.ts";
 import { variablesFrom } from "../../../lib/template.ts";
 import { resolveRequestDraft } from "../../../lib/resolveRequest.ts";
-import { normalizeRequest } from "../../../lib/defaults.ts";
+import { isValidTrashEntry, normalizeRequest } from "../../../lib/defaults.ts";
 import type { Collection } from "../../../types.ts";
 import type { OpenTab } from "../../../types.ts";
 import type { RequestDraft } from "../../../types.ts";
@@ -174,7 +174,7 @@ export const createMiscSlice = (ctx: StoreContext): MiscSlice => {
     restoreFromTrash: (entryId) => {
       const state = get();
       const entry = state.snapshot.trash?.find((item) => item.id === entryId);
-      if (!entry) return;
+      if (!isValidTrashEntry(entry)) return;
       const snapshot = {
         ...state.snapshot,
         trash: state.snapshot.trash.filter((item) => item.id !== entryId),

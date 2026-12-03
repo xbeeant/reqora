@@ -21,6 +21,8 @@ import type {
   TestScenario,
   TestSuite,
   TombstoneKind,
+  TrashEntry,
+  TrashPayload,
   WorkspaceSnapshot,
   WorkspaceTombstone,
 } from "../types";
@@ -369,6 +371,70 @@ function normalizeTombstones(raw: unknown): WorkspaceTombstone[] {
   return [...merged.values()];
 }
 
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** 回收站条目是否带有可展示 / 可恢复的 payload。 */
+export function isValidTrashEntry(entry: unknown): entry is TrashEntry {
+  const obj = asObject(entry);
+  if (!obj || typeof obj.id !== "string") return false;
+  const payload = asObject(obj.payload);
+  if (!payload) return false;
+  if (payload.kind === "request") return asObject(payload.request) !== null;
+  if (payload.kind === "case") return asObject(payload.caseItem) !== null;
+  if (payload.kind === "scenario") return asObject(payload.scenario) !== null;
+  return false;
+}
+
+/**
+ * 修复 / 丢弃损坏的回收站条目。旧数据可能把 payload 平铺在条目顶层，或直接
+ * 缺掉 payload；两者都会让回收站渲染时读到 `payload.kind` 而崩掉。
+ */
+export function normalizeTrashEntry(raw: unknown): TrashEntry | null {
+  const obj = asObject(raw);
+  if (!obj) return null;
+
+  let payload = asObject(obj.payload);
+  if (!payload) {
+    // 兼容把 payload 放在 data 字段，或整个 payload 平铺在条目顶层的旧快照。
+    payload = asObject(obj.data) ?? obj;
+  }
+  const kind = payload?.kind;
+  let normalized: TrashPayload | null = null;
+  if (kind === "request") {
+    // 旧数据也用过 entity 作为字段名。
+    const request = asObject(payload?.request) ?? asObject(payload?.entity);
+    if (request) {
+      normalized = {
+        kind: "request",
+        request: normalizeRequest(request as unknown as RequestDraft),
+        collectionId: typeof payload?.collectionId === "string" ? payload.collectionId : "",
+        collectionName: typeof payload?.collectionName === "string" ? payload.collectionName : "",
+      };
+    }
+  } else if (kind === "case") {
+    const caseItem = asObject(payload?.caseItem) ?? asObject(payload?.entity);
+    if (caseItem) {
+      normalized = { kind: "case", caseItem: normalizeCase(caseItem as unknown as ApiCase) };
+    }
+  } else if (kind === "scenario") {
+    const scenario = asObject(payload?.scenario) ?? asObject(payload?.entity);
+    if (scenario) {
+      normalized = { kind: "scenario", scenario: normalizeScenario(scenario as unknown as TestScenario) };
+    }
+  }
+  if (!normalized) return null;
+  return {
+    // 旧行可能只把 id 写在表的主键列里，data 里没有；补一个稳定 id 供 UI 删除 / 恢复。
+    id: typeof obj.id === "string" && obj.id !== "" ? obj.id : uid(),
+    deletedAt: typeof obj.deletedAt === "number" && Number.isFinite(obj.deletedAt) ? obj.deletedAt : 0,
+    payload: normalized,
+  };
+}
+
 export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
   const base = emptySnapshot();
   return {
@@ -391,10 +457,9 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
     })),
     cases: (raw.cases ?? []).map(normalizeCase),
     scenarios: (raw.scenarios ?? []).map(normalizeScenario),
-    trash: (raw.trash ?? []).map((entry) => ({
-      ...entry,
-      deletedAt: typeof entry.deletedAt === "number" ? entry.deletedAt : 0,
-    })),
+    trash: (raw.trash ?? [])
+      .map((entry) => normalizeTrashEntry(entry))
+      .filter((entry): entry is TrashEntry => entry !== null),
     mcpServers: (raw.mcpServers ?? []).map((server) => ({
       ...server,
       args: Array.isArray(server.args) ? server.args : [],
