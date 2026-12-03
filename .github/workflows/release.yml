@@ -190,7 +190,7 @@ jobs:
             src-tauri/target/**/bundle/rpm/*.rpm
 
   release:
-    name: Draft GitHub release
+    name: Publish GitHub release
     needs: [build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
@@ -260,12 +260,29 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create draft release
+      - name: Build release body (template + changelog)
+        shell: bash
+        env:
+          NOTES_PATH: ${{ runner.temp }}/release-notes.md
+          BODY_PATH: ${{ runner.temp }}/release-body.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/release-notes.mjs --version "$version" --out "$NOTES_PATH"
+          cat .github/RELEASE_BODY.md > "$BODY_PATH"
+          if [ -s "$NOTES_PATH" ]; then
+            printf '\n---\n\n' >> "$BODY_PATH"
+            cat "$NOTES_PATH" >> "$BODY_PATH"
+          fi
+          cat "$BODY_PATH"
+
+      - name: Publish release with artifacts
         uses: softprops/action-gh-release@v3
         with:
-          draft: true
+          # Assets must be attached before the release is made public.
+          draft: false
           generate_release_notes: true
-          body_path: .github/RELEASE_BODY.md
+          body_path: ${{ runner.temp }}/release-body.md
+          fail_on_unmatched_files: true
           files: |
             artifacts/*
         env:

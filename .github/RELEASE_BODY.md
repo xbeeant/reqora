@@ -4,7 +4,7 @@ Reqora **0.0.1** 的预构建安装包。请按平台选择：
 - Windows：`.exe`（NSIS 安装包）
 - Linux：`.AppImage` / `.deb` / `.rpm`
 
-下载与校验详见 [下载与校验](../docs/DOWNLOADS.md)（发布页）；`SHA256SUMS.txt` 提供全部产物的校验和，下载后建议先核对。完整变更见 [CHANGELOG.md](../CHANGELOG.md)（CHANGELOG），使用说明见 [README.md](../README.md)。
+下载与校验详见 [下载与校验](../docs/DOWNLOADS.md)（发布页）；`SHA256SUMS.txt` 提供全部产物的校验和，下载后建议先核对。本页下方附有当前版本的 CHANGELOG 条目与自动生成的提交说明；完整变更见 [CHANGELOG.md](../CHANGELOG.md)（CHANGELOG），使用说明见 [README.md](../README.md)。
 
 > **签名状态**：若维护者未配置 Apple 签名与公证 secrets，本页的 macOS DMG 是**未签名、未公证**的。首次打开可能需要在「系统设置 → 隐私与安全性」中允许，或执行 `xattr -d com.apple.quarantine /path/to/Reqora.dmg`。Windows 安装包同样未做代码签名，可能出现 SmartScreen 提示。请在确认校验和后再运行。
 >

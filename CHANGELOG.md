@@ -13,7 +13,7 @@
 
 ### Changed
 
-- 发布工作流在构建前重跑 contract / typecheck / lint / i18n / 单测 / 供应链门禁。
+- 发布工作流在构建前重跑 contract / typecheck / lint / i18n / 单测 / 供应链门禁；发布时把产物、当前版本的 CHANGELOG 条目与自动生成的提交说明一并写入 GitHub Release。
 - `src/lib/transfer.ts`、`src-tauri/src/storage.rs` 与四个巨型 React 组件按职责拆分，对外 API 不变。
 
 ## [0.0.1] - 2026-11-15
