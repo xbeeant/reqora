@@ -195,7 +195,7 @@ async fn read_pump(
         match item {
             Ok(Message::Text(text)) => {
                 let _ = channel.send(WsClientMessage::Message {
-                    data: text.to_string(),
+                    data: text,
                     at_ms,
                     binary: false,
                 });

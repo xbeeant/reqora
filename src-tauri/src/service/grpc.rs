@@ -354,7 +354,7 @@ impl GrpcManager {
                         .map_err(|error| format!("文件描述符 base64 解码失败：{error}"))?;
                     let descriptor = FileDescriptorProto::decode(raw.as_slice())
                         .map_err(|error| format!("文件描述符解析失败：{error}"))?;
-                    let file_name = descriptor.name.clone().unwrap_or_default();
+                    let file_name = descriptor.name.unwrap_or_default();
                     if file_name.is_empty()
                         || unique.iter().any(|(seen, _)| seen == &file_name)
                     {
