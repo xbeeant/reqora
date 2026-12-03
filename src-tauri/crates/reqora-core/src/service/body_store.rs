@@ -231,9 +231,7 @@ impl BodyStore {
             let mut newlines: Vec<u64> = Vec::new();
             for row in rows {
                 let blob = row.map_err(|e| db_err("读取行索引行", e))?;
-                for bytes in blob.chunks_exact(8) {
-                    let mut arr = [0u8; 8];
-                    arr.copy_from_slice(bytes);
+                for &arr in blob.as_chunks::<8>().0 {
                     newlines.push(u64::from_le_bytes(arr));
                 }
             }
