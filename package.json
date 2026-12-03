@@ -74,7 +74,9 @@
     "engine:build": "node scripts/build-engine.mjs --check",
     "engine:build:debug": "node scripts/build-engine.mjs --debug --check",
     "tauri": "tauri",
-    "supply-chain": "node scripts/supply-chain.mjs"
+    "supply-chain": "node scripts/supply-chain.mjs",
+    "cargo:clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings",
+    "cargo:test": "cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib"
   },
   "dependencies": {
     "@automerge/automerge": "^3.5.0",
