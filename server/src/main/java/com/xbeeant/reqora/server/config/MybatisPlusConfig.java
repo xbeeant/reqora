@@ -33,7 +33,11 @@ public class MybatisPlusConfig {
 
             @Override
             public void updateFill(MetaObject metaObject) {
-                strictUpdateFill(metaObject, "updatedAt", LocalDateTime.class, LocalDateTime.now());
+                LocalDateTime now = LocalDateTime.now();
+                strictUpdateFill(metaObject, "updatedAt", LocalDateTime.class, now);
+                // WorkspaceRowEntity.synced_at is NOT NULL; updateById on a partial
+                // marker would otherwise write NULL and fail with a 409.
+                strictUpdateFill(metaObject, "syncedAt", LocalDateTime.class, now);
             }
         };
     }
