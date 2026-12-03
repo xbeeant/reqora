@@ -287,6 +287,55 @@ test("importCurl 解析多行续行、引号转义与 JSON body", () => {
   assert.equal(req.headers[1].value, "Bearer abc");
 });
 
+test("importCurl 解析 --location 开头的 OpenAI 风格多行 JSON body", () => {
+  const cmd = [
+    "curl --location 'https://api.openai.com/v1/chat/completions' \\",
+    "--header 'Authorization: Bearer <token>' \\",
+    "--header 'Content-Type: application/json' \\",
+    "--data '{",
+    '"model": "gpt-5",',
+    '"messages": [',
+    "{",
+    '"role": "developer",',
+    '"content": "You are a helpful assistant."',
+    "},",
+    "{",
+    '"role": "user",',
+    '"content": "Hello!"',
+    "}",
+    "]",
+    "}'",
+  ].join("\n");
+  const r = importCurl(cmd);
+  assert.deepEqual(r.warnings, []);
+  const req = r.collections[0].items[0];
+  assert.equal(req.method, "POST");
+  assert.equal(req.url, "https://api.openai.com/v1/chat/completions");
+  assert.deepEqual(req.headers.map((h) => [h.key, h.value]), [
+    ["Authorization", "Bearer <token>"],
+    ["Content-Type", "application/json"],
+  ]);
+  assert.equal(req.body.type, "json");
+  const body = JSON.parse(req.body.content);
+  assert.equal(body.model, "gpt-5");
+  assert.deepEqual(body.messages.map((m) => m.role), ["developer", "user"]);
+});
+
+test("importCurl 不把布尔长参数或未知长参数后的 URL 当成取值吞掉", () => {
+  const withBool = importCurl("curl --location --compressed https://api.example.com/v1/items");
+  assert.deepEqual(withBool.warnings, []);
+  assert.equal(withBool.collections[0].items[0].url, "https://api.example.com/v1/items");
+
+  const withUnknown = importCurl("curl --retry 3 https://api.example.com/v1/items");
+  assert.equal(withUnknown.collections[0].items[0].url, "https://api.example.com/v1/items");
+  assert.ok(withUnknown.warnings.some((w) => w.includes("--retry")));
+
+  const withGet = importCurl("curl --get 'http://x.io/search' -d 'kw=白 泡'");
+  const getReq = withGet.collections[0].items[0];
+  assert.equal(getReq.method, "GET");
+  assert.deepEqual(getReq.query.map((q) => [q.key, q.value]), [["kw", "白 泡"]]);
+});
+
 test("importCurl 缺省 method、form 数据与 basic auth", () => {
   const post = importCurl("curl -u amy:secret -d 'a=1' -d 'b=2' http://x.io/search");
   const postReq = post.collections[0].items[0];

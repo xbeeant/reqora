@@ -28,7 +28,7 @@ const CURL_VALUE_FLAGS = new Set([
 const CURL_BOOL_FLAGS = new Set([
   "-s", "-S", "-k", "-L", "-v", "-i", "-G", "-f", "-#", "-0", "-4", "-6", "-g", "--compressed",
   "--insecure", "--location", "--silent", "--verbose", "--include", "--head", "--fail",
-  "--http1.1", "--http2", "--no-buffer", "--progress-bar", "--raw", "--tr-encoding",
+  "--http1.1", "--http2", "--no-buffer", "--progress-bar", "--raw", "--tr-encoding", "--get",
 ]);
 
 /**
@@ -78,12 +78,6 @@ export function importCurl(command: string): ImportResult {
       i++;
       continue;
     }
-    if (tok === "-G") {
-      // -G：把 -d 数据转为 query 并强制 GET（无取值参数）
-      sink.markGet();
-      i++;
-      continue;
-    }
     if (CURL_VALUE_FLAGS.has(tok)) {
       const value = tokens[i + 1];
       if (value === undefined) {
@@ -95,9 +89,15 @@ export function importCurl(command: string): ImportResult {
       i += 2;
       continue;
     }
+    if (CURL_BOOL_FLAGS.has(tok)) {
+      // 布尔参数没有取值：-G/--get 需要把 -d 数据转为 query 并强制 GET
+      if (tok === "-G" || tok === "--get") sink.markGet();
+      i++;
+      continue;
+    }
     if (tok.startsWith("--")) {
-      // 未知长参数：有下一个非 “-” 开头的 token 就当作它的值吞掉
-      if (i + 1 < tokens.length && !tokens[i + 1].startsWith("-")) {
+      // 未知长参数：有下一个非 “-” 开头、且不像 URL 的 token 就当作它的值吞掉
+      if (i + 1 < tokens.length && !tokens[i + 1].startsWith("-") && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(tokens[i + 1])) {
         warnings.push(`未识别的 cURL 参数 ${tok}，已连同其取值一起忽略`);
         i += 2;
       } else {
