@@ -1,8 +1,9 @@
 /**
  * 供应链产物离线校验（node:test）。
  *
- * 只读取已生成的 sbom/ 产物与脚本 --help 输出，不发起任何网络请求，
- * 因此在无网络环境（例如 CI 上传产物后的离线校验步骤）也能通过。
+ * 只读取已生成的 sbom/ 产物、脚本 --help 输出，并跑一次 --ci --offline
+ * 离线门禁，不发起任何网络请求，因此在无网络环境（例如 CI 上传产物后的
+ * 离线校验步骤）也能通过。
  *
  * 复跑：node --test test/supplyChain.test.mjs
  */
@@ -128,6 +129,23 @@ test("scripts/supply-chain.mjs --help 子进程可正常退出", () => {
     assert.ok(r.stdout.includes(flag), `--help 输出应包含 ${flag}`);
   }
   assert.ok(r.stdout.includes("风险接受例外"), "--help 应说明例外机制");
+});
+
+test("scripts/supply-chain.mjs --ci --offline 离线门禁可退出 0", () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "reqora-supply-chain-offline-"));
+  try {
+    const r = spawnSync(process.execPath, [SCRIPT, "--ci", "--offline", "--out", out], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 60000,
+    });
+    assert.equal(r.error, undefined, `--ci --offline 启动失败: ${r.error?.message || ""}`);
+    assert.equal(r.status, 0, `--ci --offline 应通过离线门禁，实际 ${r.status}\n${r.stderr}`);
+    assert.match(r.stdout, /通过（离线门禁）/, "离线模式应给出明确的离线门禁结论");
+    assert.match(r.stdout, /联网审计未执行，本报告不构成漏洞结论/, "离线模式不得声称漏洞结论");
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
 });
 
 test("风险接受例外配置合法，且按 advisory / 生态 / 严重性精确匹配", () => {

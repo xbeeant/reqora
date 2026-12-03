@@ -68,7 +68,7 @@ jobs:
       - name: Unit tests
         run: bun run test:unit
       - name: Supply-chain gate
-        run: node scripts/supply-chain.mjs --ci --offline
+        run: node scripts/supply-chain.mjs --ci
 
   build:
     name: Build ${{ matrix.label }}

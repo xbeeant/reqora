@@ -199,7 +199,9 @@ const HELP = `Reqora 供应链审计 + CycloneDX 1.6 SBOM 生成器（零第三�
 
 选项:
   --ci         CI 模式：发现可靠来源的 high/critical 漏洞时以非零码退出；
-               若联网审计工具全部不可用（审计不完整）同样以非零码退出。
+               联网模式下若关键审计工具全部不可用（审计不完整）同样以非零码退出。
+               与 --offline 合用时跳过该要求：离线审计本就不执行，门禁只校验
+               SBOM 完整性与风险接受例外配置，且不给出漏洞结论。
   --offline    跳过所有需要联网的审计步骤（npm audit 的临时 lock 生成、OSV、
                bun audit），并在报告中明确标注「未执行」。依赖清单采集仍照常进行。
   --out <dir>  产物输出目录（默认 sbom，相对仓库根；也接受绝对路径）。
@@ -1611,7 +1613,9 @@ async function main() {
     }
     const keyTools = executions.filter((e) => e.tool === "npm audit" || e.tool === "OSV");
     const anyReliable = keyTools.some((e) => e.status === "ok");
-    if (!anyReliable) {
+    // --offline 明确跳过全部联网审计，不能再用「至少一项关键工具成功」判定；
+    // 此时门禁只校验 SBOM 结构与例外配置，漏洞结论由报告标注为「未执行」。
+    if (!anyReliable && !opts.offline) {
       console.error("[supply-chain][ci] 失败：npm audit 与 OSV 均未取得可靠结果，审计不完整（不能判定为通过）");
       process.exit(2);
     }
@@ -1629,7 +1633,11 @@ async function main() {
     if (notOk.length) {
       console.warn(`[supply-chain][ci] 警告：关键审计工具未全部成功（${notOk.map((e) => `${e.tool}=${e.status}`).join(", ")}），其未覆盖部分不视为通过，请查看报告第 3.1 / 6 节`);
     }
-    console.log(`[supply-chain][ci] 通过：未发现可靠来源的未处置 high/critical 漏洞（${acceptedCount} 条已按登记例外接受，仍逐条留痕），且至少一项关键审计工具成功`);
+    if (opts.offline) {
+      console.log(`[supply-chain][ci] 通过（离线门禁）：SBOM 结构与 ${acceptedCount} 条风险接受例外配置校验通过；联网审计未执行，本报告不构成漏洞结论`);
+    } else {
+      console.log(`[supply-chain][ci] 通过：未发现可靠来源的未处置 high/critical 漏洞（${acceptedCount} 条已按登记例外接受，仍逐条留痕），且至少一项关键审计工具成功`);
+    }
   } else if (validationErrors.length) {
     process.exit(3);
   }
