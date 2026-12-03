@@ -281,6 +281,11 @@ const run = async () => {
   assert.equal(shareList[0].token, undefined);
   ok("创建文档分享并匿名公开读取（不带 Authorization）");
 
+  // alice was promoted to EDITOR earlier in this run; restore VIEWER so the
+  // read-only permission check actually exercises a user without write access.
+  await call("PUT", `/api/v1/projects/${projectId}/members/${aliceId}/role`, {
+    token: adminToken, body: { role: "VIEWER" },
+  });
   await call("POST", `/api/v1/projects/${projectId}/doc-sites`, {
     token: aliceToken, body: { payload: docPayload }, expectCode: 1003, expectStatus: 403,
   });
