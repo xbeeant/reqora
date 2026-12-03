@@ -350,7 +350,7 @@ impl ProjectRegistry {
             }
             RegistryFile {
                 version: 1,
-                active_project_id: active_id.clone(),
+                active_project_id: active_id,
                 projects: active.into_iter().collect(),
             }
         };

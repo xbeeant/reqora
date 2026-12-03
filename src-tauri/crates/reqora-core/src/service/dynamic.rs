@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(date.len(), 10);
         let time = dynamic_value("$time").unwrap();
         assert_eq!(time.len(), 8);
-        assert_eq!(dynamic_value("$timestampMs").unwrap().len() >= 13, true);
+        assert!(dynamic_value("$timestampMs").unwrap().len() >= 13);
     }
 
     #[test]
@@ -99,7 +99,7 @@ mod tests {
         let email = dynamic_value("$email").unwrap();
         assert!(email.contains('@'), "got: {email}");
         let cname = dynamic_value("$cname").unwrap();
-        assert!(!cname.is_empty() && cname.chars().next().unwrap() != '$');
+        assert!(!cname.is_empty() && !cname.starts_with('$'));
         let int: i64 = dynamic_value("$randomInt(10,20)").unwrap().parse().unwrap();
         assert!((10..=20).contains(&int));
         let guid = dynamic_value("$guid").unwrap();

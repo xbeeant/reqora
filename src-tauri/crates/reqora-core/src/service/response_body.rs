@@ -50,7 +50,7 @@ async fn decode_chain(
                         .map_err(|error| AppError::Network(format!("读取压缩流失败: {error}")))?;
                     peek.len() >= 2
                         && peek[0] == 0x78
-                        && (((peek[0] as u16) << 8) | peek[1] as u16) % 31 == 0
+                        && (((peek[0] as u16) << 8) | peek[1] as u16).is_multiple_of(31)
                 };
                 if is_zlib {
                     Box::new(BufReader::new(ZlibDecoder::new(reader)))

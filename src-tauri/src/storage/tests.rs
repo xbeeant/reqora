@@ -159,7 +159,7 @@ fn sync_baseline_survives_workspace_saves_and_can_be_cleared() {
     // Switching servers sweeps the active database and every registered one.
     store.save_sync_baseline("p1", &payload).unwrap();
     store
-        .clear_all_sync_baselines(&[directory.clone()])
+        .clear_all_sync_baselines(std::slice::from_ref(&directory))
         .unwrap();
     assert_eq!(store.load_sync_baseline("p1").unwrap(), None);
     let _ = fs::remove_dir_all(&directory);
@@ -509,7 +509,7 @@ fn checked_save_detects_external_writer_and_can_be_forced_after_backup() {
         })
         .unwrap();
 
-    let mut stale = snapshot.clone();
+    let mut stale = snapshot;
     stale["collections"][0]["items"][0]["name"] = json!("Desktop edit");
     match store.save_checked(&stale, Some(1), false).unwrap() {
         SaveResult::Conflict(current) => {

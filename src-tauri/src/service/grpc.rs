@@ -9,9 +9,10 @@
 //! Why not tonic? The client stack wraps the connection in tower `Buffer`,
 //! whose call contract conflicts with how `Grpc::streaming` invokes it, and it
 //! forces `Decode: Default` on dynamic messages that always carry their
-//! descriptor. The gRPC wire protocol is small — POST + 5-byte framed protobuf
-//! + a status trailer — so owning those ~150 lines keeps behaviour debuggable
-//! and dependency-light, in line with the self-managed cookie jar / mock server.
+//! descriptor. The gRPC wire protocol is small: POST, a 5-byte framed protobuf
+//! payload and a status trailer. Owning those ~150 lines keeps behaviour
+//! debuggable and dependency-light, in line with the self-managed cookie jar
+//! and mock server.
 
 use base64::Engine as _;
 use bytes::Bytes;
@@ -494,10 +495,9 @@ async fn rpc_call(
     let mut buffer: Vec<u8> = Vec::new();
     let mut frames: Vec<Vec<u8>> = Vec::new();
     let mut truncated = false;
-    loop {
-        match body.data().await {
-            Some(chunk) => {
-                let chunk = chunk.map_err(|error| format!("读取响应失败：{error}"))?;
+    while let Some(chunk) = body.data().await {
+        {
+            let chunk = chunk.map_err(|error| format!("读取响应失败：{error}"))?;
                 let _ = body.flow_control().release_capacity(chunk.len());
                 buffer.extend_from_slice(&chunk);
                 loop {
@@ -519,12 +519,10 @@ async fn rpc_call(
                         break;
                     }
                 }
-                if truncated || (!server_streaming && !frames.is_empty()) {
-                    // Unary: one message is the whole answer; stop reading early.
-                    break;
-                }
+            if truncated || (!server_streaming && !frames.is_empty()) {
+                // Unary: one message is the whole answer; stop reading early.
+                break;
             }
-            None => break, // stream ended
         }
     }
 
@@ -1089,7 +1087,7 @@ async fn handle_stream_command(
             false
         }
         StreamCommand::Cancel => {
-            let _ = send.send_reset(h2::Reason::CANCEL);
+            send.send_reset(h2::Reason::CANCEL);
             emit_stream(
                 channel,
                 GrpcStreamMessage::Error {

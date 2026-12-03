@@ -201,7 +201,7 @@ fn echo_server() -> (String, JoinHandle<()>) {
             let header_str = String::from_utf8_lossy(&header_buf);
             let content_length = header_str.lines().find_map(|line| {
                 if line.to_ascii_lowercase().starts_with("content-length:") {
-                    line.splitn(2, ':').nth(1)?.trim().parse::<usize>().ok()
+                    line.split_once(':')?.1.trim().parse::<usize>().ok()
                 } else {
                     None
                 }
@@ -224,11 +224,7 @@ fn echo_server() -> (String, JoinHandle<()>) {
                 .lines()
                 .find(|line| line.to_ascii_lowercase().starts_with("content-type:"))
                 .map(|line| {
-                    line.splitn(2, ':')
-                        .nth(1)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string()
+                    line.split_once(':').unwrap_or(("", "")).1.trim().to_string()
                 })
                 .unwrap_or_default();
             let body_b64 = base64::engine::general_purpose::STANDARD.encode(&body);

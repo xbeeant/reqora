@@ -373,19 +373,16 @@ impl HttpService {
 
         // Cookie jar: attach matching cookies unless the request opts out or
         // the user set an explicit Cookie header (their value wins).
-        if spec.use_cookies.unwrap_or(true) {
-            if let Some(value) = self
+        if spec.use_cookies.unwrap_or(true)
+            && let Some(value) = self
                 .cookies
                 .lock()
                 .ok()
                 .and_then(|store| store.cookie_header(prepared.url.as_str()))
-            {
-                if !header_map.contains_key(COOKIE) {
-                    if let Ok(parsed) = HeaderValue::from_str(&value) {
-                        header_map.insert(COOKIE, parsed);
-                    }
-                }
-            }
+            && !header_map.contains_key(COOKIE)
+            && let Ok(parsed) = HeaderValue::from_str(&value)
+        {
+            header_map.insert(COOKIE, parsed);
         }
 
         let mut request = client.request(prepared.method.clone(), prepared.url.clone());
@@ -471,15 +468,15 @@ impl HttpService {
         // header set (Content-Type / Cookie / Accept-Encoding included) and
         // the body hash. Query presigning is appended through RequestBuilder.
         if let Some(cfg) = &effects.sigv4 {
-            if !header_map.contains_key(HOST) {
-                if let Some(host) = prepared.url.host_str() {
-                    let host_value = match prepared.url.port() {
-                        Some(port) => format!("{host}:{port}"),
-                        None => host.to_string(),
-                    };
-                    if let Ok(parsed) = HeaderValue::from_str(&host_value) {
-                        header_map.insert(HOST, parsed);
-                    }
+            if !header_map.contains_key(HOST)
+                && let Some(host) = prepared.url.host_str()
+            {
+                let host_value = match prepared.url.port() {
+                    Some(port) => format!("{host}:{port}"),
+                    None => host.to_string(),
+                };
+                if let Ok(parsed) = HeaderValue::from_str(&host_value) {
+                    header_map.insert(HOST, parsed);
                 }
             }
             let body_bytes = fallback_body(&prepared.body).unwrap_or_default();
@@ -503,8 +500,7 @@ impl HttpService {
                 header_map.insert(name, parsed);
             }
             if !outcome.query.is_empty() {
-                let pairs: Vec<(String, String)> = outcome.query.clone();
-                request = request.query(&pairs);
+                request = request.query(&outcome.query);
             }
         }
         request = request.headers(header_map.clone());
@@ -551,10 +547,10 @@ impl HttpService {
                 .iter()
                 .filter_map(|value| value.to_str().ok().map(|s| s.to_string()))
                 .collect();
-            if !set_cookies.is_empty() {
-                if let Ok(mut store) = self.cookies.lock() {
-                    store.capture(response.url().as_str(), &set_cookies);
-                }
+            if !set_cookies.is_empty()
+                && let Ok(mut store) = self.cookies.lock()
+            {
+                store.capture(response.url().as_str(), &set_cookies);
             }
         }
 
@@ -761,10 +757,9 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
         value,
         location: ApiKeyLocation::Query,
     } = &auth
+        && !key.trim().is_empty()
     {
-        if !key.trim().is_empty() {
-            query_pairs.push((key.clone(), value.clone()));
-        }
+        query_pairs.push((key.clone(), value.clone()));
     }
 
     // `Url::query_pairs_mut()` unconditionally installs a `?` even when no

@@ -309,12 +309,12 @@ async fn serve_demo(listener: tokio::net::TcpListener, pool: Arc<DescriptorPool>
                                     "grpc.reflection.v1alpha.ListServiceResponse",
                                 )
                                 .expect("ListServiceResponse");
-                            let mut service = DynamicMessage::new(service_type.clone());
+                            let mut service = DynamicMessage::new(service_type);
                             service.set_field_by_name(
                                 "name",
                                 prost_reflect::Value::String("demo.v1.Demo".into()),
                             );
-                            let mut list = DynamicMessage::new(list_type.clone());
+                            let mut list = DynamicMessage::new(list_type);
                             list.set_field_by_name(
                                 "service",
                                 prost_reflect::Value::List(vec![prost_reflect::Value::Message(
@@ -336,7 +336,7 @@ async fn serve_demo(listener: tokio::net::TcpListener, pool: Arc<DescriptorPool>
                                     .expect("file descriptor")
                                     .encode_to_vec(),
                             );
-                            let mut fd = DynamicMessage::new(fd_type.clone());
+                            let mut fd = DynamicMessage::new(fd_type);
                             fd.set_field_by_name(
                                 "file_descriptor_proto",
                                 prost_reflect::Value::Bytes(file_bytes),
@@ -589,11 +589,10 @@ async fn stream_session_bidi_roundtrip() {
     let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
     let channel: Channel<GrpcStreamMessage> = Channel::new(move |body| {
-        if let InvokeResponseBody::Json(json) = body {
-            if let Ok(value) = serde_json::from_str::<Value>(&json) {
+        if let InvokeResponseBody::Json(json) = body
+            && let Ok(value) = serde_json::from_str::<Value>(&json) {
                 sink.lock().unwrap().push(value);
             }
-        }
         Ok::<(), tauri::Error>(())
     });
 
@@ -645,9 +644,9 @@ async fn stream_session_bidi_roundtrip() {
     }
     let snapshot = events.lock().unwrap().clone();
     let count_kind =
-        |name: &str| snapshot.iter().filter(|e| kind(*e) == Some(name)).count();
+        |name: &str| snapshot.iter().filter(|e| kind(e) == Some(name)).count();
     assert_eq!(count_kind("open"), 1, "expected one Open: {snapshot:?}");
-    let open = snapshot.iter().find(|e| kind(*e) == Some("open")).unwrap();
+    let open = snapshot.iter().find(|e| kind(e) == Some("open")).unwrap();
     assert_eq!(
         open.get("clientStreaming").and_then(|v| v.as_bool()),
         Some(true)
@@ -676,7 +675,7 @@ async fn stream_session_bidi_roundtrip() {
 
     let done = snapshot
         .iter()
-        .find(|e| kind(*e) == Some("done"))
+        .find(|e| kind(e) == Some("done"))
         .expect("Done event");
     assert_eq!(done.get("status").and_then(|v| v.as_i64()), Some(0));
 }
@@ -711,10 +710,9 @@ async fn serve_bidi(listener: tokio::net::TcpListener, pool: Arc<DescriptorPool>
 
                     let mut buffer: Vec<u8> = Vec::new();
                     let mut value = 1i32;
-                    loop {
-                        match body.data().await {
-                            Some(Ok(chunk)) => {
-                                let _ = body.flow_control().release_capacity(chunk.len());
+                    while let Some(Ok(chunk)) = body.data().await {
+                        {
+                            let _ = body.flow_control().release_capacity(chunk.len());
                                 buffer.extend_from_slice(&chunk);
                                 loop {
                                     if buffer.len() < 5 {
@@ -741,8 +739,6 @@ async fn serve_bidi(listener: tokio::net::TcpListener, pool: Arc<DescriptorPool>
                                     value += 1;
                                     send_frame(&mut send, &encode_message(&reply), false).await;
                                 }
-                            }
-                            Some(Err(_)) | None => break,
                         }
                     }
                     let mut trailers = http::HeaderMap::new();

@@ -265,23 +265,23 @@ pub fn wire_request(
         out.push_str(&String::from_utf8_lossy(value.as_bytes()));
         out.push_str(CRLF);
     }
-    if !has_host {
-        if let Some(host) = url.host_str() {
-            let default_port = match url.scheme() {
-                "https" => Some(443),
-                "http" => Some(80),
-                _ => None,
-            };
-            let port = url.port().filter(|port| Some(*port) != default_port);
-            out.push_str(HOST.as_str());
-            out.push_str(": ");
-            out.push_str(host);
-            if let Some(port) = port {
-                out.push(':');
-                out.push_str(&port.to_string());
-            }
-            out.push_str(CRLF);
+    if !has_host
+        && let Some(host) = url.host_str()
+    {
+        let default_port = match url.scheme() {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        };
+        let port = url.port().filter(|port| Some(*port) != default_port);
+        out.push_str(HOST.as_str());
+        out.push_str(": ");
+        out.push_str(host);
+        if let Some(port) = port {
+            out.push(':');
+            out.push_str(&port.to_string());
         }
+        out.push_str(CRLF);
     }
     if !has_user_agent && !user_agent.is_empty() {
         out.push_str("user-agent: ");
@@ -293,12 +293,12 @@ pub fn wire_request(
         out.push_str(accept_encoding);
         out.push_str(CRLF);
     }
-    if !has_content_length {
-        if let Some(bytes) = body {
-            out.push_str("content-length: ");
-            out.push_str(&bytes.len().to_string());
-            out.push_str(CRLF);
-        }
+    if !has_content_length
+        && let Some(bytes) = body
+    {
+        out.push_str("content-length: ");
+        out.push_str(&bytes.len().to_string());
+        out.push_str(CRLF);
     }
     out.push_str(CRLF);
     if let Some(bytes) = body {

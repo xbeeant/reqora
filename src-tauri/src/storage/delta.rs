@@ -573,11 +573,10 @@ pub(crate) fn save_rows_transaction(
     // CAS 与整份保存一致：在写事务内、持有 SQLite 写锁后校验，任何在读取
     // 基线之后提交的外部写入都会被识别为 Conflict 且一行不写。
     let current = read_workspace_rev(&tx)?;
-    if let Some(expected) = expected_rev {
-        if expected != current.rev {
+    if let Some(expected) = expected_rev
+        && expected != current.rev {
             return Ok(StoreOutcome::Conflict(current));
         }
-    }
 
     // 数量上限：只在插入新行时校验（墓碑行不计入活行数）。
     for row in staged {
@@ -760,6 +759,7 @@ pub(crate) fn read_changed_aux(conn: &Connection, from_rev: i64) -> Result<Vec<S
 /// 结果 = `{ rev, writer, entries: [...] }`；条目分两类：
 ///  - `{ domain, position, parentId, item }` —— 变化/新增的活实体；
 ///  - `{ domain, deleted: true, tombstone }` —— 新出现的墓碑行。
+///
 /// `auxChanged` 为真表示 history / trash / revisions / meta 也有变化，调用方
 /// 不能只合并条目，必须整份重载才能看到这些辅助数据。
 pub(crate) fn read_changed_entities(
@@ -845,11 +845,10 @@ pub(crate) fn read_changed_entities(
                     );
                 }
                 // 显式登记的空文件夹列表（Collection.folders）从 data payload 读回。
-                if let Some(list) = item.get("folders").cloned() {
-                    if list.is_array() {
+                if let Some(list) = item.get("folders").cloned()
+                    && list.is_array() {
                         folder.insert("folders".into(), list);
                     }
-                }
                 folder.insert("items".into(), json!([]));
                 entities.push(DeltaEntity {
                     domain,

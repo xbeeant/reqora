@@ -70,7 +70,7 @@ fn wrong_key_fails_closed() {
 fn tampering_is_detected() {
     let vault = Vault::for_tests();
     let sealed = vault.seal(&json!({ "password": "hunter2" })).unwrap();
-    let mut broken = sealed.clone();
+    let mut broken = sealed;
     let text = broken["password"].as_str().unwrap();
     let mut chars: Vec<char> = text.chars().collect();
     let last = chars.len() - 1;

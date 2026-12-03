@@ -245,9 +245,7 @@ pub fn run(dir: &str, action: &str, message: Option<&str>) -> Result<GitSyncActi
             // Only ever stage Reqora's own files: never `git add -A` in a
             // directory the user may share with an existing code repository.
             let names: Vec<String> = read_files(dir)?
-                .keys()
-                .cloned()
-                .filter(|name| is_allowed_file(name))
+                .keys().filter(|&name| is_allowed_file(name)).cloned()
                 .collect();
             if names.is_empty() {
                 return Ok(GitSyncActionResult {

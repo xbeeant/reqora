@@ -402,11 +402,10 @@ impl HistoryStore {
                     value
                 }
             };
-            if let Some(ref needle) = needle {
-                if !summary_matches(&summary_value, needle) {
+            if let Some(ref needle) = needle
+                && !summary_matches(&summary_value, needle) {
                     continue;
                 }
-            }
             let index = RunIndex {
                 id: row.id.clone(),
                 kind: row.kind.clone(),

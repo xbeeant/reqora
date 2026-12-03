@@ -757,10 +757,10 @@ fn lookup_request_key(
         }
         return String::new();
     }
-    if let Some(json_path) = tail.strip_prefix("body.") {
-        if !json_path.is_empty() {
-            return body_path_lookup(&context.body, json_path).unwrap_or_default();
-        }
+    if let Some(json_path) = tail.strip_prefix("body.")
+        && !json_path.is_empty()
+    {
+        return body_path_lookup(&context.body, json_path).unwrap_or_default();
     }
     String::new()
 }
@@ -880,6 +880,7 @@ fn json_escape(text: &str) -> String {
 ///    (`"@integer(1,5)"`) becomes a typed JSON literal (number/boolean
 ///    unquoted); strings containing tokens inline get substring replacement.
 /// 2. A final pass replaces tokens in unquoted text (plain-text bodies).
+///
 /// Unknown tokens are left untouched, so literal emails like
 /// `user@example.com` survive.
 pub(crate) fn render_smart_body(body: &str, prng: &mut Prng) -> String {
@@ -969,13 +970,13 @@ fn substitute_tokens(text: &str, prng: &mut Prng) -> String {
         if characters[index] == '@' {
             // Keep the '@' in the slice: parse_token strips it itself.
             let rest: String = characters[index..].iter().collect();
-            if let Some((name, args)) = parse_token(&rest) {
-                if let Some(value) = eval_token(&name, args.as_deref(), prng) {
-                    out.push_str(&value.text());
-                    let consumed = 1 + name.len() + args.map(|a| a.len() + 2).unwrap_or(0);
-                    index += consumed;
-                    continue;
-                }
+            if let Some((name, args)) = parse_token(&rest)
+                && let Some(value) = eval_token(&name, args.as_deref(), prng)
+            {
+                out.push_str(&value.text());
+                let consumed = 1 + name.len() + args.map(|a| a.len() + 2).unwrap_or(0);
+                index += consumed;
+                continue;
             }
             out.push('@');
             index += 1;

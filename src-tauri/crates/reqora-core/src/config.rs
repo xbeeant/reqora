@@ -232,11 +232,11 @@ fn dotenv_search_dirs() -> Vec<PathBuf> {
             push_unique(&mut dirs, dir);
         }
     }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            for dir in ancestor_dirs(parent) {
-                push_unique(&mut dirs, dir);
-            }
+    if let Ok(exe) = env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        for dir in ancestor_dirs(parent) {
+            push_unique(&mut dirs, dir);
         }
     }
     dirs

@@ -268,11 +268,10 @@ impl HttpClient {
         let response = tokio::time::timeout(timeout, self.post(&body))
             .await
             .map_err(|_| format!("{method} 响应超时"))??;
-        if let Some(session) = response.headers().get("mcp-session-id") {
-            if let Ok(value) = session.to_str() {
+        if let Some(session) = response.headers().get("mcp-session-id")
+            && let Ok(value) = session.to_str() {
                 self.session_id = Some(value.to_string());
             }
-        }
         let status = response.status();
         let content_type = response
             .headers()

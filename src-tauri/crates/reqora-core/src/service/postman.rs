@@ -69,6 +69,8 @@ const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const UPPER_ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const HEX: &[u8] = b"0123456789abcdef";
 
+// `pick` returns &&str here; the explicit deref is required to get &'static str.
+#[allow(clippy::explicit_auto_deref)]
 fn pick_str(prng: &mut Prng, list: &'static [&'static str]) -> &'static str {
     *prng.pick(list)
 }

@@ -634,22 +634,22 @@ pub async fn oauth2_outcome(cfg: &OAuth2Config) -> Result<AuthOutcome, AppError>
     let now_ms = utc_now_parts().2;
 
     // 1) 用户显式填入且未过期的 access_token 直接复用。
-    if let Some(token) = non_empty(cfg.access_token.as_deref()) {
-        if token_valid(cfg.expires_at, now_ms) {
-            return Ok(outcome_from_state(
-                cfg,
-                OAuth2TokenState {
-                    access_token: token.to_string(),
-                    refresh_token: cfg.refresh_token.clone(),
-                    token_type: cfg
-                        .token_type
-                        .clone()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "Bearer".into()),
-                    expires_at: cfg.expires_at,
-                },
-            ));
-        }
+    if let Some(token) = non_empty(cfg.access_token.as_deref())
+        && token_valid(cfg.expires_at, now_ms)
+    {
+        return Ok(outcome_from_state(
+            cfg,
+            OAuth2TokenState {
+                access_token: token.to_string(),
+                refresh_token: cfg.refresh_token.clone(),
+                token_type: cfg
+                    .token_type
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Bearer".into()),
+                expires_at: cfg.expires_at,
+            },
+        ));
     }
 
     // 2) 进程内缓存命中且未过期，避免每次请求都取 token。

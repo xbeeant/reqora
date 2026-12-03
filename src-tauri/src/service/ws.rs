@@ -83,11 +83,10 @@ pub async fn connect(
     }
     // The handshake requires a Host header; supply it from the URI unless the
     // user set one explicitly.
-    if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case("host")) {
-        if let Some(authority) = uri.authority() {
+    if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case("host"))
+        && let Some(authority) = uri.authority() {
             builder = builder.header("host", authority.as_str());
         }
-    }
     let request = builder
         .body(())
         .map_err(|_| AppError::InvalidInput("WebSocket 请求构造失败".into()))?;
@@ -163,7 +162,7 @@ pub async fn send_text(
     };
     let mut session = session.lock().await;
     let at_ms = session.started_at.elapsed().as_millis() as u64;
-    if session.sink.send(Message::Text(message.into())).await.is_err() {
+    if session.sink.send(Message::Text(message)).await.is_err() {
         sessions.lock().await.remove(session_id);
         return Err(AppError::Network("WebSocket send failed".into()));
     }

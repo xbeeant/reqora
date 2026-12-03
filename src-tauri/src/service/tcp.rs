@@ -104,7 +104,7 @@ pub async fn debug(spec: &TcpDebugSpec) -> Result<TcpDebugResult, String> {
     let mut payload: Vec<u8> = match spec.encoding.trim().to_ascii_lowercase().as_str() {
         "hex" => {
             let cleaned: String = resolved_payload.chars().filter(|c| !c.is_whitespace()).collect();
-            if cleaned.len() % 2 != 0 {
+            if !cleaned.len().is_multiple_of(2) {
                 warnings.push("hex 内容长度为奇数，末尾半个字节已丢弃".into());
             }
             hex::decode(&cleaned).map_err(|error| format!("hex 解码失败：{error}"))?
@@ -196,7 +196,7 @@ mod hex {
             nibbles.push(digit);
         }
         // Odd nibble count: drop the trailing half-byte (caller adds a warning).
-        if nibbles.len() % 2 != 0 {
+        if !nibbles.len().is_multiple_of(2) {
             nibbles.pop();
         }
         Ok(nibbles
@@ -252,11 +252,13 @@ mod tests {
             socket.shutdown().await.expect("shutdown");
         });
 
-        let mut spec = TcpDebugSpec::default();
-        spec.address = format!("{address}");
-        spec.payload = "PING".into();
-        spec.newline = "lf".into();
-        spec.read_timeout_ms = 2000;
+        let spec = TcpDebugSpec {
+            address: format!("{address}"),
+            payload: "PING".into(),
+            newline: "lf".into(),
+            read_timeout_ms: 2000,
+            ..Default::default()
+        };
         let result = debug(&spec).await.expect("debug");
         assert_eq!(result.sent_bytes, 5); // PING + \n
         assert_eq!(result.data_text, "PING\n");
@@ -285,12 +287,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1500)).await;
         });
 
-        let mut spec = TcpDebugSpec::default();
-        spec.address = format!("{address}");
-        spec.encoding = "hex".into();
-        spec.payload = "01 02".into();
-        spec.newline = "lf".into();
-        spec.read_timeout_ms = 400;
+        let spec = TcpDebugSpec {
+            address: format!("{address}"),
+            encoding: "hex".into(),
+            payload: "01 02".into(),
+            newline: "lf".into(),
+            read_timeout_ms: 400,
+            ..Default::default()
+        };
         let result = debug(&spec).await.expect("debug");
         assert_eq!(result.sent_bytes, 3);
         assert_eq!(result.data_hex, "fedc");
@@ -302,8 +306,10 @@ mod tests {
 
     #[tokio::test]
     async fn connect_failure_and_bad_hex_are_reported() {
-        let mut spec = TcpDebugSpec::default();
-        spec.address = "127.0.0.1:1".into();
+        let mut spec = TcpDebugSpec {
+            address: "127.0.0.1:1".into(),
+            ..Default::default()
+        };
         let error = debug(&spec).await.unwrap_err();
         assert!(error.contains("连接失败") || error.contains("超时"), "got {error}");
 

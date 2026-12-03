@@ -173,7 +173,7 @@ fn subscribe_suback_roundtrip() {
     let body = &pkt[1 + used..];
     assert_eq!(&body[0..2], &9u16.to_be_bytes());
 
-    let suback = vec![0x90, 0x04, 0x00, 0x09, 0x01, 0x02];
+    let suback = [0x90, 0x04, 0x00, 0x09, 0x01, 0x02];
     let (_, used2) = decode_remaining_length(&suback[1..]).unwrap();
     let (pid, codes) =
         decode_suback(&suback[1 + used2..], ProtocolVersion::V311).unwrap();
@@ -186,7 +186,7 @@ fn unsubscribe_unsuback_roundtrip() {
     let topics = vec!["a/b".to_string(), "c/+".to_string()];
     let pkt = encode_unsubscribe(5, &topics, ProtocolVersion::V311);
     assert_eq!(pkt[0], 0xA2);
-    let unsuback = vec![0xB0, 0x02, 0x00, 0x05];
+    let unsuback = [0xB0, 0x02, 0x00, 0x05];
     let (_, used) = decode_remaining_length(&unsuback[1..]).unwrap();
     assert_eq!(decode_unsuback(&unsuback[1 + used..]).unwrap(), 5);
 }
@@ -205,7 +205,7 @@ fn pingreq_and_v5_acks_and_disconnect() {
 #[test]
 fn frame_accumulator_handles_fragmented_input() {
     let frame = encode_publish("t", b"hello", 0, false, false, None, ProtocolVersion::V311);
-    let mut all = frame.clone();
+    let mut all = frame;
     all.extend_from_slice(&[0xD0, 0x00]); // PINGRESP 作为第二帧
 
     let mut acc = FrameAccumulator::new();

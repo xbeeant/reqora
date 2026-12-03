@@ -235,7 +235,7 @@ pub async fn grpc_reflect(
     let result = manager
         .reflect(&address, &headers, timeout_ms, &tls)
         .await
-        .map(|schema| {
+        .inspect(|schema| {
             log(
                 LogLevel::Info,
                 "grpc.reflect.done",
@@ -243,7 +243,6 @@ pub async fn grpc_reflect(
                 json!({ "services": schema.services.len() }),
                 state.config.log_level,
             );
-            schema
         });
     result.map_err(|message| ErrorPayload::new(&AppError::Grpc(message), &request_id))
 }

@@ -273,10 +273,9 @@ pub fn pick_download_url(manifest: &UpdateManifest) -> Option<String> {
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(os))
         .map(|(_, value)| value)
+        && let Some(url) = sanitize_download_url(found)
     {
-        if let Some(url) = sanitize_download_url(found) {
-            return Some(url);
-        }
+        return Some(url);
     }
     manifest.url.as_ref().and_then(|url| sanitize_download_url(url))
 }

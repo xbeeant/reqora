@@ -337,6 +337,7 @@ impl WorkspaceStore {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn insert_entity(
     conn: &Connection,
     kind: &str,
@@ -400,15 +401,13 @@ pub(crate) fn store_snapshot(
     // held: an MCP writer that committed between the WebView's initial read
     // and this save is therefore always visible here.
     let current = read_workspace_rev(&tx)?;
-    if !force {
-        if let Some(expected) = expected_rev {
-            if expected != current.rev {
+    if !force
+        && let Some(expected) = expected_rev
+            && expected != current.rev {
                 // Returning Ok (not Err) keeps the transaction clean: no staged
                 // table, no row write, no revision bump.
                 return Ok(StoreOutcome::Conflict(current));
             }
-        }
-    }
 
     create_stage_tables(&tx)?;
 
@@ -963,11 +962,10 @@ pub(crate) fn rebuild_snapshot(conn: &Connection) -> Result<Value, AppError> {
                     folder.insert("auth".into(), serde_json::from_str(&auth).unwrap_or(Value::Null));
                 }
                 // 显式登记的空文件夹列表（Collection.folders）从 data payload 读回。
-                if let Some(list) = item.get("folders").cloned() {
-                    if list.is_array() {
+                if let Some(list) = item.get("folders").cloned()
+                    && list.is_array() {
                         folder.insert("folders".into(), list);
                     }
-                }
                 folder.insert("items".into(), json!([]));
                 folders.push((record.id.clone(), Value::Object(folder)));
             }
@@ -1045,11 +1043,10 @@ pub(crate) fn rebuild_snapshot(conn: &Connection) -> Result<Value, AppError> {
             "verifyTls": true
         })),
     );
-    if let Some(theme) = meta_value(conn, "theme")? {
-        if !theme.is_null() {
+    if let Some(theme) = meta_value(conn, "theme")?
+        && !theme.is_null() {
             snapshot.insert("theme".into(), theme);
         }
-    }
     if !suites.is_empty() {
         snapshot.insert("suites".into(), Value::Array(suites));
     }

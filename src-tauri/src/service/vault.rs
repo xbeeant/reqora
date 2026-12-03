@@ -576,14 +576,13 @@ fn resolve_key(key_path: &Path, runner: &dyn KeychainRunner) -> Result<[u8; KEY_
     }
 
     // (2) OS keychain 命中。
-    if let Some(bytes) = runner.read() {
-        if bytes.len() == KEY_LEN {
+    if let Some(bytes) = runner.read()
+        && bytes.len() == KEY_LEN {
             let mut key = [0u8; KEY_LEN];
             key.copy_from_slice(&bytes);
             return Ok(key);
         }
         // 长度异常当作未命中，继续回退，不抛错。
-    }
 
     // (3) 旧文件读取 + 迁移：写进 keychain → 读回校验字节一致 → 成功后删除
     //     旧文件；任何一步失败都完全沿用旧文件，绝不删、绝不丢数据。
@@ -594,13 +593,11 @@ fn resolve_key(key_path: &Path, runner: &dyn KeychainRunner) -> Result<[u8; KEY_
                 raw.len()
             )));
         }
-        if runner.write(&raw) {
-            if let Some(back) = runner.read() {
-                if back == raw {
+        if runner.write(&raw)
+            && let Some(back) = runner.read()
+                && back == raw {
                     let _ = std::fs::remove_file(key_path);
                 }
-            }
-        }
         let mut key = [0u8; KEY_LEN];
         key.copy_from_slice(&raw);
         return Ok(key);
@@ -625,7 +622,7 @@ fn resolve_key(key_path: &Path, runner: &dyn KeychainRunner) -> Result<[u8; KEY_
 
 fn decode_hex(raw: &str) -> Option<Vec<u8>> {
     let bytes = raw.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -681,13 +678,15 @@ mod keychain_tests {
     }
 
     /// 闭包式 mock：`read` / `write` 完全由测试控制。
+    type ReadFn = Box<dyn Fn() -> Option<Vec<u8>>>;
+    type WriteFn = Box<dyn Fn(&[u8]) -> bool>;
     fn mock(
         read_fn: impl Fn() -> Option<Vec<u8>> + 'static,
         write_fn: impl Fn(&[u8]) -> bool + 'static,
     ) -> impl KeychainRunner {
         struct ClosureKeychain {
-            read_fn: Box<dyn Fn() -> Option<Vec<u8>>>,
-            write_fn: Box<dyn Fn(&[u8]) -> bool>,
+            read_fn: ReadFn,
+            write_fn: WriteFn,
         }
         impl KeychainRunner for ClosureKeychain {
             fn read(&self) -> Option<Vec<u8>> {
@@ -709,7 +708,7 @@ mod keychain_tests {
         let s1 = store.clone();
         let s2 = store.clone();
         (
-            store.clone(),
+            store,
             mock(
                 move || s1.borrow().clone(),
                 move |key| {
@@ -763,7 +762,7 @@ mod keychain_tests {
 
         // 删掉文件后再次解析，只能从 keychain 取回同一把密钥；旧信封仍可解密。
         let s1 = store.clone();
-        let s2 = store.clone();
+        let s2 = store;
         let runner2 = mock(
             move || s1.borrow().clone(),
             move |k| {
@@ -791,7 +790,7 @@ mod keychain_tests {
         let file_key = vec![9u8; KEY_LEN];
         std::fs::write(&path, &file_key).unwrap();
         let reads = Rc::new(RefCell::new(0usize));
-        let counter = reads.clone();
+        let counter = reads;
         let runner = mock(
             move || {
                 let mut n = counter.borrow_mut();
@@ -815,7 +814,7 @@ mod keychain_tests {
         let path = temp_key_path();
         let (store, runner) = stateful_keychain();
         let vault = Vault::open_or_create_with(&path, &runner).unwrap();
-        assert_eq!(store.borrow().as_ref().map(|b| key_id(b)), Some(vault.key_id.clone()));
+        assert_eq!(store.borrow().as_ref().map(|b| key_id(b)), Some(vault.key_id));
         assert!(!path.exists(), "keychain 可写时不再落 0600 文件");
         cleanup(&path);
     }

@@ -44,9 +44,10 @@ pub struct FormPart {
     pub content_type: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum BodySpec {
+    #[default]
     None,
     Json {
         #[serde(default)]
@@ -90,12 +91,6 @@ pub enum BodySpec {
     },
 }
 
-impl Default for BodySpec {
-    fn default() -> Self {
-        Self::None
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ApiKeyLocation {
@@ -106,9 +101,13 @@ pub enum ApiKeyLocation {
 
 // Serialize too: the SigV4 / OAuth2 signing path hashes the resolved auth
 // spec with serde_json::to_value before applying it to the wire request.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+// OAuth2 / mTLS variants are intentionally inlined: they mirror the wire
+// schema 1:1 and dozens of call sites read these fields directly.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AuthSpec {
+    #[default]
     None,
     Bearer {
         #[serde(default)]
@@ -183,12 +182,6 @@ pub enum AuthSpec {
         #[serde(default, rename = "minTlsVersion")] min_tls_version: Option<String>,
         #[serde(default, rename = "serverName")] server_name: Option<String>,
     },
-}
-
-impl Default for AuthSpec {
-    fn default() -> Self {
-        Self::None
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

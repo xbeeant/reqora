@@ -86,7 +86,7 @@ pub fn run() {
             app.manage(AppState {
                 config: config.clone(),
                 http: HttpService {
-                    config: config.clone(),
+                    config,
                     cookies: Arc::new(Mutex::new(reqora_core::service::cookies::CookieStore::default())),
                 },
                 store,

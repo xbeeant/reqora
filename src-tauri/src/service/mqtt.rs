@@ -257,7 +257,7 @@ fn packet_type(header: u8) -> u8 {
 
 /// packet id 在 1..=65535 之间循环递增。
 fn next_packet_id(prev: u16) -> u16 {
-    if prev >= 65535 {
+    if prev == u16::MAX {
         1
     } else {
         prev + 1
@@ -586,7 +586,7 @@ impl FrameAccumulator {
             let (value, used) = match decode_remaining_length(&self.buf[1..]) {
                 Some(v) => v,
                 None => {
-                    if self.buf.len() - 1 >= 4 {
+                    if self.buf.len() > 4 {
                         // 非法报文头，丢弃一字节后重新同步。
                         self.buf.remove(0);
                         continue;

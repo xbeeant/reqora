@@ -234,9 +234,9 @@ fn path_match(cookie_path: &str, request_path: &str) -> bool {
     if request_path == cookie_path {
         return true;
     }
-    if request_path.starts_with(cookie_path) {
+    if let Some(rest) = request_path.strip_prefix(cookie_path) {
         // `/foo` must not match `/foobar`, only `/foobar/...`
-        return cookie_path.ends_with('/') || request_path[cookie_path.len()..].starts_with('/');
+        return cookie_path.ends_with('/') || rest.starts_with('/');
     }
     false
 }
@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn path_match_respects_segment_boundaries() {
-        assert!(path_match("/foo", "/foobar") == false);
+        assert!(!path_match("/foo", "/foobar"));
         assert!(path_match("/foo", "/foo/bar"));
         assert!(path_match("/", "/anything"));
         assert!(path_match("/foo/", "/foo/bar"));

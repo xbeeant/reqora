@@ -29,7 +29,7 @@ impl WorkspaceStore {
     /// the shared config bounds are rejected instead of silently truncating
     /// future saves. Returns the effective limit in bytes.
     pub fn set_max_bytes(&self, limit: u64) -> Result<usize, AppError> {
-        if limit < MIN_WORKSPACE_BYTES || limit > MAX_WORKSPACE_BYTES {
+        if !(MIN_WORKSPACE_BYTES..=MAX_WORKSPACE_BYTES).contains(&limit) {
             return Err(AppError::InvalidInput(format!(
                 "快照存储上限必须在 {} 字节到 {} MiB 之间",
                 MIN_WORKSPACE_BYTES,
@@ -266,7 +266,7 @@ pub(crate) fn import_legacy_json_if_needed(conn: &mut Connection, vault: &Vault)
     // to the database path.
     let db_path = conn
         .path()
-        .map(|path| PathBuf::from(path))
+        .map(PathBuf::from)
         .ok_or_else(|| AppError::Internal("数据库路径不可用".into()))?;
     let dir = db_path
         .parent()
