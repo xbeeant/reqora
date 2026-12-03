@@ -55,7 +55,7 @@
     "release:sync-key": "node scripts/sync-update-trust.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "biome check .",
+    "lint": "node node_modules/@biomejs/biome/bin/biome check .",
     "i18n:check": "node scripts/i18n-check.mjs --strict",
     "test": "node scripts/run-tests.mjs unit",
     "test:unit": "node scripts/run-tests.mjs unit",
