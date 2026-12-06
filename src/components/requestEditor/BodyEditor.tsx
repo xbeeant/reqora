@@ -50,9 +50,11 @@ export function BodyEditor({
   onBulkEdit,
   inputClass,
 }: BodyEditorProps) {
+  const fillHeight = body.type === "json" || body.type === "raw";
+
   return (
-    <div className="space-y-3">
-      <div className="wb-segment">
+    <div className={fillHeight ? "flex min-h-0 flex-1 flex-col gap-3" : "space-y-3"}>
+      <div className="wb-segment shrink-0 self-start">
         {BODY_TYPES.map((option) => (
           <button
             key={option.value}
@@ -84,7 +86,7 @@ export function BodyEditor({
 
       {(body.type === "json" || body.type === "raw") && (
         <>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <span className="font-mono text-2xs text-ink-faint">
               {body.type === "json"
                 ? "application/json; charset=utf-8"
@@ -109,7 +111,7 @@ export function BodyEditor({
             )}
           </div>
           {body.type === "raw" && (
-            <div className="max-w-sm">
+            <div className="max-w-sm shrink-0">
               <label className={LABEL_CLASS}>Content-Type</label>
               <VariableInput
                 className={`${inputClass} font-mono`}
@@ -122,7 +124,7 @@ export function BodyEditor({
               />
             </div>
           )}
-          <div className="wb-script-main !h-52">
+          <div className="wb-script-main wb-body-editor min-h-[220px] flex-1">
             <VariableInput
               multiline
               className="wb-code scrollbar-thin"
@@ -138,7 +140,7 @@ export function BodyEditor({
               }
             />
           </div>
-          {jsonError && <p className="text-2xs text-amber-700">{jsonError}</p>}
+          {jsonError && <p className="shrink-0 text-2xs text-amber-700">{jsonError}</p>}
         </>
       )}
 
