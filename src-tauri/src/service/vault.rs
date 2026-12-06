@@ -236,10 +236,10 @@ impl KeychainRunner for SystemKeychain {
                 Ok(child) => child,
                 Err(_) => return false,
             };
-            if let Some(mut stdin) = child.stdin.take() {
-                if stdin.write_all(hex.as_bytes()).is_err() {
-                    return false;
-                }
+            if let Some(mut stdin) = child.stdin.take()
+                && stdin.write_all(hex.as_bytes()).is_err()
+            {
+                return false;
             } // drop stdin → EOF
             run_with_timeout(child)
                 .map(|(status, _)| status.success())
