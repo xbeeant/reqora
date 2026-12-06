@@ -271,13 +271,37 @@ impl GrpcManager {
         timeout_ms: Option<u64>,
         tls: &crate::service::tls::TlsOptions,
     ) -> Result<GrpcSchema, String> {
+        let mut errors: Vec<String> = Vec::new();
+        for variant in ReflectionVariant::all() {
+            match self
+                .reflect_variant(address, headers, timeout_ms, tls, variant)
+                .await
+            {
+                Ok(schema) => return Ok(schema),
+                Err(error) => errors.push(format!("{}: {}", variant.label, error)),
+            }
+        }
+        Err(format!(
+            "gRPC reflection v1/v1alpha 均失败：{}",
+            errors.join("；")
+        ))
+    }
+
+    async fn reflect_variant(
+        &self,
+        address: &str,
+        headers: &BTreeMap<String, String>,
+        timeout_ms: Option<u64>,
+        tls: &crate::service::tls::TlsOptions,
+        variant: ReflectionVariant,
+    ) -> Result<GrpcSchema, String> {
         let reflection = reflection_pool()?;
         let request_type = reflection
-            .get_message_by_name(REQUEST_MESSAGE)
-            .ok_or_else(|| "内嵌 reflection proto 缺少请求消息定义".to_string())?;
+            .get_message_by_name(variant.request)
+            .ok_or_else(|| format!("内嵌 {} reflection proto 缺少请求消息定义", variant.label))?;
         let response_type = reflection
-            .get_message_by_name(RESPONSE_MESSAGE)
-            .ok_or_else(|| "内嵌 reflection proto 缺少响应消息定义".to_string())?;
+            .get_message_by_name(variant.response)
+            .ok_or_else(|| format!("内嵌 {} reflection proto 缺少响应消息定义", variant.label))?;
         let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
 
         // 1. ListServices → fully qualified service names.
@@ -285,7 +309,7 @@ impl GrpcManager {
         request.set_field_by_name("list_services", prost_reflect::Value::String("b".into()));
         let (frames, _) = rpc_call(
             address,
-            REFLECTION_PATH,
+            variant.path,
             headers,
             encode_request(&request)?,
             true,
@@ -326,7 +350,7 @@ impl GrpcManager {
             );
             let (frames, _) = rpc_call(
                 address,
-                REFLECTION_PATH,
+                variant.path,
                 headers,
                 encode_request(&request)?,
                 true,
@@ -580,13 +604,99 @@ fn encode_request(message: &DynamicMessage) -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-/// Fully qualified path of the bidi reflection stream.
-const REFLECTION_PATH: &str = "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo";
-const REQUEST_MESSAGE: &str = "grpc.reflection.v1alpha.ServerReflectionRequest";
-const RESPONSE_MESSAGE: &str = "grpc.reflection.v1alpha.ServerReflectionResponse";
+/// Reflection variants tried in order. v1 is the current stable service;
+/// v1alpha is still common in older servers and in some SDKs.
+#[derive(Clone, Copy)]
+struct ReflectionVariant {
+    label: &'static str,
+    path: &'static str,
+    request: &'static str,
+    response: &'static str,
+    proto_file: &'static str,
+    proto: &'static str,
+}
+
+impl ReflectionVariant {
+    const fn v1() -> Self {
+        Self {
+            label: "v1",
+            path: "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+            request: "grpc.reflection.v1.ServerReflectionRequest",
+            response: "grpc.reflection.v1.ServerReflectionResponse",
+            proto_file: "grpc_reflection_v1.proto",
+            proto: REFLECTION_V1_PROTO,
+        }
+    }
+
+    const fn v1alpha() -> Self {
+        Self {
+            label: "v1alpha",
+            path: "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+            request: "grpc.reflection.v1alpha.ServerReflectionRequest",
+            response: "grpc.reflection.v1alpha.ServerReflectionResponse",
+            proto_file: "grpc_reflection_v1alpha.proto",
+            proto: REFLECTION_V1ALPHA_PROTO,
+        }
+    }
+
+    const fn all() -> [Self; 2] {
+        [Self::v1(), Self::v1alpha()]
+    }
+}
+
+/// Vendored grpc.reflection.v1 schema (self-contained, no imports).
+const REFLECTION_V1_PROTO: &str = r#"
+    syntax = "proto3";
+    package grpc.reflection.v1;
+    service ServerReflection {
+      rpc ServerReflectionInfo(stream ServerReflectionRequest)
+          returns (stream ServerReflectionResponse);
+    }
+    message ServerReflectionRequest {
+      string host = 1;
+      oneof message_request {
+        string file_by_filename = 3;
+        string file_containing_symbol = 4;
+        ExtensionRequest file_containing_extension = 5;
+        string all_extension_numbers_of_type = 6;
+        string list_services = 7;
+      }
+    }
+    message ExtensionRequest {
+      string containing_type = 1;
+      int32 extension_number = 2;
+    }
+    message ServerReflectionResponse {
+      string valid_host = 1;
+      ServerReflectionRequest original_request = 2;
+      oneof message_response {
+        FileDescriptorResponse file_descriptor_response = 4;
+        ExtensionNumberResponse all_extension_numbers_response = 5;
+        ListServiceResponse list_services_response = 6;
+        ErrorResponse error_response = 7;
+      }
+    }
+    message FileDescriptorResponse {
+      repeated bytes file_descriptor_proto = 1;
+    }
+    message ExtensionNumberResponse {
+      string base_type_name = 1;
+      repeated int32 extension_number = 2;
+    }
+    message ListServiceResponse {
+      repeated ServiceResponse service = 1;
+    }
+    message ServiceResponse {
+      string name = 1;
+    }
+    message ErrorResponse {
+      int32 error_code = 1;
+      string error_message = 2;
+    }
+"#;
 
 /// Vendored grpc.reflection.v1alpha schema (self-contained, no imports).
-const REFLECTION_PROTO: &str = r#"
+const REFLECTION_V1ALPHA_PROTO: &str = r#"
     syntax = "proto3";
     package grpc.reflection.v1alpha;
     service ServerReflection {
@@ -632,22 +742,31 @@ const REFLECTION_PROTO: &str = r#"
     }
 "#;
 
-/// Lazily compiled pool for the vendored reflection schema (compiled once).
+fn compile_reflection_pool() -> Result<DescriptorPool, String> {
+    let dir = std::env::temp_dir().join("reqora-grpc-reflection");
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败：{error}"))?;
+    for variant in ReflectionVariant::all() {
+        std::fs::write(dir.join(variant.proto_file), variant.proto)
+            .map_err(|error| format!("写入内嵌 reflection proto 失败：{error}"))?;
+    }
+    // One protox call compiles both versions into a single pool, avoiding a
+    // second temp-dir scan + proto compile on the first reflection request.
+    let files: Vec<_> = ReflectionVariant::all()
+        .iter()
+        .map(|variant| variant.proto_file)
+        .collect();
+    let set = protox::compile(files, [&dir])
+        .map_err(|error| format!("内嵌 reflection proto 编译失败：{error}"))?;
+    DescriptorPool::from_file_descriptor_set(set)
+        .map_err(|error| format!("内嵌 reflection proto 构建池失败：{error}"))
+}
+
+/// Lazily compiled pool for the vendored reflection schemas (compiled once).
 fn reflection_pool() -> Result<&'static DescriptorPool, String> {
     static POOL: OnceLock<Result<DescriptorPool, String>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let dir = std::env::temp_dir().join("reqora-grpc-reflection");
-        std::fs::create_dir_all(&dir).map_err(|error| format!("创建临时目录失败：{error}"))?;
-        let path = dir.join("grpc_reflection.proto");
-        std::fs::write(&path, REFLECTION_PROTO)
-            .map_err(|error| format!("写入内嵌 reflection proto 失败：{error}"))?;
-        let set = protox::compile(["grpc_reflection.proto"], [&dir])
-            .map_err(|error| format!("内嵌 reflection proto 编译失败：{error}"))?;
-        DescriptorPool::from_file_descriptor_set(set)
-            .map_err(|error| format!("内嵌 reflection proto 构建池失败：{error}"))
-    })
-    .as_ref()
-    .map_err(Clone::clone)
+    POOL.get_or_init(compile_reflection_pool)
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 fn header_value(headers: &http::HeaderMap, name: &str) -> Option<String> {

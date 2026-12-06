@@ -1,4 +1,5 @@
 import type { DataModel, RequestDraft, ResponseData, ResponseParam } from "../types";
+import { parseJsonc } from "./jsonc.ts";
 import { headerValue } from "./smartView.ts";
 import { modelRefResolver, parseSchemaText, validateJsonSchema } from "./jsonschema.ts";
 import {
@@ -272,7 +273,7 @@ export function validateResponse(
     } else {
       let actualBody: unknown;
       try {
-        actualBody = JSON.parse(response.body);
+        actualBody = parseJsonc(response.body);
       } catch {
         findings.push({
           name: "json-shape",
@@ -315,7 +316,7 @@ export function validateResponse(
         } else {
           let exampleBody: unknown;
           try {
-            exampleBody = JSON.parse(matched.body);
+            exampleBody = parseJsonc(matched.body);
           } catch {
             findings.push({
               name: "json-shape",

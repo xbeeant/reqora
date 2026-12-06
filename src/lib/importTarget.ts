@@ -1,6 +1,7 @@
 import type {
   BodySpec,
   Collection,
+  DataModel,
   Environment,
   KeyValue,
   ParamMeta,
@@ -420,6 +421,43 @@ export function mergeImportedEnvironments(
   return { environments, added, merged };
 }
 
+/**
+ * Data models are merged by name: imported OpenAPI response examples bind to
+ * generated model ids, but a repeated import must keep the existing row id so
+ * rebindings and sync rows stay stable. The returned `idById` map rewrites
+ * incoming `modelId` references to the merged ids.
+ */
+export function mergeImportedDataModels(
+  existing: DataModel[],
+  incoming: DataModel[],
+): { models: DataModel[]; added: number; merged: number; idById: Map<string, string> } {
+  const models = [...existing];
+  const byName = new Map(existing.map((model) => [model.name, model]));
+  const idById = new Map<string, string>();
+  let added = 0;
+  let merged = 0;
+  for (const raw of incoming) {
+    const current = byName.get(raw.name);
+    if (current) {
+      const updated: DataModel = {
+        ...current,
+        description: raw.description,
+        schemaText: raw.schemaText,
+      };
+      models[models.indexOf(current)] = updated;
+      byName.set(raw.name, updated);
+      idById.set(raw.id, current.id);
+      merged += 1;
+      continue;
+    }
+    models.push(raw);
+    byName.set(raw.name, raw);
+    idById.set(raw.id, raw.id);
+    added += 1;
+  }
+  return { models, added, merged, idById };
+}
+
 export interface ImportSummary {
   format: string;
   addedRequests: number;
@@ -427,6 +465,9 @@ export interface ImportSummary {
   duplicateIncoming: number;
   addedEnvironments: number;
   mergedEnvironments: number;
+  /** OpenAPI contract schemas imported as reusable data models. */
+  addedModels?: number;
+  mergedModels?: number;
   warnings: string[];
 }
 

@@ -12,6 +12,7 @@ import { normalizeResponseParams } from "../../../lib/responseParams.ts";
 import { buildResponseExample } from "../../../lib/responseExamples.ts";
 import { variablesFrom } from "../../../lib/template.ts";
 import { resolveRequestDraft } from "../../../lib/resolveRequest.ts";
+import { withCollectionScripts } from "../../../lib/collectionScripts.ts";
 import type { ApiCase } from "../../../types.ts";
 import type { RequestDoc } from "../../../types.ts";
 import { clone } from "../helpers.ts";
@@ -127,7 +128,12 @@ export const createCasesSlice = (ctx: StoreContext): CasesSlice => {
         withGlobalHeaders(clone(caseItem.request), get().snapshot, caseItem.requestId),
         {
         variables: variablesFrom(environment?.variables ?? []),
-        settings: state.snapshot.settings,
+        settings: withCollectionScripts(
+          state.snapshot.settings,
+          caseItem.request,
+          state.snapshot.collections,
+          caseItem.requestId,
+        ),
         signal: controller.signal,
         startedAt,
         onSse: (sse) => {

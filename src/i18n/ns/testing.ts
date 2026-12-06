@@ -214,6 +214,8 @@ export const zh = {
   // AssertionEditor
   "testing.assert.add": "新增断言",
   "testing.assert.quickAdd": "快速添加：",
+  "testing.assert.fromExample": "从响应示例生成",
+  "testing.assert.exampleAria": "选择响应示例",
   "testing.assert.quick.status200": "状态码 200",
   "testing.assert.quick.status2xx": "响应是 2xx",
   "testing.assert.quick.latency": "延迟 < 1s",
@@ -481,6 +483,8 @@ export const en: Record<string, string> = {
 
   "testing.assert.add": "Add Assertion",
   "testing.assert.quickAdd": "Quick add:",
+  "testing.assert.fromExample": "Generate from response example",
+  "testing.assert.exampleAria": "Select response example",
   "testing.assert.quick.status200": "Status 200",
   "testing.assert.quick.status2xx": "Response is 2xx",
   "testing.assert.quick.latency": "Latency < 1s",

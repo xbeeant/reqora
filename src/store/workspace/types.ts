@@ -144,6 +144,8 @@ interface WorkspaceShape {
   downloadResult: DownloadResult | null;
   downloadError: string | null;
   clearDownload: () => void;
+  /** Save the response currently in the viewer (no second request). */
+  saveCurrentResponseBody: () => Promise<void>;
   saveError: string | null;
   /** Optimistic-lock revision of workspace.db, captured when the project loads.
    * Every auto-save passes it as `expectedRev` so a stale in-memory snapshot
@@ -205,6 +207,8 @@ interface WorkspaceShape {
   deleteEnvironment: (id: string) => void;
   duplicateEnvironment: (id: string) => void;
   updateEnvironmentVariables: (id: string, variables: KeyValue[]) => void;
+  /** Set the committed initial variable baseline (Blitz-style initial/current). */
+  setEnvironmentInitial: (id: string, variables: KeyValue[] | undefined) => void;
   updateEnvironmentHeaders: (id: string, headers: KeyValue[]) => void;
   mergeEnvironments: (
     sourceId: string,
@@ -601,9 +605,9 @@ interface WorkspaceShape {
 }
 export type CoreSlice = Pick<WorkspaceShape, "snapshot" | "runtime" | "draft" | "tabs" | "activeTab" | "detailTab" | "runningCaseIds" | "runningScenarioId" | "activeCollectionId" | "response" | "scriptOutcome" | "sse" | "projectsState" | "isSending" | "isLoading" | "loadError" | "loadStage" | "loadTrace" | "sendError" | "saveError" | "abortController" | "environmentModalOpen" | "settingsModalOpen" | "aboutModalOpen" | "importExportModalOpen" | "searchModalOpen" | "trashModalOpen" | "docPagesModalOpen" | "docPagesFocusId" | "benchmarkModalOpen" | "benchmarkRunning" | "benchmarkReport" | "benchmarkError" | "introspecting" | "introspectionError" | "introspectionSchema" | "mcpModalOpen" | "mcpConnections" | "mcpBusy" | "mcpError" | "mcpCallResult" | "aiModalOpen" | "aiBusy" | "aiError" | "aiDraft" | "grpcModalOpen" | "grpcSchema" | "grpcFiles" | "grpcMethodPath" | "grpcAddress" | "grpcMessage" | "grpcVerifyTls" | "grpcCaPem" | "grpcResult" | "grpcBusy" | "grpcError" | "selectedModelId" | "runningSuiteId" | "consoleOpen" | "consoleLogs" | "wsSessions" | "mock" | "mockBusy" | "mockError" | "cloudBusy" | "cloudUser" | "cloudLoggedIn" | "cloudError" | "cloudNotice" | "cloudBaseUrl" | "cloudProjectId" | "cloudProjectName" | "cloudLastImport" | "cloudLastImportError" | "cloudPickerOpen" | "cloudPickerProject" | "cloudSpaces" | "cloudSpacesBusy" | "cloudSpacesError" | "cloudJustBound" | "cloudPullOpen" | "cloudConflicts" | "cloudConflictRecord" | "tcpRunning" | "tcpResult" | "tcpError" | "tcpEncoding" | "tcpNewline" | "tcpPayload" | "tcpReadTimeoutMs" | "schedule" | "pushConsole" | "clearConsole" | "initialize" | "reinitialize" | "refreshProjects" | "switchProject" | "createProject" | "renameProject" | "setDataRoot" | "setDraft" | "setDetailTab" | "mqttSessions" | "mqttPublish" | "mqttSubInput" | "mqttSubQos" | "mqttBusy" | "grpcStream" | "grpcStreamBusy" | "workspaceRev" | "workspaceConflict" | "resolveWorkspaceConflict">;
 export type CollectionsSlice = Pick<WorkspaceShape, "selectRequest" | "loadFromHistory" | "newRequest" | "saveRequest" | "deleteRequest" | "addCollection" | "createFolder" | "deleteFolder" | "renameCollection" | "setCollectionAuth" | "deleteCollection">;
-export type EnvironmentsSlice = Pick<WorkspaceShape, "addEnvironment" | "renameEnvironment" | "deleteEnvironment" | "updateEnvironmentVariables" | "setActiveEnvironment" | "duplicateEnvironment" | "updateEnvironmentHeaders" | "mergeEnvironments" | "addCodeTemplate" | "addBuiltinCodeTemplates" | "updateCodeTemplate" | "deleteCodeTemplate" | "addDocPage" | "addBuiltinDocPages" | "updateDocPage" | "deleteDocPage" | "moveDocPage" | "setDocPages" | "clearHistory" | "updateSettings">;
+export type EnvironmentsSlice = Pick<WorkspaceShape, "addEnvironment" | "renameEnvironment" | "deleteEnvironment" | "updateEnvironmentVariables" | "setEnvironmentInitial" | "setActiveEnvironment" | "duplicateEnvironment" | "updateEnvironmentHeaders" | "mergeEnvironments" | "addCodeTemplate" | "addBuiltinCodeTemplates" | "updateCodeTemplate" | "deleteCodeTemplate" | "addDocPage" | "addBuiltinDocPages" | "updateDocPage" | "deleteDocPage" | "moveDocPage" | "setDocPages" | "clearHistory" | "updateSettings">;
 export type DraftUiSlice = Pick<WorkspaceShape, "setEnvironmentModalOpen" | "setSettingsModalOpen" | "setAboutModalOpen" | "setTrashModalOpen" | "setBenchmarkModalOpen" | "setImportExportModalOpen" | "setSearchModalOpen" | "setConsoleOpen" | "openDocPages" | "closeDocPages" | "openTab" | "closeTab" | "closeOtherTabs" | "closeTabsToLeft" | "closeTabsToRight" | "closeAllTabs" | "setTheme" | "setSseMergeConfig" | "remergeSse">;
-export type RequestRunSlice = Pick<WorkspaceShape, "send" | "cancelSend" | "resetWorkspace" | "dismissLoadError" | "dismissSaveError" | "retrySave" | "downloadResult" | "downloadError" | "clearDownload">;
+export type RequestRunSlice = Pick<WorkspaceShape, "send" | "cancelSend" | "resetWorkspace" | "dismissLoadError" | "dismissSaveError" | "retrySave" | "downloadResult" | "downloadError" | "clearDownload" | "saveCurrentResponseBody">;
 export type CasesSlice = Pick<WorkspaceShape, "addCase" | "updateCase" | "deleteCase" | "duplicateCase" | "syncCase" | "runCase" | "runCases" | "saveDraftAsCase" | "updateDoc" | "updateParamMeta" | "saveResponseExample" | "saveCaseResponseExample" | "updateResponseExample" | "deleteResponseExample" | "addResponseParam" | "updateResponseParam" | "deleteResponseParam" | "generateResponseParams">;
 export type ScenariosSlice = Pick<WorkspaceShape, "addScenario" | "updateScenario" | "deleteScenario" | "selectModel" | "upsertDataModel" | "deleteDataModel" | "bindDataModel">;
 export type SuitesSlice = Pick<WorkspaceShape, "addSuite" | "updateSuite" | "deleteSuite" | "addSuiteItem" | "removeSuiteItem" | "runSuite">;

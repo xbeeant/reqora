@@ -227,6 +227,25 @@ test("同一输入连续两次 render 字节一致（无时间戳 / 随机值）
   assert.ok(!all.includes("1700000000999"), "运行态 lastRun 被剔除");
 });
 
+test("标量快路径对引号 / 反斜杠 / 控制字符仍输出 JSON 等价字节", () => {
+  const snapshot = makeSnapshot();
+  const tricky = 'quote" back\\slash\t tab 中文 \u2028 sep';
+  snapshot.collections[0].name = tricky;
+  snapshot.collections[0].items[0].name = tricky;
+  snapshot.collections[0].items[0].headers[0].key = tricky;
+  const first = renderGitMirror(snapshot);
+  const second = renderGitMirror(snapshot);
+  assert.deepEqual(first, second);
+  for (const file of EXPECTED_FILES) {
+    assert.ok(
+      Buffer.from(first[file], "utf8").equals(Buffer.from(second[file], "utf8")),
+      `${file} 字节一致`,
+    );
+  }
+  assert.ok(first["reqora.collections.yaml"].includes(JSON.stringify(tricky)));
+  assert.ok(first["reqora.requests.yaml"].includes(JSON.stringify(tricky)));
+});
+
 test("按 id 稳定排序，且输入数组顺序不影响产物", () => {
   const abc = renderGitMirror(makeSnapshot("abc"));
   const cba = renderGitMirror(makeSnapshot("cba"));

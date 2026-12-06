@@ -1,6 +1,7 @@
 import { ApiClientError } from "../../lib/api.ts";
 import { api } from "../../lib/api.ts";
 import { isAbort } from "../../lib/api.ts";
+import { stripJsonComments } from "../../lib/jsonc.ts";
 import { sendRequest } from "../../lib/api.ts";
 import { streamRequest } from "../../lib/api.ts";
 import { uid } from "../../lib/id.ts";
@@ -132,6 +133,15 @@ export async function executePipeline(
   outcome.mutations.push(...pre.mutations);
   outcome.preError = globalPre?.error ?? pre.error;
   outcome.durationMs += pre.durationMs;
+  // JSONC comments are an authoring aid, not part of the wire payload. Strip
+  // them before the transport (and before the history snapshot) so both see
+  // the exact JSON that the server receives.
+  if (request.body?.type === "json") {
+    request = {
+      ...request,
+      body: { ...request.body, content: stripJsonComments(request.body.content) },
+    };
+  }
   sentRequest = clone(request);
   sentVariables = { ...variables };
 

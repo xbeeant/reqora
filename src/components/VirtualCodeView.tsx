@@ -11,6 +11,10 @@ export interface VirtualCodeViewProps {
   onLoadWindow?: (startLine: number, count: number) => Promise<string[]>;
   bodyId?: string;
   className?: string;
+  /** 1-based line to scroll into view (used by Find in response). */
+  scrollToLine?: number;
+  /** 1-based line to highlight as the current match. */
+  highlightLine?: number;
 }
 
 const DEFAULT_ROW_HEIGHT = 20;
@@ -72,6 +76,8 @@ export function VirtualCodeView({
   onLoadWindow,
   bodyId,
   className,
+  scrollToLine,
+  highlightLine,
 }: VirtualCodeViewProps) {
   const t = useT();
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -139,6 +145,18 @@ export function VirtualCodeView({
     };
   }, [onLoadWindow, fetchStart, fetchCount, bodyId]);
 
+  // Keep the current find hit visible without hijacking every scroll event.
+  useEffect(() => {
+    const element = viewportRef.current;
+    if (!element || !scrollToLine || scrollToLine <= 0) return;
+    const top = (scrollToLine - 1) * rowHeight;
+    const viewport = element.clientHeight || 400;
+    if (top < element.scrollTop || top + rowHeight > element.scrollTop + viewport) {
+      element.scrollTop = Math.max(0, top - viewport / 2);
+      setScrollTop(element.scrollTop);
+    }
+  }, [scrollToLine, rowHeight]);
+
   const lineAt = (lineNo: number): string | undefined => {
     if (onLoadWindow) {
       if (!loaded) return undefined;
@@ -153,7 +171,11 @@ export function VirtualCodeView({
     const lineNo = viewWindow.startLine + i;
     const content = lineAt(lineNo);
     rows.push(
-      <div key={lineNo} className="wb-vcode-row" style={{ height: rowHeight }}>
+      <div
+        key={lineNo}
+        className={`wb-vcode-row ${highlightLine === lineNo + 1 ? "wb-vcode-row-match" : ""}`}
+        style={{ height: rowHeight }}
+      >
         <span className="wb-vcode-lineno">{lineNo + 1}</span>
         <span className="wb-vcode-line">
           {content === undefined ? (

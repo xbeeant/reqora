@@ -4,6 +4,7 @@
 import type {
   AuthSpec,
   BodySpec,
+  DataModel,
   Environment,
   FormPart,
   HttpMethod,
@@ -83,6 +84,7 @@ export function importOpenApi(jsonOrYaml: string): ImportResult {
 
   const schemes = asRecord(root.components ? asRecord(root.components)?.securitySchemes : null);
   const rootSecurity = Array.isArray(root.security) ? root.security : null;
+  const importedModels = importDataModels(root, warnings);
 
   const items: RequestDraft[] = [];
   const paths = asRecord(root.paths);
@@ -104,13 +106,19 @@ export function importOpenApi(jsonOrYaml: string): ImportResult {
             schemes,
             rootSecurity,
             warnings,
+            modelIds: importedModels.ids,
           }),
         );
       }
     }
   }
   if (items.length === 0) warnings.add("没有从文档中导入任何接口");
-  return { collections: [{ name: title, items }], environments, warnings: [...warnings] };
+  return {
+    collections: [{ name: title, items }],
+    environments,
+    warnings: [...warnings],
+    dataModels: importedModels.models,
+  };
 }
 
 interface OpenApiOpContext {
@@ -118,6 +126,7 @@ interface OpenApiOpContext {
   schemes: Record<string, unknown> | null;
   rootSecurity: unknown[] | null;
   warnings: Set<string>;
+  modelIds: Map<string, string>;
 }
 
 function parseOpenApiOperation(
@@ -135,6 +144,7 @@ function parseOpenApiOperation(
   // parameters：pathItem 级 + operation 级
   const query: KeyValue[] = [];
   const headers: KeyValue[] = [];
+  const pathVariables = new Map<string, KeyValue>();
   const paramMeta: Record<string, ParamMeta> = {};
   for (const p of [...asArray(pathItem.parameters), ...asArray(op.parameters)]) {
     const param = asRecord(p);
@@ -142,20 +152,27 @@ function parseOpenApiOperation(
     const loc = asString(param.in);
     const name = asString(param.name);
     if (!name) continue;
+    const schema = resolveRef(root, param.schema);
+    const schemaRec = asRecord(schema);
+    const example = param.example !== undefined ? param.example : schemaRec?.example;
+    const exampleText = example === undefined ? "" : asString(example);
+    // OpenAPI 的 path 参数对应 URL 里的 {name} 占位符。Reqora 在
+    // pathVariables 中保存其示例值，发送前由 resolveRequestUrl 替换。
+    if (loc === "path") {
+      pathVariables.set(name, row(name, exampleText));
+      continue;
+    }
     if (loc !== "query" && loc !== "header") {
       warnings.add(`路径 ${path} 的参数 ${name} 位于 ${loc}，Reqora 暂不支持，已跳过`);
       continue;
     }
     const kv = row(name, "");
     (loc === "query" ? query : headers).push(kv);
-    const schema = resolveRef(root, param.schema);
-    const schemaRec = asRecord(schema);
-    const example = param.example !== undefined ? param.example : schemaRec?.example;
     const meta: ParamMeta = {
       type: asString(schemaRec?.type) || "string",
       required: param.required === true,
       description: asString(param.description),
-      example: example === undefined ? "" : asString(example),
+      example: exampleText,
     };
     if (meta.description || meta.example || meta.required || meta.type !== "string") {
       paramMeta[`${loc === "query" ? "q" : "h"}:${kv.id}`] = meta;
@@ -175,10 +192,10 @@ function parseOpenApiOperation(
   doc.summary = asString(op.summary);
   doc.description = description;
   doc.paramMeta = paramMeta;
-  doc.responses = parseOpenApiResponses(root, op, warnings);
+  doc.responses = parseOpenApiResponses(root, op, warnings, ctx.modelIds);
 
   const tags = asArray(op.tags).map(asString).filter((t) => t !== "");
-  return newDraft({
+  const draft = newDraft({
     name: asString(op.summary) || asString(op.operationId) || `${method} ${path}`,
     description,
     folder: tags[0] ?? "",
@@ -190,6 +207,8 @@ function parseOpenApiOperation(
     auth,
     doc,
   });
+  draft.pathVariables = [...pathVariables.values()];
+  return draft;
 }
 
 /** 解析本地 $ref（#/components/schemas/...），最多 5 层。 */
@@ -204,6 +223,93 @@ function resolveRef(root: Record<string, unknown>, schema: unknown, depth = 0): 
     if (cur === undefined) return schema;
   }
   return resolveRef(root, cur, depth + 1);
+}
+
+const SCHEMA_REF_PREFIX = "#/components/schemas/";
+const MAX_IMPORTED_MODELS = 200;
+
+function decodePointerSegment(value: string): string {
+  return value.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+function schemaRefName(value: unknown): string | null {
+  if (typeof value !== "string" || !value.startsWith(SCHEMA_REF_PREFIX)) return null;
+  const tail = value.slice(SCHEMA_REF_PREFIX.length);
+  if (tail === "" || tail.includes("/")) return null;
+  return decodePointerSegment(tail);
+}
+
+/**
+ * Rewrites `#/components/schemas/Foo` into `model://Foo` so a schema saved as
+ * a workspace data model can resolve sibling refs through the model registry.
+ * Only `$ref` values are touched; examples/descriptions keep their raw text.
+ */
+function rewriteSchemaRefs(value: unknown, depth = 0): unknown {
+  if (depth > 12) return value;
+  if (Array.isArray(value)) return value.map((item) => rewriteSchemaRefs(item, depth + 1));
+  const rec = asRecord(value);
+  if (!rec) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(rec)) {
+    if (key === "$ref") {
+      const name = schemaRefName(child);
+      out[key] = name === null ? child : `model://${name}`;
+    } else {
+      out[key] = rewriteSchemaRefs(child, depth + 1);
+    }
+  }
+  return out;
+}
+
+/** Import OpenAPI component schemas as reusable, validated data models. */
+function importDataModels(root: Record<string, unknown>, warnings: Set<string>) {
+  const components = asRecord(root.components);
+  const schemas = asRecord(components?.schemas);
+  const models: DataModel[] = [];
+  const ids = new Map<string, string>();
+  if (!schemas) return { models, ids };
+  for (const name of Object.keys(schemas)) {
+    if (models.length >= MAX_IMPORTED_MODELS) {
+      warnings.add(`组件 schema 超过 ${MAX_IMPORTED_MODELS} 个，其余未导入为数据模型`);
+      break;
+    }
+    if (!name.trim()) continue;
+    const rewritten = asRecord(rewriteSchemaRefs(schemas[name]));
+    if (!rewritten) {
+      warnings.add(`组件 schema ${name} 不是对象，未导入为数据模型`);
+      continue;
+    }
+    const id = uid();
+    ids.set(name, id);
+    models.push({
+      id,
+      name,
+      description: asString(rewritten.description),
+      schemaText: JSON.stringify(rewritten, null, 2),
+      updatedAt: 0,
+    });
+  }
+  return { models, ids };
+}
+
+/** Bind a response example to the component model its schema references. */
+function responseModelId(
+  mediaType: Record<string, unknown>,
+  modelIds: Map<string, string>,
+): string | undefined {
+  const raw = asRecord(mediaType.schema);
+  if (!raw) return undefined;
+  const candidates = [raw, ...asArray(raw.allOf).map(asRecord)].filter(
+    (item): item is Record<string, unknown> => !!item,
+  );
+  for (const candidate of candidates) {
+    const name = schemaRefName(candidate.$ref);
+    if (name !== null) {
+      const id = modelIds.get(name);
+      if (id) return id;
+    }
+  }
+  return undefined;
 }
 
 /** 取 media type 上的示例：example > schema.example > examples[*].value。 */
@@ -318,6 +424,7 @@ function parseOpenApiResponses(
   root: Record<string, unknown>,
   op: Record<string, unknown>,
   warnings: Set<string>,
+  modelIds: Map<string, string>,
 ): ResponseExample[] {
   const responses = asRecord(op.responses);
   if (!responses) return [];
@@ -332,12 +439,14 @@ function parseOpenApiResponses(
     const content = asRecord(rec.content);
     let contentType = "application/json";
     let body = "";
+    let modelId: string | undefined;
     let params: ResponseParam[] = [];
     if (content) {
       const key = Object.keys(content)[0];
       if (key) {
         contentType = key;
         const mediaType = asRecord(content[key]) ?? {};
+        modelId = responseModelId(mediaType, modelIds);
         const example = mediaExample(root, mediaType);
         if (example !== undefined) {
           body = typeof example === "string" ? example : JSON.stringify(example, null, 2);
@@ -353,6 +462,7 @@ function parseOpenApiResponses(
       contentType,
       body,
       description: asString(rec.description),
+      ...(modelId ? { modelId } : {}),
       params,
     });
   }
@@ -406,7 +516,11 @@ function findBaseUrl(snapshot: WorkspaceSnapshot): string {
   return "";
 }
 
-function rowParam(r: KeyValue, loc: "query" | "header", meta: ParamMeta | undefined): Record<string, unknown> {
+function rowParam(
+  r: KeyValue,
+  loc: "query" | "header" | "path",
+  meta: ParamMeta | undefined,
+): Record<string, unknown> {
   const param: Record<string, unknown> = {
     name: r.key,
     in: loc,
@@ -414,7 +528,7 @@ function rowParam(r: KeyValue, loc: "query" | "header", meta: ParamMeta | undefi
   };
   const description = meta?.description ?? "";
   if (description) param.description = description;
-  if (meta?.required) param.required = true;
+  if (loc === "path" || meta?.required) param.required = true;
   // 私密行（secret === true）连文档元数据里的 example 都不带出去，
   // 只保留参数名，让协作者自己填。
   const example = isPrivateVariable(r) ? "" : meta?.example || r.value;
@@ -520,10 +634,16 @@ export function exportOpenApi(snapshot: WorkspaceSnapshot): string {
         if (lower === "" || lower === "content-type" || lower === "accept") continue;
         parameters.push(rowParam(h, "header", doc?.paramMeta?.[`h:${h.id}`]));
       }
-      // OpenAPI 要求 path 参数显式声明
-      const declared = new Set(parameters.map((p) => String(p.name)));
+      for (const p of item.pathVariables ?? []) {
+        if (p.key.trim() === "") continue;
+        parameters.push(rowParam(p, "path", doc?.paramMeta?.[`p:${p.id}`]));
+      }
+      // OpenAPI 要求 path 参数显式声明；key 带 in，避免同名 query 参数误判。
+      const declared = new Set(
+        parameters.map((p) => `${String(p.in)}:${String(p.name)}`),
+      );
       for (const match of path.matchAll(/\{([^{}]+)\}/g)) {
-        if (!declared.has(match[1])) {
+        if (!declared.has(`path:${match[1]}`)) {
           parameters.push({ name: match[1], in: "path", required: true, schema: { type: "string" } });
         }
       }
@@ -539,10 +659,13 @@ export function exportOpenApi(snapshot: WorkspaceSnapshot): string {
 
       const body = item.body;
       if (body.type === "json") {
+        // 同一份 body 只做一次脱敏与 JSON 解析：大请求体下这两步都是热路径，
+        // 且必须保证 schema.type 与 example 来自完全相同的解析结果。
+        const example = jsonOrString(safeText(body.content));
         operation.requestBody = {
           content: {
             "application/json": {
-              schema: { type: Array.isArray(jsonOrString(safeText(body.content))) ? "array" : "object", example: jsonOrString(safeText(body.content)) },
+              schema: { type: Array.isArray(example) ? "array" : "object", example },
             },
           },
         };

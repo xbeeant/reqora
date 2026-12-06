@@ -39,6 +39,8 @@ interface Props {
   disabled?: boolean;
   /** Render a <textarea> (request bodies, GraphQL, scripts). */
   multiline?: boolean;
+  /** Grow the textarea with its content (min/max heights come from CSS). */
+  autoGrow?: boolean;
   type?: "text" | "password";
 }
 
@@ -76,6 +78,7 @@ export function VariableInput({
   spellCheck = false,
   disabled = false,
   multiline = false,
+  autoGrow = false,
   type = "text",
 }: Props) {
   const t = useT();
@@ -87,6 +90,16 @@ export function VariableInput({
   const [rect, setRect] = useState<PanelRect | null>(null);
 
   const element = () => (multiline ? textareaRef.current : inputRef.current);
+
+  // Auto-grow textareas: reset first so shrinking works too; CSS min/max clamp
+  // the result (min keeps an empty editor usable, max avoids overflowing the pane).
+  useLayoutEffect(() => {
+    if (!multiline || !autoGrow) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value, autoGrow, multiline]);
 
   const matches = useMemo(
     () => (trigger ? filterVariableSuggestions(suggestions, trigger.query) : []),
@@ -133,7 +146,7 @@ export function VariableInput({
       window.removeEventListener("scroll", update, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, matches.length, multiline]);
+  }, [open, matches.length, multiline, value]);
 
   useEffect(() => {
     if (!open) return;

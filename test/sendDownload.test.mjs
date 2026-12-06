@@ -1,7 +1,8 @@
-// Regression tests for the "send and download" send mode:
+// Regression tests for response file saving:
 //   1. a normal send still writes both history stores
 //   2. a download send skips them entirely and copies the spooled body to a file
 //   3. a failed download send is also kept out of history
+//   4. saving the visible response never re-sends the request
 //
 // The slice is driven through a fake in-memory context and a fake Tauri
 // `invoke`, so no WebView, Rust command or real network is involved.
@@ -88,7 +89,7 @@ function makeHarness({ failSend: shouldFail = false } = {}) {
       calls.append += 1;
     },
   };
-  return { calls, send: slice.send, state: () => state };
+  return { calls, send: slice.send, saveCurrentResponseBody: slice.saveCurrentResponseBody, state: () => state };
 }
 
 const mentionsNoHistory = (entry) =>
@@ -127,4 +128,68 @@ test("a failed download send is still kept out of history", async () => {
   assert.equal(harness.calls.history, 0);
   assert.equal(harness.calls.append, 0);
   assert.ok(harness.calls.console.some(mentionsNoHistory));
+});
+
+test("saving the visible response uses the spooled body without sending again", async () => {
+  commands.length = 0;
+  const harness = makeHarness();
+  harness.state().response = makeResponse();
+  await harness.saveCurrentResponseBody();
+  assert.equal(commands.some((item) => item.cmd === "send_request"), false);
+  assert.equal(harness.calls.history, 0);
+  assert.equal(harness.calls.append, 0);
+  const saved = commands.find((item) => item.cmd === "save_response_body");
+  assert.ok(saved, "save_response_body must be invoked");
+  assert.equal(saved.args.bodyId, "body-1");
+  assert.equal(saved.args.fileName, "report.pdf");
+  assert.deepEqual(harness.state().downloadResult, {
+    fileName: "report.pdf",
+    path: "C:/tmp/report.pdf",
+    size: 4,
+  });
+});
+
+test("saving without a visible response reports an error and clears the old result", async () => {
+  commands.length = 0;
+  const harness = makeHarness();
+  harness.state().response = null;
+  harness.state().downloadResult = { fileName: "stale.bin", path: "stale.bin", size: 1 };
+  await harness.saveCurrentResponseBody();
+  assert.equal(commands.length, 0);
+  assert.equal(harness.state().downloadResult, null);
+  assert.match(harness.state().downloadError, /没有可保存的响应体|no response body/i);
+});
+
+test("saving an inlined response falls back to a Blob download", async () => {
+  commands.length = 0;
+  const harness = makeHarness();
+  harness.state().response = { ...makeResponse(), bodyRef: null, truncated: false, bodyKind: "text" };
+  const originalDocument = globalThis.document;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  let clickedName = null;
+  globalThis.document = {
+    body: { appendChild() {}, removeChild() {} },
+    createElement: () => ({
+      set download(value) { clickedName = value; },
+      click() {},
+      remove() {},
+    }),
+  };
+  URL.createObjectURL = () => "blob:test";
+  URL.revokeObjectURL = () => {};
+  try {
+    await harness.saveCurrentResponseBody();
+  } finally {
+    globalThis.document = originalDocument;
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  }
+  assert.equal(commands.length, 0);
+  assert.equal(clickedName, "report.pdf");
+  assert.deepEqual(harness.state().downloadResult, {
+    fileName: "report.pdf",
+    path: "report.pdf",
+    size: 4,
+  });
 });

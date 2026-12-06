@@ -6,13 +6,18 @@ import { moveRequestInTree } from "../../../lib/collectionTree.ts";
 import { renameFolderInTree } from "../../../lib/collectionTree.ts";
 import { renameRequestInTree } from "../../../lib/collectionTree.ts";
 import { normalizeFolderPath } from "../../../lib/importTarget.ts";
+import { mergeImportedDataModels } from "../../../lib/importTarget.ts";
 import { mergeImportedEnvironments } from "../../../lib/importTarget.ts";
 import { placeImportedCollections } from "../../../lib/importTarget.ts";
 import type { ImportSummary } from "../../../lib/importTarget.ts";
 import { exportFormatSpec, renderExportAsync } from "../../../lib/exportFormats.ts";
 import { detectFormat } from "../../../lib/transfer.ts";
+import { importBru } from "../../../lib/transfer.ts";
 import { importCurl } from "../../../lib/transfer.ts";
 import { importHar } from "../../../lib/transfer.ts";
+import { importHttpFile } from "../../../lib/transfer.ts";
+import { importHurl } from "../../../lib/transfer.ts";
+import { importHttpie } from "../../../lib/transfer.ts";
 import { importInsomnia } from "../../../lib/transfer.ts";
 import { importOpenApi } from "../../../lib/transfer.ts";
 import { importPostman } from "../../../lib/transfer.ts";
@@ -48,6 +53,10 @@ export const createImportExportSlice = (ctx: StoreContext): ImportExportSlice =>
         else if (format === "openapi") result = importOpenApi(content);
         else if (format === "har") result = importHar(content);
         else if (format === "insomnia") result = importInsomnia(content);
+        else if (format === "bruno") result = importBru(content);
+        else if (format === "http") result = importHttpFile(content);
+        else if (format === "hurl") result = importHurl(content);
+        else if (format === "httpie") result = importHttpie(content);
         else if (sourceLabel?.startsWith("curl") || content.trim().startsWith("curl")) {
           result = importCurl(content);
         } else {
@@ -157,10 +166,32 @@ export const createImportExportSlice = (ctx: StoreContext): ImportExportSlice =>
         return summary;
       }
 
+      // OpenAPI contracts bring reusable schemas. Merge them by name, then
+      // rewrite the generated ids embedded in response examples so a repeat
+      // import keeps pointing at the stable local row.
+      const modelMerge = mergeImportedDataModels(
+        get().snapshot.dataModels ?? [],
+        result.dataModels ?? [],
+      );
+      const remapModelId = (id: string | undefined): string | undefined =>
+        id && modelMerge.idById.has(id) ? modelMerge.idById.get(id) : id;
       const incoming: Collection[] = result.collections.map((raw) => ({
         id: uid(),
         name: raw.name,
-        items: raw.items.map((item) => normalizeRequest(item)),
+        items: raw.items.map((item) => {
+          const request = normalizeRequest(item);
+          if (!request.doc?.responses?.length) return request;
+          return {
+            ...request,
+            doc: {
+              ...request.doc,
+              responses: request.doc.responses.map((example) => {
+                const modelId = remapModelId(example.modelId);
+                return modelId === example.modelId ? example : { ...example, modelId };
+              }),
+            },
+          };
+        }),
       }));
       // 环境与接口一样按身份合并：重复导入不再每轮追加一份同名环境，
       // 本地填好的 token / 密码等变量值也不会被默认值冲掉。
@@ -188,6 +219,7 @@ export const createImportExportSlice = (ctx: StoreContext): ImportExportSlice =>
         ...snapshot,
         collections: placement.collections,
         environments: environmentMerge.environments,
+        dataModels: modelMerge.models,
         // 导入 Postman 集合 / 环境文件时，若当前没有激活环境就自动激活第一份，
         // 让 {{baseUrl}} 等变量导入后立刻可用；不覆盖用户已经选好的环境。
         activeEnvironmentId: snapshot.activeEnvironmentId ?? autoActivateId,
@@ -232,6 +264,8 @@ export const createImportExportSlice = (ctx: StoreContext): ImportExportSlice =>
         duplicateIncoming: placement.duplicateIncoming,
         addedEnvironments: environmentMerge.added,
         mergedEnvironments: environmentMerge.merged,
+        addedModels: modelMerge.added,
+        mergedModels: modelMerge.merged,
         warnings,
       };
       get().pushConsole({
@@ -246,6 +280,9 @@ export const createImportExportSlice = (ctx: StoreContext): ImportExportSlice =>
           envAdded: summary.addedEnvironments,
           envMerged: summary.mergedEnvironments,
         }) +
+          (modelMerge.added + modelMerge.merged > 0
+            ? t("store.import.modelsSuffix", { added: modelMerge.added, merged: modelMerge.merged })
+            : "") +
           (warnings.length > 0 ? t("store.import.warningsSuffix", { count: warnings.length }) : ""),
       });
       if (warnings.length > 0) {

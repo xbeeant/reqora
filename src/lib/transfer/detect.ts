@@ -9,6 +9,10 @@ import { importCurl } from "./curl.ts";
 import { importHar } from "./har.ts";
 import { importInsomnia, insomniaInputError, isInsomniaV4, isInsomniaV5 } from "./insomnia.ts";
 import { importTestAssets } from "./testAssets.ts";
+import { importBru } from "./bruno.ts";
+import { importHttpFile } from "./httpFile.ts";
+import { importHurl } from "./hurl.ts";
+import { importHttpie } from "./httpie.ts";
 
 // -------------------------------------------------------- detectFormat ----
 
@@ -18,7 +22,7 @@ import { importTestAssets } from "./testAssets.ts";
  */
 export function detectFormat(
   content: string,
-): "postman" | "postman-env" | "openapi" | "har" | "insomnia" | "test-assets" | "unknown" {
+): "postman" | "postman-env" | "openapi" | "har" | "insomnia" | "test-assets" | "bruno" | "http" | "hurl" | "httpie" | "unknown" {
   const trimmed = content.trim();
   if (trimmed === "") return "unknown";
   try {
@@ -57,6 +61,16 @@ export function detectFormat(
     return "postman";
   }
   if (/^openapi\s*:/m.test(trimmed) || /^swagger\s*:\s*["']?2/m.test(trimmed)) return "openapi";
+  // Bruno .bru：至少一个 meta{} 块与方法块（get/post/...），放在通用启发式之前。
+  if (/^meta\s*\{/m.test(trimmed) && /^(?:get|post|put|patch|delete|head|options)\s*\{/mi.test(trimmed)) return "bruno";
+  // .http / .rest: `###` separators or `@var =` plus a bare method line.
+  // Kept after JSON/Bruno checks so those formats always win.
+  const httpRequestLine = /^(?:get|post|put|patch|delete|head|options|trace|connect)\s+\S+/mi.test(trimmed);
+  if (httpRequestLine && (/^###/m.test(trimmed) || /^@[\w.-]+\s*=/m.test(trimmed))) return "http";
+  // Hurl: `[Asserts]` / `[Captures]` blocks turn a text request into a test.
+  if (httpRequestLine && /^\[(?:Asserts|Captures)\]$/mi.test(trimmed)) return "hurl";
+  // HTTPie: `http[s] [METHOD] host [Header: value] [field=value] ...`
+  if (/^https?\s+(?:[A-Z]+\s+)?\S+/im.test(trimmed) && !/^\s*curl\b/i.test(trimmed)) return "httpie";
   // Insomnia v5 的 YAML 导出 / v4 的 YAML 片段。
   if (/collection\.insomnia\.rest\/5/.test(lower) || /__export_format\s*:\s*4/.test(trimmed)) {
     return "insomnia";
@@ -78,6 +92,8 @@ export interface ImportPreview {
   collectionNames: string[];
   requestCount: number;
   environmentNames: string[];
+  /** OpenAPI components.schemas 导入后的可复用数据模型。 */
+  modelNames: string[];
   /** 去重后的变量名，用来核对 {{变量}} 是否都能取到值。 */
   variableNames: string[];
   warnings: string[];
@@ -97,6 +113,7 @@ export function previewImport(content: string): ImportPreview {
     collectionNames: [],
     requestCount: 0,
     environmentNames: [],
+    modelNames: [],
     variableNames: [],
     warnings: [],
     error: null,
@@ -116,6 +133,10 @@ export function previewImport(content: string): ImportPreview {
     else if (format === "har") result = importHar(content);
     else if (format === "insomnia") result = importInsomnia(content);
     else if (format === "test-assets") result = importTestAssets(content);
+    else if (format === "bruno") result = importBru(content);
+    else if (format === "http") result = importHttpFile(content);
+    else if (format === "hurl") result = importHurl(content);
+    else if (format === "httpie") result = importHttpie(content);
     else result = importCurl(content);
   } catch (error) {
     return { ...empty, error: error instanceof Error ? error.message : "导入失败" };
@@ -125,6 +146,7 @@ export function previewImport(content: string): ImportPreview {
     collectionNames: result.collections.map((collection) => collection.name),
     requestCount: result.collections.reduce((sum, collection) => sum + collection.items.length, 0),
     environmentNames: result.environments.map((environment) => environment.name),
+    modelNames: (result.dataModels ?? []).map((model) => model.name),
     variableNames: [
       ...new Set(
         result.environments.flatMap((environment) =>

@@ -3,6 +3,7 @@ import { Check, Copy, GitMerge, Globe2, Plus, Trash2 } from "lucide-react";
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import { diffKeyValueLists, type EnvDiffRow } from "../lib/environment";
+import { commitEnvInitial, diffEnvDrift, restoreEnvInitial } from "../lib/envDrift.ts";
 import { KeyValueTable } from "./KeyValueTable";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
@@ -137,6 +138,7 @@ export function EnvironmentModal() {
     (state) => state.updateEnvironmentVariables,
   );
   const updateEnvironmentHeaders = useWorkspace((state) => state.updateEnvironmentHeaders);
+  const setEnvironmentInitial = useWorkspace((state) => state.setEnvironmentInitial);
   const mergeEnvironments = useWorkspace((state) => state.mergeEnvironments);
   const setActiveEnvironment = useWorkspace(
     (state) => state.setActiveEnvironment,
@@ -144,7 +146,7 @@ export function EnvironmentModal() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  const [mode, setMode] = useState<"edit" | "compare">("edit");
+  const [mode, setMode] = useState<"edit" | "compare" | "drift">("edit");
   const [compareSourceId, setCompareSourceId] = useState<string | null>(null);
   const [selectedVariables, setSelectedVariables] = useState<string[]>([]);
   const [selectedHeaders, setSelectedHeaders] = useState<string[]>([]);
@@ -183,6 +185,10 @@ export function EnvironmentModal() {
   const headerDiff = useMemo(
     () => diffKeyValueLists(source?.headers, selected?.headers, true),
     [source?.headers, selected?.headers],
+  );
+  const driftRows = useMemo(
+    () => (selected ? diffEnvDrift(selected) : []),
+    [selected],
   );
 
   const doMerge = () => {
@@ -285,6 +291,13 @@ export function EnvironmentModal() {
                 onClick={() => setMode("compare")}
               >
                 {t("modals.env.tabCompare")}
+              </button>
+              <button
+                type="button"
+                className={mode === "drift" ? "active" : ""}
+                onClick={() => setMode("drift")}
+              >
+                {t("modals.env.tabDrift")}
               </button>
             </div>
             <span className="ml-auto truncate text-2xs text-ink-faint">
@@ -409,6 +422,57 @@ export function EnvironmentModal() {
                   {t("modals.env.headersDesc")}
                 </p>
               </div>
+            </div>
+          ) : mode === "drift" ? (
+            <div className="space-y-3">
+              <p className="text-2xs leading-relaxed text-ink-faint">{t("modals.env.driftDesc")}</p>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => selected && setEnvironmentInitial(selected.id, commitEnvInitial(selected))}
+                >
+                  {t("modals.env.driftCommit")}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!selected?.initialVariables}
+                  onClick={() => selected && updateEnvironmentVariables(selected.id, restoreEnvInitial(selected))}
+                >
+                  {t("modals.env.driftRestore")}
+                </Button>
+              </div>
+              {!selected?.initialVariables ? (
+                <p className="rounded-md border border-surface-border px-3 py-4 text-center text-xs text-ink-faint">
+                  {t("modals.env.driftEmpty")}
+                </p>
+              ) : driftRows.length === 0 ? (
+                <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-4 text-center text-xs text-emerald-700">
+                  {t("modals.env.driftNoChanges")}
+                </p>
+              ) : (
+                <table className="w-full text-2xs">
+                  <thead>
+                    <tr className="border-b border-surface-border text-left text-ink-soft">
+                      <th className="py-1.5">Key</th>
+                      <th className="py-1.5">{t("modals.env.driftInitial")}</th>
+                      <th className="py-1.5">{t("modals.env.driftCurrent")}</th>
+                      <th className="py-1.5"> </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {driftRows.map((row) => (
+                      <tr key={row.key} className="border-b border-surface-border/60">
+                        <td className="py-1.5 font-mono">{row.key}</td>
+                        <td className="py-1.5 font-mono">{row.secret ? "***" : row.initialValue ?? "—"}</td>
+                        <td className="py-1.5 font-mono">{row.secret ? "***" : row.currentValue ?? "—"}</td>
+                        <td className="py-1.5">
+                          <Badge>{t(`modals.env.driftStatus.${row.status}`)}</Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           ) : others.length === 0 || !source ? (
             <EmptyState

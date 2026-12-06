@@ -535,12 +535,24 @@ export interface Collection {
    * valid value here — a collection has no parent to inherit from.
    */
   auth?: AuthSpec;
+  /**
+   * Insomnia-style collection-level scripts. Concatenated before/after each
+   * child request's own scripts. Optional for backwards compatibility with
+   * every existing snapshot and with the sync row protocol.
+   */
+  preScript?: string;
+  postScript?: string;
 }
 
 export interface Environment {
   id: string;
   name: string;
   variables: KeyValue[];
+  /**
+   * Initial（基线）变量值：Blitz 风格的 initial/current 双轨。基线代表已提交
+   * 的共享值，variables 是本机当前值（可含私密 token）。可选，旧快照缺省。
+   */
+  initialVariables?: KeyValue[];
   /** 环境级全局 Header：对该环境下所有请求自动生效，请求内同名头优先。 */
   headers?: KeyValue[];
   /** 行级同步的合并依据；由同步层维护，可缺省。 */
@@ -1406,14 +1418,20 @@ export interface TcpDebugResult {
 
 /**
  * One request-matching condition for a smart mock rule. `source` picks where
- * the value comes from (`query` / `header` / `body`), `op` how it compares
+ * the value comes from (`query` / `header` / `body` / `cookie`), `op` how it compares
  * (`eq` / `ne` / `exists` / `contains`). For `body`, `key` is a dotted JSON
  * path like `user.name` (optional leading `$.`).
  */
 export interface MockCondition {
-  source: "query" | "header" | "body";
+  source: "query" | "header" | "body" | "cookie";
   key: string;
   op: "eq" | "ne" | "exists" | "contains";
+  value: string;
+}
+
+/** Extra mock response header; the value supports request-context / smart tokens. */
+export interface MockHeader {
+  key: string;
   value: string;
 }
 
@@ -1432,6 +1450,8 @@ export interface MockRule {
   smart?: boolean;
   /** All conditions must pass for this rule to win over condition-less rules. */
   conditions?: MockCondition[];
+  /** Extra response headers; reserved transport headers are ignored. */
+  headers?: MockHeader[];
 }
 
 export interface MockStartInfo {

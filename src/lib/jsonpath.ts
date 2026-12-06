@@ -22,7 +22,35 @@ export interface JsonPathQuery {
 }
 
 const MAX_MATCHES = 2000;
-const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/** Equivalent to /^[A-Za-z_$][A-Za-z0-9_$]*$/ without regex state/alloc. */
+function isIdentifier(key: string): boolean {
+  if (!key) return false;
+  const first = key.charCodeAt(0);
+  if (!((first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first === 36 || first === 95)) {
+    return false;
+  }
+  for (let i = 1; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) || code === 36 || code === 95)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Equivalent to /^(0|[1-9]\d*)$/ without a regex. */
+function isArrayIndex(key: string): boolean {
+  if (!key) return false;
+  if (key === "0") return true;
+  if (key.charCodeAt(0) === 48) return false;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
 
 type Step =
   | { kind: "child"; keys: string[] }
@@ -226,8 +254,8 @@ function hasChild(value: unknown, key: string): boolean {
 
 /** Canonical child path. Exported so the tree and the evaluator stay in sync. */
 export function childPath(parent: string, key: string): string {
-  if (IDENT.test(key)) return `${parent}.${key}`;
-  if (/^(0|[1-9]\d*)$/.test(key)) return `${parent}[${key}]`;
+  if (isIdentifier(key)) return `${parent}.${key}`;
+  if (isArrayIndex(key)) return `${parent}[${key}]`;
   return `${parent}[${JSON.stringify(key)}]`;
 }
 
@@ -357,20 +385,69 @@ function walk(
       return false;
     }
     case "recursive": {
-      const found: JsonPathMatch[] = [];
-      const visit = (node: unknown, nodePath: string, depth: number) => {
-        if (depth > 64 || found.length >= MAX_MATCHES) return;
-        for (const [key, child] of entriesOf(node)) {
-          const nextPath = childPath(nodePath, key);
-          if (step.key === null || key === step.key) found.push({ path: nextPath, value: child });
-          visit(child, nextPath, depth + 1);
-        }
+      // Stream matches in pre-order instead of materializing a second array of
+      // up to MAX_MATCHES {path,value} objects. A key stack avoids allocating a
+      // path frame for every non-matching descendant; canonical paths are only
+      // rebuilt for nodes that actually become matches.
+      let emitted = 0;
+      const stack: string[] = [];
+      const pathCache: (string | undefined)[] = [path];
+      const push = (key: string): void => {
+        stack.push(key);
+        pathCache[stack.length] = undefined;
       };
-      visit(value, path, 0);
-      for (const match of found) {
-        if (walk(steps, index + 1, match.value, match.path, out)) return true;
-      }
-      return false;
+      const pop = (): void => {
+        stack.pop();
+      };
+      const materialize = (): string => {
+        let result = pathCache[0] as string;
+        for (let i = 0; i < stack.length; i += 1) {
+          let cached = pathCache[i + 1];
+          if (cached === undefined) {
+            cached = childPath(result, stack[i]);
+            pathCache[i + 1] = cached;
+          }
+          result = cached;
+        }
+        return result;
+      };
+      const visit = (node: unknown, depth: number): boolean => {
+        if (depth > 64 || emitted >= MAX_MATCHES || out.length >= MAX_MATCHES) return true;
+        if (Array.isArray(node)) {
+          for (let position = 0; position < node.length; position += 1) {
+            const key = String(position);
+            push(key);
+            const child = node[position];
+            let stop = false;
+            if (step.key === null || key === step.key) {
+              emitted += 1;
+              if (walk(steps, index + 1, child, materialize(), out)) stop = true;
+              else if (emitted >= MAX_MATCHES) stop = true;
+            }
+            if (!stop) stop = visit(child, depth + 1);
+            pop();
+            if (stop) return true;
+          }
+          return false;
+        }
+        if (!isContainer(node)) return false;
+        const object = node as Record<string, unknown>;
+        for (const key of Object.keys(object)) {
+          push(key);
+          const child = object[key];
+          let stop = false;
+          if (step.key === null || key === step.key) {
+            emitted += 1;
+            if (walk(steps, index + 1, child, materialize(), out)) stop = true;
+            else if (emitted >= MAX_MATCHES) stop = true;
+          }
+          if (!stop) stop = visit(child, depth + 1);
+          pop();
+          if (stop) return true;
+        }
+        return false;
+      };
+      return visit(value, 0);
     }
     case "filter": {
       for (const [key, child] of entriesOf(value)) {

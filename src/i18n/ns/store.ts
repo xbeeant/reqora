@@ -19,6 +19,7 @@ export const zh = {
   "store.send.download.cancelled": "⇩ 已取消保存响应文件",
   "store.send.download.failed": "✕ 保存响应文件失败：{message}",
   "store.send.download.noBody": "该响应没有可用的落盘响应体，无法另存为文件",
+  "store.send.saveCurrent.noResponse": "当前没有可保存的响应体",
 
   "store.schedule.started": "⏰ 已开启定时运行：每 {seconds} 秒执行一次",
   "store.schedule.stopped": "⏰ 已停止定时运行",
@@ -100,6 +101,7 @@ export const zh = {
     "✓ 测试资产导入完成：用例 新增 {casesAdded} / 覆盖 {casesOverwritten}，场景 新增 {scenariosAdded} / 覆盖 {scenariosOverwritten}，套件 新增 {suitesAdded} / 覆盖 {suitesOverwritten}，脚本片段 新增 {scriptsAdded} / 覆盖 {scriptsOverwritten}；断言 {assertions} 条 / Mock 规则 {mocks} 条（内联）",
   "store.import.hintsSuffix": " · {count} 条提示",
   "store.import.warningsSuffix": " · {count} 条警告",
+  "store.import.modelsSuffix": " · 数据模型新增 {added} / 更新 {merged}",
   "store.import.completedWithWarnings": "导入完成，但有问题需注意：{warnings}",
   "store.import.createdCollections": "新建集合 {count} 个",
   "store.import.intoCollection": "集合「{name}」",
@@ -133,6 +135,7 @@ export const en = {
   "store.send.download.cancelled": "⇩ Saving the response file was cancelled",
   "store.send.download.failed": "✕ Could not save the response file: {message}",
   "store.send.download.noBody": "This response has no spooled body to save",
+  "store.send.saveCurrent.noResponse": "There is no response body to save",
 
   "store.schedule.started": "⏰ Scheduled run enabled: every {seconds} seconds",
   "store.schedule.stopped": "⏰ Scheduled run stopped",
@@ -217,6 +220,7 @@ export const en = {
     "✓ Test assets imported: cases added {casesAdded} / overwritten {casesOverwritten}, scenarios added {scenariosAdded} / overwritten {scenariosOverwritten}, suites added {suitesAdded} / overwritten {suitesOverwritten}, snippets added {scriptsAdded} / overwritten {scriptsOverwritten}; {assertions} assertions / {mocks} mock rules (inlined)",
   "store.import.hintsSuffix": " · {count} hints",
   "store.import.warningsSuffix": " · {count} warnings",
+  "store.import.modelsSuffix": " · data models added {added} / updated {merged}",
   "store.import.completedWithWarnings": "Import completed, but with issues to note: {warnings}",
   "store.import.createdCollections": "{count} new collection(s) created",
   "store.import.intoCollection": 'collection "{name}"',

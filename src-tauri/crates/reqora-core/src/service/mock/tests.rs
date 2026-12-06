@@ -67,6 +67,7 @@ fn rule(id: &str, method: &str, path: &str, status: u16) -> MockRule {
         delay_ms: 0,
         smart: false,
         conditions: Vec::new(),
+        headers: Vec::new(),
     }
 }
 
@@ -342,4 +343,49 @@ async fn request(address: std::net::SocketAddr, raw: &[u8]) -> String {
     let mut response = Vec::new();
     connection.read_to_end(&mut response).await.unwrap();
     String::from_utf8_lossy(&response).into_owned()
+}
+
+#[test]
+fn cookie_conditions_match_cookie_header() {
+    let ctx = mock_ctx(&[], &[("cookie", "sid=abc; theme=dark; empty=")], "{}");
+    assert!(conditions_match(&[condition("cookie", "sid", "eq", "abc")], &ctx));
+    assert!(conditions_match(&[condition("cookie", "theme", "contains", "dark")], &ctx));
+    assert!(conditions_match(&[condition("cookie", "empty", "exists", "")], &ctx));
+    assert!(conditions_match(&[condition("cookie", "missing", "ne", "x")], &ctx));
+    assert!(!conditions_match(&[condition("cookie", "sid", "eq", "wrong")], &ctx));
+    assert!(!conditions_match(&[condition("cookie", "missing", "exists", "")], &ctx));
+    // First occurrence wins, matching browser cookie precedence.
+    assert_eq!(cookie_value("sid=a; sid=b", "sid"), Some("a".into()));
+}
+
+#[test]
+fn mock_headers_render_context_and_smart_tokens() {
+    let ctx = mock_ctx(&[], &[("x-trace", "abc")], "{}");
+    let headers = vec![
+        MockHeader { key: "X-Trace".into(), value: "{{request.header.X-Trace}}".into() },
+        MockHeader { key: "X-Id".into(), value: "id-@integer(100,100)".into() },
+    ];
+    let rendered = render_rule_headers(&headers, "GET", "/x", &ctx, &mut Some(Prng::from_time()));
+    assert_eq!(rendered[0].value, "abc");
+    assert_eq!(rendered[1].value, "id-100");
+
+    // Without `smart`, tokens stay verbatim in headers as they do in the body.
+    let plain = render_rule_headers(&headers, "GET", "/x", &ctx, &mut None);
+    assert_eq!(plain[1].value, "id-@integer(100,100)");
+}
+
+#[test]
+fn safe_extra_headers_filters_reserved_names_and_crlf() {
+    let headers = vec![
+        MockHeader { key: "Content-Type".into(), value: "text/html".into() },
+        MockHeader { key: "X-Bad\r\nInjected: 1".into(), value: "x".into() },
+        MockHeader { key: "X-Value".into(), value: "a\r\nSet-Cookie: evil=1".into() },
+        MockHeader { key: "  X-OK  ".into(), value: "fine".into() },
+    ];
+    let safe = safe_extra_headers(&headers);
+    assert_eq!(safe.len(), 2);
+    assert_eq!(safe[0].0, "X-Value");
+    assert_eq!(safe[0].1, "a  Set-Cookie: evil=1");
+    assert_eq!(safe[1].0, "X-OK");
+    assert_eq!(safe[1].1, "fine");
 }

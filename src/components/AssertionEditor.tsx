@@ -1,12 +1,17 @@
-import { CheckCircle2, Plus, Trash2, XCircle } from "lucide-react";
+import { useState } from "react";
+import { CheckCircle2, Plus, Sparkles, Trash2, XCircle } from "lucide-react";
 import { useT } from "../i18n";
+import { assertionsFromExample, mergeAssertions } from "../lib/assertionFromExample.ts";
 import { uid } from "../lib/id";
-import type { AssertionResult, AssertionSpec } from "../types";
+import type { AssertionResult, AssertionSpec, ResponseExample } from "../types";
+import { Select } from "./ui";
 
 interface Props {
   items: AssertionSpec[];
   onChange: (items: AssertionSpec[]) => void;
   results?: AssertionResult[];
+  /** Documented response examples used by the one-click generator. */
+  examples?: ResponseExample[];
 }
 
 const SOURCES: { value: AssertionSpec["source"]; label: string; pathLabel: string }[] = [
@@ -59,8 +64,14 @@ const FIELD =
   "h-8 w-full rounded-md border border-surface-border bg-surface px-2 text-[11px] text-ink outline-none placeholder:text-ink-faint focus:border-brand-400 disabled:opacity-40";
 
 /** Declarative checks are plain data; evaluation happens in lib/scripts.ts. */
-export function AssertionEditor({ items, onChange, results = [] }: Props) {
+export function AssertionEditor({ items, onChange, results = [], examples = [] }: Props) {
   const t = useT();
+  const [exampleId, setExampleId] = useState(0);
+  const selectedExample = examples[Math.min(exampleId, examples.length - 1)];
+  const generate = () => {
+    if (!selectedExample) return;
+    onChange(mergeAssertions(items, assertionsFromExample(selectedExample)));
+  };
   const update = (id: string, patch: Partial<AssertionSpec>) =>
     onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 
@@ -98,6 +109,24 @@ export function AssertionEditor({ items, onChange, results = [] }: Props) {
             {t(quick.labelKey)}
           </button>
         ))}
+        {examples.length > 0 && (
+          <>
+            <Select
+              className="!h-7 !max-w-[180px] !text-[10px]"
+              value={String(Math.min(exampleId, examples.length - 1))}
+              onChange={(event) => setExampleId(Number(event.target.value) || 0)}
+              aria-label={t("testing.assert.exampleAria")}
+            >
+              {examples.map((example, index) => (
+                <option key={example.id} value={index}>{example.name || `Example ${index + 1}`}</option>
+              ))}
+            </Select>
+            <button type="button" className="wb-chip !h-7 !px-2.5 !text-[10px]" onClick={generate}>
+              <Sparkles className="mr-1 inline h-3 w-3" />
+              {t("testing.assert.fromExample")}
+            </button>
+          </>
+        )}
       </div>
 
       {items.length === 0 ? (

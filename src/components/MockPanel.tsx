@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { EMPTY_DATA_MODELS } from "../lib/defaults.ts";
-import { Copy, Globe, Play, RefreshCw, Server, Square, Wand2 } from "lucide-react";
+import { Copy, Download, Globe, Play, RefreshCw, Server, Square, Wand2 } from "lucide-react";
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import { generateMockBody } from "../lib/docs.ts";
 import { generateFromSchema, modelRefResolver, parseSchemaText } from "../lib/jsonschema";
 import { mockUrlFor } from "../lib/mock.ts";
+import { serializeMockLog } from "../lib/mockLog.ts";
 import { Button, Select, inputClass } from "./ui";
-import type { MockRule } from "../types";
+import type { MockAccessLogEntry, MockRule } from "../types";
 
 const METHOD_CLASS: Record<string, string> = {
   GET: "wb-method-get",
@@ -18,6 +19,25 @@ const METHOD_CLASS: Record<string, string> = {
   HEAD: "wb-method-head",
   OPTIONS: "wb-method-options",
 };
+
+function downloadMockLog(
+  entries: readonly MockAccessLogEntry[],
+  format: "json" | "csv",
+): void {
+  if (typeof document === "undefined" || entries.length === 0) return;
+  const text = serializeMockLog(entries, format);
+  const blob = new Blob([text], {
+    type: format === "csv" ? "text/csv;charset=utf-8" : "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `mock-access-log.${format}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
 
 function RulesTable({ rules, port }: { rules: MockRule[]; port: number | null }) {
   const t = useT();
@@ -51,6 +71,16 @@ function RulesTable({ rules, port }: { rules: MockRule[]; port: number | null })
                 <div className="flex items-center gap-1.5">
                   <span className="truncate" title={rule.path}>{rule.path}</span>
                   {rule.smart && <span className="wb-mini-badge">{t("protocol.mock.smart")}</span>}
+                  {(rule.headers?.length ?? 0) > 0 && (
+                    <span
+                      className="wb-mini-badge"
+                      title={rule.headers!
+                        .map((header) => `${header.key}: ${header.value}`)
+                        .join("\n")}
+                    >
+                      {t("protocol.mock.headers", { count: rule.headers!.length })}
+                    </span>
+                  )}
                   {(rule.conditions?.length ?? 0) > 0 && (
                     <span
                       className="wb-mini-badge"
@@ -247,8 +277,32 @@ export function MockPanel() {
 
           {mock.running && mock.log.length > 0 && (
             <div className="overflow-hidden rounded-lg border border-surface-border">
-              <div className="border-b border-surface-border bg-surface-muted px-3 py-1.5 text-2xs font-semibold text-ink-soft">
-                {t("protocol.mock.accessLog", { count: mock.log.length })}
+              <div className="flex items-center justify-between gap-2 border-b border-surface-border bg-surface-muted px-3 py-1.5 text-2xs font-semibold text-ink-soft">
+                <span>{t("protocol.mock.accessLog", { count: mock.log.length })}</span>
+                <span className="flex shrink-0 items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="!h-6 !px-2 !text-[10px]"
+                    title={t("protocol.mock.exportLogJson")}
+                    aria-label={t("protocol.mock.exportLogJson")}
+                    onClick={() => downloadMockLog(mock.log, "json")}
+                  >
+                    <Download className="h-3 w-3" />
+                    JSON
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="!h-6 !px-2 !text-[10px]"
+                    title={t("protocol.mock.exportLogCsv")}
+                    aria-label={t("protocol.mock.exportLogCsv")}
+                    onClick={() => downloadMockLog(mock.log, "csv")}
+                  >
+                    <Download className="h-3 w-3" />
+                    CSV
+                  </Button>
+                </span>
               </div>
               <div className="max-h-40 overflow-y-auto scrollbar-thin">
                 {[...mock.log].reverse().map((entry, index) => (

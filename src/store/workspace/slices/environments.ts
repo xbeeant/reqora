@@ -65,6 +65,17 @@ export const createEnvironmentsSlice = (ctx: StoreContext): EnvironmentsSlice =>
       }));
     },
 
+    setEnvironmentInitial: (id, variables) => {
+      mutate((snapshot) => ({
+        ...snapshot,
+        environments: snapshot.environments.map((environment) =>
+          environment.id === id
+            ? { ...environment, initialVariables: variables }
+            : environment,
+        ),
+      }));
+    },
+
     setActiveEnvironment: (id) => {
       mutate((snapshot) => ({ ...snapshot, activeEnvironmentId: id }));
     },

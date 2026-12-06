@@ -107,3 +107,26 @@ test("large result sets are capped", () => {
   assert.equal(result.truncated, true);
   assert.equal(result.matches.length, 2000);
 });
+
+test("recursive paths stay correct across sibling branches", () => {
+  const tree = {
+    a: { item: { id: 1 } },
+    b: { item: { id: 2 } },
+    "z-z": { item: { id: 3 } },
+  };
+  assert.deepEqual(
+    queryJsonPath(tree, "$..item.id").matches.map((match) => match.path),
+    ["$.a.item.id", "$.b.item.id", '$["z-z"].item.id'],
+  );
+});
+
+test("recursive descent keeps pre-order and caps candidates before downstream steps", () => {
+  const big = {
+    items: Array.from({ length: 3000 }, (_, i) => ({ item: { id: i, name: `n${i}` } })),
+  };
+  const result = queryJsonPath(big, "$..item.name");
+  assert.equal(result.truncated, true);
+  assert.equal(result.matches.length, 2000);
+  assert.equal(result.matches[0].path, "$.items[0].item.name");
+  assert.equal(result.matches[1999].path, "$.items[1999].item.name");
+});

@@ -216,6 +216,39 @@ test("importOpenApi(JSON)：servers 生成 baseUrl、paramMeta、示例响应与
 
   const detail = r.collections[0].items[2];
   assert.equal(detail.url, "{{baseUrl}}/pets/{id}", "path 参数保留原样");
+  assert.deepEqual(
+    detail.pathVariables?.map(({ key, value }) => ({ key, value })),
+    [{ key: "id", value: "" }],
+  );
+  assert.ok(!r.warnings.some((w) => w.includes("id") && w.includes("path")));
+});
+
+test("importOpenApi 将 path 参数导入为 pathVariables 并保留示例值", () => {
+  const spec = JSON.stringify({
+    openapi: "3.0.0",
+    info: { title: "Path API" },
+    paths: {
+      "/users/{userId}/posts/{postId}": {
+        get: {
+          parameters: [
+            { name: "userId", in: "path", required: true, schema: { type: "integer" }, example: 7 },
+            { name: "postId", in: "path", required: true, schema: { type: "string", example: "p-1" } },
+            { name: "page", in: "query", schema: { type: "integer" } },
+          ],
+        },
+      },
+    },
+  });
+  const r = importOpenApi(spec);
+  const req = r.collections[0].items[0];
+  assert.deepEqual(
+    req.pathVariables?.map(({ key, value }) => ({ key, value })),
+    [
+      { key: "userId", value: "7" },
+      { key: "postId", value: "p-1" },
+    ],
+  );
+  assert.ok(!r.warnings.some((w) => w.includes("位于 path")));
 });
 
 test("importOpenApi(YAML 子集)：缩进映射、列表与流式集合", () => {
@@ -474,6 +507,39 @@ test("exportOpenApi → importOpenApi 往返保持方法/路径/文档", () => {
   assert.equal(create.doc.summary, "创建");
   assert.equal(create.auth.type, "basic");
   assert.equal(create.doc.responses[0].status, 200);
+});
+
+test("exportOpenApi 写入 pathVariables 的示例值并可回读", () => {
+  const detail = normalizeRequest({
+    id: "r-path",
+    name: "详情",
+    method: "GET",
+    url: "{{baseUrl}}/users/{id}",
+    pathVariables: [{ id: "pv1", key: "id", value: "42", enabled: true }],
+  });
+  const snap = snapshot(
+    [{ id: "c1", name: "用户", items: [detail] }],
+    [{
+      id: "e1",
+      name: "默认",
+      variables: [{ id: "v1", key: "baseUrl", value: "https://api.test", enabled: true }],
+    }],
+  );
+  const exported = JSON.parse(exportOpenApi(snap));
+  const params = exported.paths["/users/{id}"].get.parameters;
+  const pathParam = params.find((p) => p.in === "path" && p.name === "id");
+  assert.deepEqual(pathParam, {
+    name: "id",
+    in: "path",
+    required: true,
+    schema: { type: "string" },
+    example: "42",
+  });
+  const round = importOpenApi(JSON.stringify(exported));
+  assert.deepEqual(
+    round.collections[0].items[0].pathVariables?.map(({ key, value }) => ({ key, value })),
+    [{ key: "id", value: "42" }],
+  );
 });
 
 // ------------------------------------------------------------ exportMarkdown ----

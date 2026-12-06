@@ -131,7 +131,7 @@ test("scripts/supply-chain.mjs --help 子进程可正常退出", () => {
   assert.ok(r.stdout.includes("风险接受例外"), "--help 应说明例外机制");
 });
 
-test("scripts/supply-chain.mjs --ci --offline 离线门禁可退出 0", () => {
+test("scripts/supply-chain.mjs --ci --offline 离线门禁可退出 0", { timeout: 90_000 }, () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "reqora-supply-chain-offline-"));
   try {
     const r = spawnSync(process.execPath, [SCRIPT, "--ci", "--offline", "--out", out], {

@@ -769,6 +769,18 @@ export class WorkspaceStore {
     });
   }
 
+  async putEnvironment(environment) {
+    await this.#assertWritable();
+    await this.#upsert({
+      kind: KIND_ENVIRONMENT,
+      id: environment.id,
+      name: environment.name,
+      updatedAt: environment.updatedAt ?? Date.now(),
+      position: await this.positionFor(KIND_ENVIRONMENT, environment.id),
+      data: omitKeys(environment, ["id", "name", "updatedAt"]),
+    });
+  }
+
   /** Soft delete: the row becomes a tombstone so sync propagates the removal. */
   async deleteEntity(id) {
     await this.#assertWritable();

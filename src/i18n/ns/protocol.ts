@@ -194,6 +194,7 @@ export const zh = {
   "protocol.mock.smart": "智能",
   "protocol.mock.exists": "存在",
   "protocol.mock.conditions": "条件 ×{count}",
+  "protocol.mock.headers": "响应头 ×{count}",
   "protocol.mock.copyUrl": "复制 Mock URL",
   "protocol.mock.serverTab": "本地 Mock 服务",
   "protocol.mock.running": "运行中",
@@ -214,6 +215,8 @@ export const zh = {
   "protocol.mock.smartHint4":
     "等请求上下文模板（method / path / query.* / header.* / body.*点路径），响应引用调用方传参。",
   "protocol.mock.accessLog": "访问日志（最近 {count} 条）",
+  "protocol.mock.exportLogJson": "导出访问日志为 JSON",
+  "protocol.mock.exportLogCsv": "导出访问日志为 CSV",
   "protocol.mock.dataTitle": "Mock 数据",
   "protocol.mock.sourceAria": "Mock 数据来源",
   "protocol.mock.autoGenerate": "自动生成（依据请求字段）",
@@ -480,6 +483,7 @@ export const en = {
   "protocol.mock.smart": "Smart",
   "protocol.mock.exists": "exists",
   "protocol.mock.conditions": "Conditions ×{count}",
+  "protocol.mock.headers": "Headers ×{count}",
   "protocol.mock.copyUrl": "Copy Mock URL",
   "protocol.mock.serverTab": "Local Mock server",
   "protocol.mock.running": "Running",
@@ -502,6 +506,8 @@ export const en = {
   "protocol.mock.smartHint4":
     " style request-context templates (method / path / query.* / header.* / body.* dot paths); responses reference the caller's parameters.",
   "protocol.mock.accessLog": "Access log (last {count})",
+  "protocol.mock.exportLogJson": "Export access log as JSON",
+  "protocol.mock.exportLogCsv": "Export access log as CSV",
   "protocol.mock.dataTitle": "Mock data",
   "protocol.mock.sourceAria": "Mock data source",
   "protocol.mock.autoGenerate": "Auto-generate (from request fields)",

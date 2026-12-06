@@ -32,6 +32,7 @@ import {
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import { sortCases } from "../lib/cases.ts";
+import { matchesKind, matchesNeedle, parseSearchQuery } from "../lib/searchQuery.ts";
 import { docPageGroupLabel } from "../lib/docPages.ts";
 import { measureSync } from "../lib/diagnostics.ts";
 import {
@@ -167,7 +168,10 @@ export function Sidebar({ view }: { view: SideView }) {
 
   const activeRequestId = activeTab?.kind === "request" ? activeTab.id : null;
   const activeCaseId = activeTab?.kind === "case" ? activeTab.id : null;
-  const needle = query.trim().toLowerCase();
+  const search = parseSearchQuery(query);
+  // History keeps its full-text search semantics: the type prefix is only
+  // meaningful for the collection tree, cases and docs.
+  const needle = search.needle;
 
   const caseCountByRequest = useMemo(() => {
     const counts = new Map<string, number>();
@@ -199,10 +203,18 @@ export function Sidebar({ view }: { view: SideView }) {
       measureSync("render.sidebar.groups", () => collections.map((collection) => {
         const loose: RequestDraft[] = [];
         const folderMap = new Map<string, RequestDraft[]>();
+        const collectionMatches =
+          search.kind === "collection"
+            ? matchesNeedle(search, `${collection.name}`)
+            : true;
+        const showRequests = matchesKind(search, "request") && collectionMatches;
         for (const item of collection.items) {
-          if (needle && !`${item.name} ${item.url} ${item.folder ?? ""}`.toLowerCase().includes(needle)) {
-            continue;
-          }
+          if (!showRequests) continue;
+          const haystack =
+            search.kind === "folder"
+              ? `${item.folder ?? ""}`
+              : `${item.name} ${item.url} ${item.folder ?? ""}`;
+          if (needle && !matchesNeedle(search, haystack)) continue;
           const folder = item.folder?.trim() ?? "";
           if (!folder) {
             loose.push(item);
@@ -212,12 +224,14 @@ export function Sidebar({ view }: { view: SideView }) {
             folderMap.set(folder, list);
           }
         }
-        // 显式登记的空文件夹（Collection.folders）也进入目录树；搜索时只看
-        // 命中的接口，空文件夹不参与过滤。
-        if (!needle) {
+        // 显式登记的空文件夹（Collection.folders）也进入目录树；普通搜索时
+        // 空文件夹不参与过滤，`folder:` 类型搜索时按文件夹名匹配。
+        if (!needle || search.kind === "folder") {
           for (const path of collection.folders ?? []) {
             const normalized = normalizeFolderPath(path);
-            if (normalized && !folderMap.has(normalized)) folderMap.set(normalized, []);
+            if (!normalized) continue;
+            if (search.kind === "folder" && !matchesNeedle(search, normalized)) continue;
+            if (!folderMap.has(normalized)) folderMap.set(normalized, []);
           }
         }
         return {
@@ -227,16 +241,17 @@ export function Sidebar({ view }: { view: SideView }) {
           folders: buildFolderTree(folderMap),
         };
       }), { requests: collections.reduce((sum, c) => sum + c.items.length, 0), filtered: !!needle }),
-    [collections, needle],
+    [collections, needle, search],
   );
 
   const groupedCases = useMemo(() => {
+    const pool = matchesKind(search, "case") ? cases : [];
     const list = sortCases(
       needle
-        ? cases.filter((item) =>
-            `${item.name} ${item.group} ${item.request.name}`.toLowerCase().includes(needle),
+        ? pool.filter((item) =>
+            matchesNeedle(search, `${item.name} ${item.group} ${item.request.name}`),
           )
-        : cases,
+        : pool,
     );
     const byRequest = new Map<string, ApiCase[]>();
     for (const item of list) {
@@ -245,7 +260,7 @@ export function Sidebar({ view }: { view: SideView }) {
       byRequest.set(item.requestId, bucket);
     }
     return [...byRequest.entries()];
-  }, [cases, needle]);
+  }, [cases, needle, search]);
 
   // 文档视图：按「集合 → 文件夹」分组，顺序与接口视图的侧边栏一致
   // （集合按原顺序，根级接口在前，文件夹按路径 localeCompare 排序）。
@@ -253,14 +268,16 @@ export function Sidebar({ view }: { view: SideView }) {
     () =>
       measureSync("render.sidebar.docGroups", () =>
         collections.map((collection) => {
-          const matched = collection.items.filter((item) =>
-            needle
-              ? `${item.name} ${item.url} ${item.doc?.summary ?? ""}`.toLowerCase().includes(needle)
-              : true,
-          );
+          const matched = matchesKind(search, "doc")
+            ? collection.items.filter((item) =>
+                needle
+                  ? matchesNeedle(search, `${item.name} ${item.url} ${item.doc?.summary ?? ""}`)
+                  : true,
+              )
+            : [];
           return { collectionId: collection.id, name: collection.name, groups: folderGroups(matched) };
         }), { requests: collections.reduce((sum, c) => sum + c.items.length, 0) }),
-    [collections, needle],
+    [collections, needle, search],
   );
   const docRequestsTotal = docGroups.reduce(
     (sum, entry) => sum + entry.groups.reduce((count, group) => count + group.requests.length, 0),

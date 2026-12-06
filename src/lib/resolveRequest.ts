@@ -21,6 +21,7 @@
  * exact bytes sent. `response.rawRequest` remains the authoritative wire dump
  * for those; user-defined variables (the common case) are exact.
  */
+import { stripJsonComments } from "./jsonc.ts";
 import { applyPathVariables, substitute, variablesFrom } from "./template.ts";
 import type { AuthSpec, BodySpec, FormPart, KeyValue, RequestDraft } from "../types.ts";
 
@@ -50,7 +51,8 @@ function subBody(body: BodySpec | undefined, variables: Variables): BodySpec {
   const spec = body ?? ({ type: "none" } as BodySpec);
   switch (spec.type) {
     case "json":
-      return { ...spec, content: sub(spec.content, variables) };
+      // JSONC comments are an authoring aid, never part of the wire payload.
+      return { ...spec, content: stripJsonComments(sub(spec.content, variables)) };
     case "raw":
       // contentType is a literal, not a parameter — Rust leaves it alone.
       return { ...spec, content: sub(spec.content, variables) };

@@ -4,8 +4,11 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
+  Download,
   Inbox,
   ListTree,
   RefreshCw,
@@ -17,10 +20,13 @@ import { api } from "../lib/api";
 import { resolveRequestAuth } from "../lib/auth.ts";
 import { CODE_LANGUAGES, generateCode, type CodeLanguage } from "../lib/codegen";
 import { buildCodeTemplateContext, renderCodeTemplate } from "../lib/codeTemplate";
+import { findTextMatches } from "../lib/responseFind.ts";
+import { parseJsonc, prettyJsonc } from "../lib/jsonc.ts";
 import { collectPaths, formatMatchValue, queryJsonPath } from "../lib/jsonpath.ts";
 import { detectImage } from "../lib/smartView.ts";
 import { variablesFrom } from "../lib/template";
 import { validateResponse } from "../lib/validate";
+import { isXmlLike, parseXml, queryXPath, serializeXml } from "../lib/xpath.ts";
 import { useT } from "../i18n";
 import { useWorkspace } from "../store/workspace";
 import type { ScriptTest, StoredCookie } from "../types";
@@ -31,7 +37,7 @@ import { Badge, Button, Select, Spinner } from "./ui";
 import { VirtualCodeView } from "./VirtualCodeView";
 import { BodyWindowCache, loadBodyLines } from "../lib/responseBody.ts";
 
-import { CookiesTable, HighlightedCode, ImagePreviewPane, RawView, TimingView, formatBytes, prettyJson } from "./responseViewer/ResponseParts";
+import { CookiesTable, HighlightedCode, ImagePreviewPane, RawView, TimingView, formatBytes } from "./responseViewer/ResponseParts";
 type ResponseTab =
   | "body"
   | "sse"
@@ -82,10 +88,16 @@ export function ResponseViewer() {
   const downloadResult = useWorkspace((state) => state.downloadResult);
   const downloadError = useWorkspace((state) => state.downloadError);
   const clearDownload = useWorkspace((state) => state.clearDownload);
+  const saveCurrentResponseBody = useWorkspace((state) => state.saveCurrentResponseBody);
   const [codeLang, setCodeLang] = useState<CodeLanguage>("curl");
   const [codeTarget, setCodeTarget] = useState("builtin:curl");
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [jsonPath, setJsonPath] = useState("");
+  const [xpathExpression, setXpathExpression] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findPosition, setFindPosition] = useState(0);
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
   const [onlyMatches, setOnlyMatches] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
   const [rawSide, setRawSide] = useState<"request" | "response">("request");
@@ -174,16 +186,26 @@ export function ResponseViewer() {
   const codeEditDirty = codeEditDraft !== null && codeEditDraft !== generatedCode.code;
   const codePreviewText = codeEditDraft ?? generatedCode.code;
 
+  // Yaak-style XML inspection: a text response that starts with markup gets
+  // the same pretty / tree workflow as JSON. Truncated bodies stay text-only.
+  const xmlDoc = useMemo(() => {
+    if (!response || response.bodyKind !== "text" || response.truncated || !response.body) return null;
+    return isXmlLike(response.body) ? parseXml(response.body) : null;
+  }, [response]);
+  const xmlPretty = useMemo(() => serializeXml(xmlDoc), [xmlDoc]);
+
   const bodyText =
     response && response.bodyKind === "json" && view === "pretty"
-      ? prettyJson(response.body)
-      : (response?.body ?? "");
+      ? prettyJsonc(response.body)
+      : xmlDoc && view === "pretty"
+        ? xmlPretty
+        : (response?.body ?? "");
 
   const parsedBody = useMemo(() => {
     // A truncated body is only a preview — never pretend the fragment parses.
     if (!response || response.bodyKind !== "json" || response.truncated) return null;
     try {
-      return JSON.parse(response.body) as unknown;
+      return parseJsonc(response.body);
     } catch {
       return null;
     }
@@ -227,6 +249,23 @@ export function ResponseViewer() {
     () => (pathQuery?.ok ? collectPaths(pathQuery.matches) : null),
     [pathQuery],
   );
+  const xpathQuery = useMemo(
+    () => (xpathExpression.trim() && xmlDoc ? queryXPath(xmlDoc, xpathExpression) : null),
+    [xmlDoc, xpathExpression],
+  );
+  // Find runs on the raw body so its line numbers match the virtual viewer.
+  const findMatches = useMemo(
+    () => (findOpen && response ? findTextMatches(response.body, findQuery, { caseSensitive: findCaseSensitive }) : []),
+    [findOpen, response, findQuery, findCaseSensitive],
+  );
+  const currentFind = findMatches[findPosition] ?? null;
+  useEffect(() => {
+    if (findPosition >= findMatches.length) setFindPosition(0);
+  }, [findPosition, findMatches.length]);
+  const moveFind = (delta: number) => {
+    if (findMatches.length === 0) return;
+    setFindPosition((position) => (position + delta + findMatches.length) % findMatches.length);
+  };
   const imagePreview = useMemo(
     () => (response ? detectImage(response) : null),
     [response],
@@ -337,6 +376,17 @@ export function ResponseViewer() {
             <span className={`wb-tone ${response.ok ? "wb-tone-ok" : "wb-tone-danger"}`}>
               {response.status} {response.statusText}
             </span>
+            <button
+              type="button"
+              className="wb-chip !h-6 !px-2 !text-[10px] disabled:cursor-not-allowed disabled:opacity-45"
+              title={t("response.download.saveCurrent")}
+              aria-label={t("response.download.saveCurrent")}
+              disabled={!response || response.bodyKind === "empty"}
+              onClick={() => void saveCurrentResponseBody()}
+            >
+              <Download className="h-3 w-3" />
+              <span className="hidden xl:inline">{t("response.download.saveCurrent")}</span>
+            </button>
             <button
               type="button"
               className="wb-timing-jump"
@@ -746,7 +796,7 @@ export function ResponseViewer() {
         ) : (
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex flex-wrap items-center gap-2 border-b border-surface-border bg-surface-muted px-3 py-1.5">
-              {response.bodyKind === "json" && (
+              {(response.bodyKind === "json" || !!xmlDoc) && (
                 <div className="wb-segment !py-0.5">
                   {(["pretty", "raw", "tree"] as const).map((option) => (
                     <button
@@ -762,8 +812,17 @@ export function ResponseViewer() {
                   ))}
                 </div>
               )}
-              <span className="wb-tone wb-tone-muted">{response.bodyKind}</span>
+              <span className="wb-tone wb-tone-muted">{xmlDoc ? "xml" : response.bodyKind}</span>
               <span className="text-[10px] text-ink-faint">{formatBytes(response.size)}</span>
+              <button
+                type="button"
+                className={`wb-chip !h-7 !px-2 !text-[10px] ${findOpen ? "active" : ""}`}
+                title={t("response.find.open")}
+                aria-label={t("response.find.open")}
+                onClick={() => setFindOpen((open) => !open)}
+              >
+                <Search className="h-3 w-3" />
+              </button>
               <button
                 type="button"
                 className="wb-chip !ml-auto !h-7 !px-2.5 !text-[10px]"
@@ -773,6 +832,65 @@ export function ResponseViewer() {
                 {copied ? t("response.common.copied") : t("response.common.copy")}
               </button>
             </div>
+            {findOpen && (
+              <div className="wb-find-bar">
+                <Search className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                <input
+                  className="wb-jsonpath-input"
+                  value={findQuery}
+                  onChange={(event) => {
+                    setFindQuery(event.target.value);
+                    setFindPosition(0);
+                  }}
+                  placeholder={t("response.find.placeholder")}
+                  spellCheck={false}
+                  aria-label={t("response.find.aria")}
+                />
+                <span className={`wb-jsonpath-status ${findQuery && findMatches.length === 0 ? "error" : ""}`}>
+                  {!findQuery
+                    ? t("response.find.hint")
+                    : t("response.find.count", {
+                        current: findMatches.length ? findPosition + 1 : 0,
+                        total: findMatches.length,
+                      })}
+                </span>
+                <button
+                  type="button"
+                  className={`wb-chip !h-6 !px-2 !text-[10px] ${findCaseSensitive ? "active" : ""}`}
+                  title={t("response.find.case")}
+                  aria-label={t("response.find.case")}
+                  onClick={() => setFindCaseSensitive((value) => !value)}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  className="wb-jsonpath-clear"
+                  title={t("response.find.prev")}
+                  aria-label={t("response.find.prev")}
+                  onClick={() => moveFind(-1)}
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  className="wb-jsonpath-clear"
+                  title={t("response.find.next")}
+                  aria-label={t("response.find.next")}
+                  onClick={() => moveFind(1)}
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+                {currentFind && (
+                  <span className="hidden max-w-[220px] truncate font-mono text-[10px] text-ink-faint xl:inline" title={currentFind.snippet}>
+                    L{currentFind.line}:{currentFind.column + 1} {currentFind.snippet}
+                  </span>
+                )}
+                {response.truncated && (
+                  <span className="text-[10px] text-amber-600">{t("response.find.previewOnly")}</span>
+                )}
+              </div>
+            )}
             <div className="min-h-0 flex-1 overflow-auto scrollbar-thin">
               {response.truncated && response.bodyKind === "json" && view !== "raw" ? (
                 <div className="wb-vcode-notice">
@@ -787,6 +905,65 @@ export function ResponseViewer() {
                       {t("response.body.viewFullText")}
                     </button>
                   </div>
+                </div>
+              ) : view === "tree" && xmlDoc ? (
+                <div className="wb-jsonpath-wrap">
+                  <div className="wb-jsonpath-bar">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                    <input
+                      className="wb-jsonpath-input"
+                      value={xpathExpression}
+                      onChange={(event) => setXpathExpression(event.target.value)}
+                      placeholder={t("response.xpath.placeholder")}
+                      spellCheck={false}
+                      aria-label={t("response.xpath.aria")}
+                    />
+                    {xpathExpression && (
+                      <button
+                        type="button"
+                        className="wb-jsonpath-clear"
+                        title={t("response.jsonpath.clear")}
+                        onClick={() => setXpathExpression("")}
+                      >
+                        ×
+                      </button>
+                    )}
+                    <span className={`wb-jsonpath-status ${xpathQuery && !xpathQuery.ok ? "error" : ""}`}>
+                      {!xpathQuery
+                        ? t("response.xpath.browse")
+                        : !xpathQuery.ok
+                          ? xpathQuery.error
+                          : t("response.xpath.matches", {
+                              count: xpathQuery.matches.length,
+                              plus: xpathQuery.truncated ? "+" : "",
+                            })}
+                    </span>
+                  </div>
+                  {xpathQuery?.ok && xpathQuery.matches.length > 0 && (
+                    <div className="wb-jsonpath-results">
+                      {xpathQuery.matches.slice(0, 50).map((match, index) => (
+                        <button
+                          key={`${match.path}-${index}`}
+                          type="button"
+                          className="wb-jsonpath-result"
+                          title={t("response.xpath.copyTitle")}
+                          onClick={() => void copy(match.path)}
+                        >
+                          <span className="wb-jsonpath-result-path">{match.path}</span>
+                          <span className="wb-jsonpath-result-value">{match.value}</span>
+                        </button>
+                      ))}
+                      {xpathQuery.matches.length > 50 && (
+                        <div className="wb-jsonpath-more">
+                          {t("response.xpath.more", {
+                            total: xpathQuery.matches.length,
+                            plus: xpathQuery.truncated ? "+" : "",
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <pre className="wb-code-block !min-h-full">{xmlPretty}</pre>
                 </div>
               ) : view === "tree" && response.bodyKind === "json" && parsedBody !== null ? (
                 <div className="wb-jsonpath-wrap">
@@ -863,6 +1040,8 @@ export function ResponseViewer() {
                   highlight={response.bodyKind === "json" && view === "pretty"}
                   bodyId={response.bodyRef}
                   onLoadWindow={loadWindow}
+                  scrollToLine={currentFind?.line}
+                  highlightLine={currentFind?.line}
                 />
               ) : (
                 <pre className="wb-code-block !min-h-full">

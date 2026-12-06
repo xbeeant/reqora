@@ -3,6 +3,7 @@ import { api } from "../../../lib/api.ts";
 import { normalizeSnapshot, seedSnapshot } from "../../../lib/defaults.ts";
 import { variablesFrom } from "../../../lib/template.ts";
 import { resolveRequestDraft } from "../../../lib/resolveRequest.ts";
+import { withCollectionScripts } from "../../../lib/collectionScripts.ts";
 import { messageOf } from "../helpers.ts";
 import { clone } from "../helpers.ts";
 import { withGlobalHeaders } from "../helpers.ts";
@@ -60,10 +61,75 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
     }
   };
 
+  /** Save the response already on screen — never re-sends the request. */
+  const saveCurrentResponseBody = async (): Promise<void> => {
+    const state = get();
+    if (downloadPending) return;
+    const response = state.response;
+    if (!response || response.bodyKind === "empty") {
+      set({ downloadResult: null, downloadError: t("store.send.saveCurrent.noResponse") });
+      return;
+    }
+    const draft = state.draft;
+    const fileName = suggestDownloadFileName(response, draft.name, draft.url);
+    set({ downloadResult: null, downloadError: null });
+    downloadPending = true;
+    try {
+      if (response.bodyRef) {
+        const saved = await api.saveResponseBody(response.bodyRef, fileName);
+        set({ downloadResult: { fileName, path: saved.path, size: saved.size } });
+      } else if (typeof document !== "undefined") {
+        // Small inlined responses have no spool id; a Blob URL keeps the
+        // binary-safe path without asking Rust to re-materialise anything.
+        const bytes = new TextEncoder().encode(response.body);
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        set({ downloadResult: { fileName, path: fileName, size: bytes.length } });
+      } else {
+        throw new ApiClientError({
+          code: "INVALID_INPUT",
+          message: t("store.send.download.noBody"),
+          requestId: "-",
+          retryable: false,
+        });
+      }
+      get().pushConsole({
+        level: "info",
+        source: "http",
+        text: t("store.send.download.done", { path: fileName }),
+      });
+    } catch (error) {
+      if (error instanceof ApiClientError && error.code === "FILE_CANCELLED") {
+        get().pushConsole({
+          level: "warn",
+          source: "http",
+          text: t("store.send.download.cancelled"),
+        });
+        return;
+      }
+      const message = messageOf(error);
+      set({ downloadError: message });
+      get().pushConsole({
+        level: "error",
+        source: "http",
+        text: t("store.send.download.failed", { message }),
+      });
+    } finally {
+      downloadPending = false;
+    }
+  };
+
   return {
     downloadResult: null,
     downloadError: null,
     clearDownload: () => set({ downloadResult: null, downloadError: null }),
+    saveCurrentResponseBody,
 
     send: async (options?: SendRunOptions) => {
       const download = options?.download === true;
@@ -129,7 +195,11 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
         withGlobalHeaders(clone(sendSource), get().snapshot),
         {
           variables: variablesFrom(environment?.variables ?? []),
-          settings: state.snapshot.settings,
+          settings: withCollectionScripts(
+            state.snapshot.settings,
+            sendSource,
+            state.snapshot.collections,
+          ),
           signal: controller.signal,
           startedAt,
           onSse: (sse) => set({ sse }),

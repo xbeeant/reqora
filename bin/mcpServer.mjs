@@ -27,6 +27,9 @@ import { newCaseFromRequest } from "../src/lib/cases.ts";
 import { emptyRequest, normalizeRequest } from "../src/lib/defaults.ts";
 import { uid } from "../src/lib/id.ts";
 import { newScenario, newWaitStep, stepFromCase, stepFromRequest } from "../src/lib/scenario.ts";
+import { generateCode } from "../src/lib/codegen.ts";
+import { previewImport } from "../src/lib/transfer/detect.ts";
+import { requestsFromCollection, runCollection } from "../src/lib/collectionRunner.ts";
 import { runScenario } from "../src/lib/scenarioRunner.ts";
 import { MCP_TOOL_SUMMARY, MCP_WRITE_TOOL_NAMES } from "../src/lib/mcpToolCatalog.ts";
 import { diffEvidence, explainFailure, validateEvidence } from "../src/lib/runEvidence.ts";
@@ -48,6 +51,8 @@ const CASE_GROUPS = ["正向", "负向", "边界值", "安全性", "其他"];
 const INSTRUCTIONS = `Reqora 是本机 API 工作台。先用 reqora_workspace_overview 了解项目规模，
 再用 reqora_list_requests / reqora_get_request 找到接口，reqora_list_cases 看用例，
 reqora_run_cases / reqora_run_scenario 执行并读报告。
+结构与辅助：reqora_list_collections 看集合/文件夹树，reqora_get_environment 读单个环境，
+reqora_preview_import 预览 cURL/Postman/OpenAPI/HAR/Insomnia，reqora_generate_code 生成多语言请求代码。
 跑完留下的 reqora.run.v1 证据可用 reqora_list_runs / reqora_get_evidence /
 reqora_diff_runs / reqora_explain_failure 读取与归因（只读，无需 --allow-write）。
 写入类工具（create/update/delete）需要服务以 --allow-write 启动；每次写入递增共享工作区版本号，桌面端打开同一项目时会自动检测冲突并提示刷新或备份后覆盖，不会再静默覆盖本次写入。
@@ -479,6 +484,15 @@ export function createMcpServer({ store, allowWrite = false, defaults = {}, logg
     privateOf(snapshot);
     const requester = createRequester(snapshot);
     return fn(snapshot, requester);
+  };
+
+  const resolveCollection = (snapshot, ref) => {
+    if (!ref) {
+      const first = (snapshot.collections ?? [])[0];
+      if (first) return first;
+      return null;
+    }
+    return refSearch(snapshot.collections ?? [], ref, (item) => item.name);
   };
 
   const transportOf = (requester) => async (request, variables, ownerRequestId) => {
@@ -957,6 +971,174 @@ export function createMcpServer({ store, allowWrite = false, defaults = {}, logg
       })),
   });
 
+  // ------------------------------------------- collection/tree readers ----
+
+  read({
+    name: "reqora_list_collections",
+    title: "列出集合与文件夹",
+    description: "列出全部集合、显式文件夹路径与每个集合的接口数量（只读）。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    handler: async () =>
+      withSnapshot(async (snapshot) => ({
+        items: (snapshot.collections ?? []).map((collection) => {
+          const folders = new Set(collection.folders ?? []);
+          for (const request of collection.items ?? []) {
+            const path = (request.folder ?? "").trim();
+            if (!path) continue;
+            const segments = path.split("/");
+            let prefix = "";
+            for (const segment of segments) {
+              prefix = prefix ? `${prefix}/${segment}` : segment;
+              folders.add(prefix);
+            }
+          }
+          return {
+            id: collection.id,
+            name: collection.name,
+            requestCount: (collection.items ?? []).length,
+            folders: [...folders].sort(),
+            requests: (collection.items ?? []).map((item) => ({
+              id: item.id,
+              name: item.name,
+              method: item.method,
+              url: item.url,
+              folder: item.folder ?? "",
+            })),
+          };
+        }),
+      })),
+  });
+
+  read({
+    name: "reqora_get_environment",
+    title: "读取单个环境",
+    description: "按 id 或名称读取一个环境的完整变量与全局 Header；私密值始终打码。",
+    inputSchema: {
+      type: "object",
+      properties: { ref: { type: "string", description: "环境 id 或名称" }, revealSecrets: { type: "boolean" } },
+      required: ["ref"],
+      additionalProperties: false,
+    },
+    handler: async (args) =>
+      withSnapshot(async (snapshot) => {
+        const env = refSearch(snapshot.environments ?? [], args.ref, (item) => item.name);
+        return {
+          id: env.id,
+          name: env.name,
+          active: env.id === snapshot.activeEnvironmentId,
+          variables: (env.variables ?? []).map((row) => ({
+            key: row.key,
+            value: isPrivateVariable(row)
+              ? "***"
+              : maskValue(row.value, revealFor(args)),
+            enabled: row.enabled !== false,
+            ...(isPrivateVariable(row) ? { private: true } : {}),
+          })),
+          hasBaseline: Array.isArray(env.initialVariables),
+          headers: maskRows(env.headers, revealFor(args)),
+        };
+      }),
+  });
+
+  read({
+    name: "reqora_preview_import",
+    title: "预览导入",
+    description:
+      "解析 cURL / Postman / OpenAPI / HAR / Insomnia 文本，返回格式、接口数量、集合名、变量名与警告，不写入工作区。",
+    inputSchema: {
+      type: "object",
+      properties: { content: { type: "string", description: "要导入的原始文本" } },
+      required: ["content"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const preview = previewImport(String(args?.content ?? ""));
+      return enforcePrivate(preview, privateCache ?? { keys: new Set(), values: [] });
+    },
+  });
+
+  read({
+    name: "reqora_generate_code",
+    title: "生成请求代码",
+    description: "把已保存接口或临时请求生成 curl / fetch / python / go 代码。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref: { type: "string", description: "已保存接口的 id 或名称；与 request 二选一" },
+        request: { type: "object", description: "临时请求对象（method/url/headers/query/body）" },
+        language: { type: "string", enum: ["curl", "fetch", "python", "go"], description: "默认 curl" },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args) =>
+      withSnapshot(async (snapshot) => {
+        const language = String(args?.language ?? "curl");
+        const active = (snapshot.environments ?? []).find(
+          (item) => item.id === snapshot.activeEnvironmentId,
+        );
+        const variables = toVariableTable(
+          (active?.variables ?? []).filter((row) => !isPrivateVariable(row)),
+        );
+        const draft = args?.request
+          ? normalizeRequest(args.request)
+          : refSearch(
+              allRequests(snapshot).map((entry) => entry.request),
+              args?.ref,
+              (item) => item.name,
+            );
+        return {
+          language,
+          code: generateCode(draft, language, variables),
+          hint: "生成的代码会展开非私密环境变量；分享前请确认没有敏感信息。",
+        };
+      }),
+  });
+
+  read({
+    name: "reqora_run_collection",
+    title: "批量执行集合",
+    description:
+      "Blitz 风格 Collection Runner：按顺序执行集合里的全部请求（可限定文件夹），支持请求间延迟、遇错停止与变量覆盖。发请求但不写工作区。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        collection: { type: "string", description: "集合 id 或名称；省略则用第一个集合" },
+        folder: { type: "string", description: "只执行该文件夹（含子目录）下的请求" },
+        delayMs: { type: "number", description: "每个请求前的延迟（毫秒，0-60000）" },
+        stopOnFailure: { type: "boolean", description: "失败后跳过剩余请求" },
+        variables: { type: "object", description: "覆盖环境变量" },
+        revealSecrets: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args) =>
+      withSnapshot(async (snapshot, requester) => {
+        const collection = resolveCollection(snapshot, args?.collection);
+        if (!collection) throw new Error("工作区里没有集合");
+        const requests = requestsFromCollection(collection, args?.folder);
+        if (requests.length === 0) throw new Error("集合里没有可执行的请求");
+        const result = await runCollection({
+          requests,
+          delayMs: Number(args?.delayMs ?? 0),
+          stopOnFailure: Boolean(args?.stopOnFailure),
+          variables: {
+            ...toVariableTable((snapshot.environments ?? []).find((item) => item.id === snapshot.activeEnvironmentId)?.variables),
+            ...(args?.variables ?? {}),
+          },
+          transport: async (request, variables) => {
+            const outcome = await requester.send(request, variables);
+            return {
+              ok: !outcome.error && (outcome.response?.status ?? 0) < 400,
+              status: outcome.response?.status ?? null,
+              timeMs: outcome.timeMs,
+              error: outcome.error ?? undefined,
+            };
+          },
+        });
+        return enforcePrivate(result, privateOf(snapshot));
+      }),
+  });
+
   // --------------------------------------------------------- execution ----
 
   read({
@@ -1278,15 +1460,6 @@ export function createMcpServer({ store, allowWrite = false, defaults = {}, logg
 
   // ------------------------------------------------------------- writes ----
 
-  const resolveCollection = (snapshot, ref) => {
-    if (!ref) {
-      const first = (snapshot.collections ?? [])[0];
-      if (first) return first;
-      return null;
-    }
-    return refSearch(snapshot.collections ?? [], ref, (item) => item.name);
-  };
-
   /** Apply `overrides` / body shortcuts onto a request draft. */
   const applyRequestPatch = (draft, patch = {}) => {
     const next = { ...draft };
@@ -1320,6 +1493,128 @@ export function createMcpServer({ store, allowWrite = false, defaults = {}, logg
     }
     return next;
   };
+
+  write({
+    name: "reqora_create_collection",
+    title: "新建集合",
+    description: "新建一个集合，可指定名称与初始文件夹路径。需要 --allow-write。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "集合名称" },
+        folders: { type: "array", items: { type: "string" }, description: "初始文件夹路径" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const name = String(args?.name ?? "").trim();
+      if (!name) throw new Error("集合名称不能为空");
+      const collection = {
+        id: uid(),
+        name,
+        items: [],
+        folders: (args?.folders ?? []).map((item) => String(item).trim()).filter(Boolean),
+        updatedAt: Date.now(),
+      };
+      await store.putCollection(collection);
+      return { created: true, collection };
+    },
+  });
+
+  write({
+    name: "reqora_add_environment",
+    title: "新建环境",
+    description: "新建环境并可一次写入变量与全局 Header。需要 --allow-write。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        variables: { type: "object" },
+        headers: { type: "object" },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const name = String(args?.name ?? "").trim();
+      if (!name) throw new Error("环境名称不能为空");
+      const environment = {
+        id: uid(),
+        name,
+        variables: toRows(args?.variables ?? {}, "var"),
+        headers: toRows(args?.headers ?? {}, "hdr"),
+        updatedAt: Date.now(),
+      };
+      await store.putEnvironment(environment);
+      return { created: true, environment: { id: environment.id, name } };
+    },
+  });
+
+  write({
+    name: "reqora_rename_entity",
+    title: "重命名实体",
+    description: "按 id 重命名集合 / 接口 / 用例 / 场景 / 套件 / 环境。需要 --allow-write。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "实体 id" },
+        name: { type: "string", description: "新名称" },
+      },
+      required: ["id", "name"],
+      additionalProperties: false,
+    },
+    handler: async (args) =>
+      withSnapshot(async (snapshot) => {
+        const id = String(args?.id ?? "");
+        const name = String(args?.name ?? "").trim();
+        if (!name) throw new Error("新名称不能为空");
+        const collection = (snapshot.collections ?? []).find((item) => item.id === id);
+        if (collection) {
+          await store.putCollection({ ...collection, name, updatedAt: Date.now() });
+          return { renamed: true, id, name, kind: "collection" };
+        }
+        const environment = (snapshot.environments ?? []).find((item) => item.id === id);
+        if (environment) {
+          await store.putEnvironment({ ...environment, name, updatedAt: Date.now() });
+          return { renamed: true, id, name, kind: "environment" };
+        }
+        for (const [kind, list, put] of [
+          ["request", allRequests(snapshot).map((entry) => entry.request), store.putRequest.bind(store)],
+          ["case", snapshot.cases ?? [], store.putCase.bind(store)],
+          ["scenario", snapshot.scenarios ?? [], store.putScenario.bind(store)],
+          ["suite", snapshot.suites ?? [], store.putSuite.bind(store)],
+        ]) {
+          const entity = list.find((item) => item.id === id);
+          if (!entity) continue;
+          if (kind === "request") {
+            const owner = allRequests(snapshot).find((entry) => entry.request.id === id);
+            await put(owner.collection.id, { ...entity, name, updatedAt: Date.now() });
+          } else {
+            await put({ ...entity, name, updatedAt: Date.now() });
+          }
+          return { renamed: true, id, name, kind };
+        }
+        throw new Error(`找不到 id 为 ${id} 的实体`);
+      }),
+  });
+
+  write({
+    name: "reqora_delete_entity",
+    title: "软删除实体",
+    description: "按 id 软删除集合 / 接口 / 用例 / 场景 / 套件 / 环境（可通过同步传播）。需要 --allow-write。",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string", description: "实体 id" } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    handler: async (args) => {
+      const deleted = await store.deleteEntity(String(args?.id ?? ""));
+      if (!deleted) throw new Error(`找不到 id 为 ${args?.id} 的实体，或该实体不允许删除`);
+      return { deleted: true, id: String(args.id) };
+    },
+  });
 
   write({
     name: "reqora_create_request",

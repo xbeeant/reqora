@@ -189,11 +189,19 @@ const YAML_RESERVED = new Set([
 
 /** 稳定键序：id 恒排第一（便于 diff 定位实体），其余按码位字典序。 */
 function stableKeyOrder(a: string, b: string): number {
-  const rank = (key: string): number => (key === "id" ? 0 : 1);
-  const ra = rank(a);
-  const rb = rank(b);
+  // Inlined rank: called once per key comparison for every rendered object.
+  const ra = a === "id" ? 0 : 1;
+  const rb = b === "id" ? 0 : 1;
   if (ra !== rb) return ra - rb;
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Verify first, sort only when needed; integer-like keys still get the explicit comparator. */
+function stableSortedKeys(keys: string[]): string[] {
+  for (let index = 1; index < keys.length; index += 1) {
+    if (stableKeyOrder(keys[index - 1], keys[index]) > 0) return keys.sort(stableKeyOrder);
+  }
+  return keys;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -224,15 +232,20 @@ function canonicalize(value: unknown, syncMeta = false): unknown {
       keyValue &&
       (value.secret === true || SENSITIVE_NAME.test(value.key as string));
     const out: Record<string, unknown> = {};
-    const keys = Object.keys(value)
+    // Single filtering pass: the old four chained `filter` calls allocated a
+    // fresh array per predicate for every object in the workspace.
+    const keys: string[] = [];
+    for (const key of Object.keys(value)) {
       // 单向镜像剔除易变字段减少 diff 噪声；双向同步文件是真相源，
       // 所有字段一律保留（否则每次合并都会把本机字段静默丢掉）。
-      .filter((key) => syncMeta || !VOLATILE_KEYS.has(key))
+      if (!syncMeta && VOLATILE_KEYS.has(key)) continue;
       // 单向镜像彻底删掉私密 value；双向文件改成置空，保留字段位置，
       // 三方合并获胜时 restoreRedacted 才能从本机行回填真实值（否则会丢数据）。
-      .filter((key) => !(isSecret && key === "value" && !syncMeta))
-      .filter((key) => value[key] !== undefined)
-      .sort(stableKeyOrder);
+      if (isSecret && key === "value" && !syncMeta) continue;
+      if (value[key] === undefined) continue;
+      keys.push(key);
+    }
+    stableSortedKeys(keys);
     for (const key of keys) {
       out[key] = canonicalize(value[key], syncMeta);
       if (syncMeta && isSecret && key === "value") out[key] = "";
@@ -259,11 +272,18 @@ function projectRows(list: RowLike[], syncMeta = false): unknown[] {
 
 // ------------------------------------------------------- 稳定 YAML 输出 ----
 
+/** Bounded cache: the same ~20 schema keys repeat across every row. */
+const YAML_KEY_CACHE = new Map<string, string>();
+const MAX_YAML_KEY_CACHE = 4096;
+const PLAIN_YAML_KEY = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
 function yamlKey(key: string): string {
-  const plain =
-    /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) &&
-    !YAML_RESERVED.has(key.toLowerCase());
-  return plain ? key : JSON.stringify(key);
+  const cached = YAML_KEY_CACHE.get(key);
+  if (cached !== undefined) return cached;
+  const plain = PLAIN_YAML_KEY.test(key) && !YAML_RESERVED.has(key.toLowerCase());
+  const rendered = plain ? key : JSON.stringify(key);
+  if (YAML_KEY_CACHE.size < MAX_YAML_KEY_CACHE) YAML_KEY_CACHE.set(key, rendered);
+  return rendered;
 }
 
 function isInline(value: unknown): boolean {
@@ -272,10 +292,15 @@ function isInline(value: unknown): boolean {
   return Object.keys(value as Record<string, unknown>).length === 0;
 }
 
+/** ASCII scalars without `"` / `\` / controls are already valid JSON strings. */
+const JSON_SAFE_ASCII = /^[\x20\x21\x23-\x5B\x5D-\x7E]*$/;
+
 /** 只用于标量 / 空容器；非空容器走块级输出。 */
 function inline(value: unknown): string {
   if (value === null || value === undefined) return "null";
-  if (typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "string") {
+    return JSON_SAFE_ASCII.test(value) ? `"${value}"` : JSON.stringify(value);
+  }
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "null";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (Array.isArray(value)) return "[]";
@@ -283,7 +308,9 @@ function inline(value: unknown): string {
 }
 
 function sortedKeys(obj: Record<string, unknown>): string[] {
-  return Object.keys(obj).sort(stableKeyOrder);
+  // canonicalize() already inserted keys in stable order; stableSortedKeys
+  // verifies that cheaply and only falls back to an explicit sort when needed.
+  return stableSortedKeys(Object.keys(obj));
 }
 
 function emitBlock(value: unknown, indent: number, lines: string[]): void {

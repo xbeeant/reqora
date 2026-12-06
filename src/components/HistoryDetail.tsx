@@ -6,7 +6,7 @@
  * history database. It is never added to the workspace snapshot, so it cannot
  * reach cloud sync, the git mirror or an export.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,12 +14,14 @@ import {
   Copy,
   Database,
   FileText,
+  GitCompareArrows,
   ListChecks,
   Lock,
   RefreshCw,
   Trash2,
   XCircle,
 } from "lucide-react";
+import { compareResponses, type DiffResult } from "../lib/responseDiff.ts";
 import { useT } from "../i18n";
 import { useWorkspace } from "../store/workspace";
 import type {
@@ -30,9 +32,9 @@ import type {
   ResponseData,
   ScriptOutcome,
 } from "../types";
-import { Badge, Button, EmptyState, Spinner } from "./ui";
+import { Badge, Button, EmptyState, Select, Spinner } from "./ui";
 
-type DetailTab = "response" | "request" | "tests" | "steps" | "raw" | "benchmark";
+type DetailTab = "response" | "request" | "tests" | "steps" | "raw" | "diff" | "benchmark";
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
@@ -233,10 +235,126 @@ function OutcomeBlock({ outcome, t }: { outcome: ScriptOutcome | null; t: (key: 
   );
 }
 
+function DiffLines({ result }: { result: DiffResult }) {
+  const t = useT();
+  if (result.lines.length === 0 || (result.added === 0 && result.removed === 0)) {
+    return <div className="text-[11px] text-ink-faint">{t("shell.history.diffNoChanges")}</div>;
+  }
+  return (
+    <div className="wb-history-diff">
+      {result.lines.map((line, index) => (
+        <div key={index} className={`wb-history-diff-line ${line.kind}`}>
+          <span className="wb-history-diff-no">{line.kind === "remove" ? line.oldLine : line.newLine}</span>
+          <span>{line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " "}</span>
+          <pre className="wb-history-diff-text">{line.text}</pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DiffBlock({
+  records,
+  baselineId,
+  targetId,
+  setBaselineId,
+  setTargetId,
+}: {
+  records: HistoryRunRecord[];
+  baselineId: string;
+  targetId: string;
+  setBaselineId: (id: string) => void;
+  setTargetId: (id: string) => void;
+}) {
+  const t = useT();
+  if (records.length < 2) {
+    return <div className="text-[11px] text-ink-faint">{t("shell.history.diffNoRecords")}</div>;
+  }
+  const labelOf = (record: HistoryRunRecord): string =>
+    `${new Date(record.at).toLocaleString("zh-CN")} · ${record.name || record.subjectName} · ${record.status ?? "ERR"}`;
+  const before = records.find((record) => record.id === baselineId) ?? null;
+  const after = records.find((record) => record.id === targetId) ?? null;
+  const comparison = compareResponses(before?.response ?? null, after?.response ?? null);
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+        <span className="text-ink-faint">{t("shell.history.diffBaseline")}</span>
+        <Select
+          className="!h-7 !max-w-[240px] !text-[11px]"
+          value={baselineId}
+          onChange={(event) => setBaselineId(event.target.value)}
+          aria-label={t("shell.history.diffBaseline")}
+        >
+          {records.map((record) => (
+            <option key={record.id} value={record.id}>{labelOf(record)}</option>
+          ))}
+        </Select>
+        <GitCompareArrows className="h-3.5 w-3.5 text-ink-faint" />
+        <span className="text-ink-faint">{t("shell.history.diffTarget")}</span>
+        <Select
+          className="!h-7 !max-w-[240px] !text-[11px]"
+          value={targetId}
+          onChange={(event) => setTargetId(event.target.value)}
+          aria-label={t("shell.history.diffTarget")}
+        >
+          {records.map((record) => (
+            <option key={record.id} value={record.id}>{labelOf(record)}</option>
+          ))}
+        </Select>
+      </div>
+
+      {baselineId === targetId ? (
+        <div className="mt-3 text-[11px] text-ink-faint">{t("shell.history.diffSame")}</div>
+      ) : !comparison ? (
+        <div className="mt-3 text-[11px] text-ink-faint">{t("shell.history.noResponse")}</div>
+      ) : (
+        <>
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-ink-soft">
+            <Badge tone={comparison.statusChanged ? "danger" : "success"}>
+              {t("shell.history.diffStatus", { before: comparison.statusBefore ?? "ERR", after: comparison.statusAfter ?? "ERR" })}
+            </Badge>
+            <span>{t("shell.history.diffTime", { delta: comparison.timeDeltaMs >= 0 ? `+${comparison.timeDeltaMs}` : comparison.timeDeltaMs })}</span>
+            <span>{t("shell.history.diffSize", { bytes: comparison.sizeDelta >= 0 ? `+${comparison.sizeDelta}` : comparison.sizeDelta })}</span>
+            <span className="wb-tone wb-tone-muted">
+              {comparison.mode === "json" ? t("shell.history.diffModeJson") : t("shell.history.diffModeText")}
+            </span>
+            {comparison.truncated && <span className="text-amber-600">{t("shell.history.diffTruncated")}</span>}
+          </div>
+
+          {comparison.fields.length > 0 && (
+            <>
+              <SectionTitle>
+                {t("shell.history.diffFields")} · {t("shell.history.diffAdded", { count: comparison.fields.filter((field) => field.kind !== "removed").length })} /
+                {" "}{t("shell.history.diffRemoved", { count: comparison.fields.filter((field) => field.kind === "removed").length })}
+              </SectionTitle>
+              <div className="wb-history-diff-fields">
+                {comparison.fields.map((field, index) => (
+                  <div key={`${field.path}-${index}`} className="wb-history-diff-field">
+                    <span className="font-mono text-[10px] text-brand-600">{field.path}</span>
+                    <span className={`wb-tone ${field.kind === "removed" ? "wb-tone-danger" : "wb-tone-ok"}`}>{field.kind}</span>
+                    <span className="break-all font-mono text-[10px] text-ink-faint">{field.before ?? "—"}</span>
+                    <span className="break-all font-mono text-[10px] text-ink">{field.after ?? "—"}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          <SectionTitle>{t("shell.history.diffHeaders")}</SectionTitle>
+          <DiffLines result={comparison.headers} />
+          <SectionTitle>{t("shell.history.diffBody")}</SectionTitle>
+          <DiffLines result={comparison.body} />
+        </>
+      )}
+    </div>
+  );
+}
+
 export function HistoryDetail() {
   const t = useT();
   const runs = useWorkspace((state) => state.historyRuns);
   const detail = useWorkspace((state) => state.historyDetail);
+  const tabRecords = useWorkspace((state) => state.historyTabRecords);
   const selectedId = useWorkspace((state) => state.historySelectedId);
   const loading = useWorkspace((state) => state.historyLoading);
   const error = useWorkspace((state) => state.historyError);
@@ -245,6 +363,25 @@ export function HistoryDetail() {
   const deleteHistoryRun = useWorkspace((state) => state.deleteHistoryRun);
   const refreshHistory = useWorkspace((state) => state.refreshHistory);
   const [tab, setTab] = useState<DetailTab>("response");
+  const [baselineId, setBaselineId] = useState("");
+  const [targetId, setTargetId] = useState("");
+
+  // Comparison candidates are the already-decrypted history tabs plus the
+  // record currently on screen — no extra database round-trip.
+  const compareRecords = useMemo(() => {
+    const map = new Map<string, HistoryRunRecord>();
+    for (const record of Object.values(tabRecords)) map.set(record.id, record);
+    if (detail) map.set(detail.id, detail);
+    return [...map.values()].sort((a, b) => a.at - b.at);
+  }, [tabRecords, detail]);
+
+  useEffect(() => {
+    if (!detail) return;
+    setTargetId(detail.id);
+    setBaselineId(compareRecords.find((record) => record.id !== detail.id)?.id ?? "");
+    // Default pair follows the selected record; user overrides stay until then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.id]);
 
   // Opening the History view selects the newest run automatically.
   useEffect(() => {
@@ -269,6 +406,7 @@ export function HistoryDetail() {
         { id: "tests", label: t("shell.history.tabTests"), icon: <ListChecks className="h-3 w-3" /> },
         { id: "steps", label: t("shell.history.tabSteps"), icon: <Clock className="h-3 w-3" /> },
         { id: "raw", label: t("shell.history.tabRaw"), icon: <FileText className="h-3 w-3" /> },
+        { id: "diff", label: t("shell.history.tabDiff"), icon: <GitCompareArrows className="h-3 w-3" /> },
       ];
 
   return (
@@ -379,6 +517,15 @@ export function HistoryDetail() {
             {tab === "request" && <RequestBlock request={detail.request} t={t} />}
             {tab === "tests" && <OutcomeBlock outcome={detail.outcome} t={t} />}
             {tab === "raw" && <ResponseBlock response={detail.response} t={t} showRaw />}
+            {tab === "diff" && (
+              <DiffBlock
+                records={compareRecords}
+                baselineId={baselineId}
+                targetId={targetId}
+                setBaselineId={setBaselineId}
+                setTargetId={setTargetId}
+              />
+            )}
             {tab === "steps" && (
               <StepBlock record={detail} t={t} />
             )}

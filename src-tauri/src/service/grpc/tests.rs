@@ -284,11 +284,16 @@ async fn serve_demo(listener: tokio::net::TcpListener, pool: Arc<DescriptorPool>
 
                     if path.ends_with("ServerReflectionInfo") {
                         let reflection = reflection_pool().expect("reflection pool");
+                        let variant = if path.contains("/grpc.reflection.v1/") {
+                            ReflectionVariant::v1()
+                        } else {
+                            ReflectionVariant::v1alpha()
+                        };
                         let request_type = reflection
-                            .get_message_by_name(REQUEST_MESSAGE)
+                            .get_message_by_name(variant.request)
                             .expect("request message");
                         let response_type = reflection
-                            .get_message_by_name(RESPONSE_MESSAGE)
+                            .get_message_by_name(variant.response)
                             .expect("response message");
                         // Strip the 5-byte gRPC frame header, decode the payload.
                         let payload = received.get(5..).unwrap_or(&[]);
@@ -463,12 +468,13 @@ async fn reflection_roundtrip_and_invoke() {
 #[test]
 fn reflection_pool_embeds_server_reflection_schema() {
     let pool = reflection_pool().expect("reflection pool");
+    let variant = ReflectionVariant::v1alpha();
     let service = pool
         .get_service_by_name("grpc.reflection.v1alpha.ServerReflection")
         .expect("reflection service");
     assert_eq!(service.methods().count(), 1);
-    assert!(pool.get_message_by_name(REQUEST_MESSAGE).is_some());
-    assert!(pool.get_message_by_name(RESPONSE_MESSAGE).is_some());
+    assert!(pool.get_message_by_name(variant.request).is_some());
+    assert!(pool.get_message_by_name(variant.response).is_some());
     // Repeated reflection_pool calls return the same compiled instance.
     assert!(std::ptr::eq(reflection_pool().unwrap(), pool));
 }
@@ -759,5 +765,22 @@ async fn serve_bidi(listener: tokio::net::TcpListener, pool: Arc<DescriptorPool>
                 });
             }
         });
+    }
+}
+
+#[test]
+fn reflection_pool_contains_v1_and_v1alpha_messages() {
+    let pool = reflection_pool().expect("reflection pool");
+    for variant in ReflectionVariant::all() {
+        assert!(
+            pool.get_message_by_name(variant.request).is_some(),
+            "missing {}",
+            variant.request
+        );
+        assert!(
+            pool.get_message_by_name(variant.response).is_some(),
+            "missing {}",
+            variant.response
+        );
     }
 }

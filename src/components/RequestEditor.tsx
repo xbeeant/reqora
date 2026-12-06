@@ -8,6 +8,7 @@ import {
   Play,
   Radio,
   Save,
+  Share2,
   Square,
 } from "lucide-react";
 import {
@@ -25,6 +26,9 @@ import {
   type CaseStyle,
 } from "../lib/bulkParams.ts";
 import { emptyDoc, emptyParamMeta } from "../lib/defaults.ts";
+import { parseJsonc, prettyJsonc } from "../lib/jsonc.ts";
+import { inspectJwt } from "../lib/jwt.ts";
+import { encodeShareUrl } from "../lib/shareUrl.ts";
 import {
   defaultAuth,
   validateAuth,
@@ -71,6 +75,7 @@ export function RequestEditor() {
   // Split-button menu for send modes. Fixed positioning (like the custom
   // Select) keeps it out of the URL bar's clipping/stacking context.
   const [sendMenu, setSendMenu] = useState<{ left: number; top: number } | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
   const sendToggleRef = useRef<HTMLButtonElement>(null);
 
   const draft = useWorkspace((state) => state.draft);
@@ -263,7 +268,7 @@ export function RequestEditor() {
   const jsonError = useMemo(() => {
     if (body.type !== "json" || !body.content.trim()) return null;
     try {
-      JSON.parse(body.content);
+      parseJsonc(body.content);
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : "JSON 无效";
@@ -273,7 +278,7 @@ export function RequestEditor() {
   const formatJson = () => {
     if (body.type !== "json") return;
     try {
-      setBody({ type: "json", content: JSON.stringify(JSON.parse(body.content), null, 2) });
+      setBody({ type: "json", content: prettyJsonc(body.content) });
     } catch {
       // jsonError already explains the problem; the raw body stays untouched.
     }
@@ -477,6 +482,20 @@ export function RequestEditor() {
             {t("request.editor.save")}
           </button>
         )}
+        <button
+          type="button"
+          className="wb-btn wb-btn-ghost"
+          title={t("request.editor.shareTitle")}
+          onClick={() => {
+            void navigator.clipboard.writeText(encodeShareUrl(draft)).then(() => {
+              setShareCopied(true);
+              window.setTimeout(() => setShareCopied(false), 1600);
+            });
+          }}
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          {shareCopied ? t("request.editor.shareCopied") : t("request.editor.share")}
+        </button>
       </div>
 
       <div className="wb-resolved">
@@ -729,6 +748,58 @@ export function RequestEditor() {
                   ariaLabel="Token"
                   onChange={(token) => setAuth({ type: "bearer", token })}
                 />
+                {auth.token.trim() && (() => {
+                  const jwt = inspectJwt(auth.token);
+                  const statusText = jwt.status === "valid"
+                    ? t("request.editor.jwt.status.valid")
+                    : jwt.status === "expired"
+                      ? t("request.editor.jwt.status.expired")
+                      : jwt.status === "notYetValid"
+                        ? t("request.editor.jwt.status.notYetValid")
+                        : jwt.status === "unknown"
+                          ? t("request.editor.jwt.status.unknown")
+                          : t("request.editor.jwt.status.invalid");
+                  const reasonText = jwt.reason === "empty"
+                    ? t("request.editor.jwt.reason.empty")
+                    : jwt.reason === "template"
+                      ? t("request.editor.jwt.reason.template")
+                      : jwt.reason === "tooLong"
+                        ? t("request.editor.jwt.reason.tooLong")
+                        : jwt.reason === "shape"
+                          ? t("request.editor.jwt.reason.shape")
+                          : jwt.reason === "base64"
+                            ? t("request.editor.jwt.reason.base64")
+                            : t("request.editor.jwt.reason.json");
+                  const timeText = (value: number | null) =>
+                    value === null ? "—" : new Date(value).toISOString();
+                  return (
+                    <div className="wb-jwt-card">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge>{t("request.editor.jwt.title")}</Badge>
+                        <span className={`wb-tone ${jwt.status === "expired" ? "wb-tone-danger" : jwt.status === "notYetValid" ? "wb-tone-warn" : jwt.ok ? "wb-tone-ok" : "wb-tone-muted"}`}>
+                          {statusText}
+                        </span>
+                      </div>
+                      {jwt.ok ? (
+                        <>
+                          <div className="wb-jwt-meta">
+                            <span>{t("request.editor.jwt.exp")}: {timeText(jwt.expiresAt)}</span>
+                            <span>{t("request.editor.jwt.iat")}: {timeText(jwt.issuedAt)}</span>
+                            <span>{t("request.editor.jwt.nbf")}: {timeText(jwt.notBefore)}</span>
+                          </div>
+                          <pre className="wb-jwt-pre">
+                            {JSON.stringify({ header: jwt.header, payload: jwt.payload }, null, 2).slice(0, 4000)}
+                          </pre>
+                          {jwt.warnings.length > 0 && (
+                            <div className="wb-auth-error">{jwt.warnings.join(" · ")}</div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="wb-auth-error">{reasonText}</div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -898,6 +969,7 @@ export function RequestEditor() {
             items={draft.assertions ?? []}
             onChange={setAssertions}
             results={scriptOutcome?.assertions}
+            examples={draft.doc?.responses ?? []}
           />
         )}
 

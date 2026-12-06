@@ -12,6 +12,7 @@ export const zh = {
   "response.download.saved": "已下载：{name} · {size}",
   "response.download.failed": "响应文件保存失败",
   "response.download.dismiss": "关闭提示",
+  "response.download.saveCurrent": "保存响应文件（不重新请求）",
 
   // cookies
   "response.cookies.setCookieTitle": "本次响应 Set-Cookie",
@@ -142,6 +143,25 @@ export const zh = {
   "response.jsonpath.copyTitle": "点击复制 JSONPath",
   "response.jsonpath.more": "仅列出前 50 项，共 {total}{plus} 项",
 
+  // xpath (XML / HTML responses)
+  "response.xpath.placeholder": "XPath 过滤，例如 //book[@id='2']/title",
+  "response.xpath.aria": "XPath 过滤表达式",
+  "response.xpath.browse": "XML 树浏览",
+  "response.xpath.matches": "匹配 {count}{plus} 项",
+  "response.xpath.more": "仅列出前 50 项，共 {total}{plus} 项",
+  "response.xpath.copyTitle": "点击复制 XPath",
+
+  // find in response
+  "response.find.open": "查找响应内容",
+  "response.find.aria": "查找响应内容",
+  "response.find.placeholder": "输入关键词查找响应体",
+  "response.find.hint": "输入关键词开始查找",
+  "response.find.count": "{current} / {total}",
+  "response.find.prev": "上一个匹配",
+  "response.find.next": "下一个匹配",
+  "response.find.case": "区分大小写",
+  "response.find.previewOnly": "仅在已加载的响应预览中查找",
+
   // json tree
   "response.tree.copyPath": "复制 JSONPath：{path}",
   "response.tree.collapse": "折叠",
@@ -233,6 +253,7 @@ export const en = {
   "response.download.saved": "Downloaded: {name} · {size}",
   "response.download.failed": "Could not save the response file",
   "response.download.dismiss": "Dismiss",
+  "response.download.saveCurrent": "Save response body (no new request)",
 
   // cookies
   "response.cookies.setCookieTitle": "Set-Cookie in this response",
@@ -368,6 +389,25 @@ export const en = {
   "response.jsonpath.expandAll": "Expand all",
   "response.jsonpath.copyTitle": "Click to copy JSONPath",
   "response.jsonpath.more": "Showing the first 50 of {total}{plus} matches",
+
+  // xpath (XML / HTML responses)
+  "response.xpath.placeholder": "XPath filter, e.g. //book[@id='2']/title",
+  "response.xpath.aria": "XPath filter expression",
+  "response.xpath.browse": "XML tree browsing",
+  "response.xpath.matches": "{count}{plus} matches",
+  "response.xpath.more": "Showing the first 50 of {total}{plus} matches",
+  "response.xpath.copyTitle": "Click to copy XPath",
+
+  // find in response
+  "response.find.open": "Find in response",
+  "response.find.aria": "Find in response body",
+  "response.find.placeholder": "Type to search the response body",
+  "response.find.hint": "Type a keyword to start searching",
+  "response.find.count": "{current} / {total}",
+  "response.find.prev": "Previous match",
+  "response.find.next": "Next match",
+  "response.find.case": "Case sensitive",
+  "response.find.previewOnly": "Searching the loaded response preview only",
 
   // json tree
   "response.tree.copyPath": "Copy JSONPath: {path}",

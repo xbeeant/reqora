@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CornerDownLeft, FileText, FlaskConical, Search, Send } from "lucide-react";
 import { useWorkspace } from "../store/workspace";
 import { useLang, useT } from "../i18n";
+import { matchesKind, matchesNeedle, parseSearchQuery } from "../lib/searchQuery.ts";
 
 type Hit =
   | { kind: "request"; id: string; collectionId: string; method: string; title: string; sub: string }
@@ -48,22 +49,27 @@ export function SearchModal() {
   }, [open]);
 
   const hits = useMemo<Hit[]>(() => {
-    const needle = query.trim().toLowerCase();
+    const search = parseSearchQuery(query);
     const result: Hit[] = [];
+    const showRequests = matchesKind(search, "request");
+    const showDocs = matchesKind(search, "doc");
+    const showCases = matchesKind(search, "case");
     for (const collection of collections) {
       for (const request of collection.items) {
-        const haystack = `${request.name} ${request.url} ${request.folder ?? ""} ${request.doc?.summary ?? ""}`.toLowerCase();
-        if (needle && !haystack.includes(needle)) continue;
+        const haystack = `${request.name} ${request.url} ${request.folder ?? ""} ${request.doc?.summary ?? ""}`;
+        if (!matchesNeedle(search, haystack)) continue;
         const method = request.protocol === "ws" ? "WS" : request.method;
-        result.push({
-          kind: "request",
-          id: request.id,
-          collectionId: collection.id,
-          method,
-          title: request.name,
-          sub: request.url || t("shell.noUrl"),
-        });
-        if (request.doc && (request.doc.summary || request.doc.description)) {
+        if (showRequests) {
+          result.push({
+            kind: "request",
+            id: request.id,
+            collectionId: collection.id,
+            method,
+            title: request.name,
+            sub: request.url || t("shell.noUrl"),
+          });
+        }
+        if (showDocs && request.doc && (request.doc.summary || request.doc.description)) {
           result.push({
             kind: "doc",
             id: request.id,
@@ -75,19 +81,21 @@ export function SearchModal() {
         }
       }
     }
-    for (const caseItem of cases) {
-      const haystack = `${caseItem.name} ${caseItem.group} ${caseItem.request.name}`.toLowerCase();
-      if (needle && !haystack.includes(needle)) continue;
-      result.push({
-        kind: "case",
-        id: caseItem.id,
-        method: caseItem.request.method,
-        title: caseItem.name,
-        sub: t("shell.caseHit", {
-          name: caseItem.request.name,
-          group: caseItem.group,
-        }),
-      });
+    if (showCases) {
+      for (const caseItem of cases) {
+        const haystack = `${caseItem.name} ${caseItem.group} ${caseItem.request.name}`;
+        if (!matchesNeedle(search, haystack)) continue;
+        result.push({
+          kind: "case",
+          id: caseItem.id,
+          method: caseItem.request.method,
+          title: caseItem.name,
+          sub: t("shell.caseHit", {
+            name: caseItem.request.name,
+            group: caseItem.group,
+          }),
+        });
+      }
     }
     return result.slice(0, 40);
   }, [collections, cases, query, lang]);

@@ -34,7 +34,8 @@ const SUPPORTED_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "
 
 /// One request-matching condition: every condition of a rule must pass for
 /// the rule to win over condition-less rules. `source` is one of
-/// `query` / `header` / `body`, `op` one of `eq` / `ne` / `exists` / `contains`.
+/// `query` / `header` / `body` / `cookie`, `op` one of
+/// `eq` / `ne` / `exists` / `contains`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MockCondition {
@@ -48,8 +49,17 @@ pub struct MockCondition {
     pub value: String,
 }
 
-pub const CONDITION_SOURCES: [&str; 3] = ["query", "header", "body"];
+pub const CONDITION_SOURCES: [&str; 4] = ["query", "header", "body", "cookie"];
 pub const CONDITION_OPS: [&str; 4] = ["eq", "ne", "exists", "contains"];
+
+/// One extra response header. Values are rendered through the same request
+/// context (and smart tokens) as the body; keys are literal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MockHeader {
+    pub key: String,
+    pub value: String,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +82,10 @@ pub struct MockRule {
     /// Request conditions; a rule with conditions only matches when all pass.
     #[serde(default)]
     pub conditions: Vec<MockCondition>,
+    /// Extra response headers (e.g. `Set-Cookie`, `X-Request-Id`). Reserved
+    /// transport headers are ignored and CRLF is stripped before writing.
+    #[serde(default)]
+    pub headers: Vec<MockHeader>,
 }
 
 fn default_content_type() -> String {
@@ -319,7 +333,7 @@ async fn serve_one(
     let (method, target, content_length, headers) = match read_request_head(stream).await {
         Ok(parts) => parts,
         Err(()) => {
-            let _ = write_response(stream, 400, "Bad Request", "text/plain", "无法解析请求").await;
+            let _ = write_response(stream, 400, "Bad Request", "text/plain", "无法解析请求", &[]).await;
             return ("-".into(), "-".into(), None, 400);
         }
     };
@@ -356,6 +370,7 @@ async fn serve_one(
             "Method Not Allowed",
             "text/plain",
             "不支持的 HTTP 方法",
+            &[],
         )
         .await;
         return (method_upper, clean_path, None, 405);
@@ -369,12 +384,19 @@ async fn serve_one(
             }
             let mut body = rule.body.clone();
             // P0-5：先把请求上下文（method/path/query/header/body）注入
-            // `{{request.*}}` 模板，再做 @token 智能渲染。
+            // `{{request.*}}` 模板，再做 @token 智能渲染。响应头走同一管线。
+            let mut smart = rule.smart.then(Prng::from_time);
             body = render_context_body(&body, &method_upper, &clean_path, &context);
-            if rule.smart {
-                let mut prng = Prng::from_time();
-                body = render_smart_body(&body, &mut prng);
+            if let Some(prng) = smart.as_mut() {
+                body = render_smart_body(&body, prng);
             }
+            let response_headers = render_rule_headers(
+                &rule.headers,
+                &method_upper,
+                &clean_path,
+                &context,
+                &mut smart,
+            );
             let rendered = if method_upper == "HEAD" {
                 String::new()
             } else {
@@ -386,16 +408,42 @@ async fn serve_one(
                 reason_phrase(rule.status),
                 &rule.content_type,
                 &rendered,
+                &response_headers,
             )
             .await;
             (method_upper, clean_path, Some(rule.id.clone()), rule.status)
         }
         None => {
-            let payload =
-                serde_json::json!({ "code": "MOCK_NOT_FOUND", "path": clean_path }).to_string();
-            let body = if method_upper == "HEAD" { "" } else { payload.as_str() };
-            let _ = write_response(stream, 404, "Not Found", "application/json", body).await;
-            (method_upper, clean_path, None, 404)
+            // httpbin-compatible built-ins are a fallback: explicit user rules
+            // always win, so a rule for `/status/418` still overrides it.
+            if let Some(built) = httpbin::resolve(
+                &method_upper,
+                &clean_path,
+                &context.query,
+                &context.headers,
+                &context.body,
+            ) {
+                if built.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(built.delay_ms.min(MAX_DELAY_MS))).await;
+                }
+                let body = if method_upper == "HEAD" { "" } else { built.body.as_str() };
+                let _ = write_response(
+                    stream,
+                    built.status,
+                    reason_phrase(built.status),
+                    built.content_type,
+                    body,
+                    &[],
+                )
+                .await;
+                (method_upper, clean_path, Some("builtin".into()), built.status)
+            } else {
+                let payload =
+                    serde_json::json!({ "code": "MOCK_NOT_FOUND", "path": clean_path }).to_string();
+                let body = if method_upper == "HEAD" { "" } else { payload.as_str() };
+                let _ = write_response(stream, 404, "Not Found", "application/json", body, &[]).await;
+                (method_upper, clean_path, None, 404)
+            }
         }
     }
 }
@@ -502,24 +550,81 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Render rule headers with the same context/smart pipeline as the body.
+/// Keys stay literal so a request value can never inject a header name.
+pub(crate) fn render_rule_headers(
+    headers: &[MockHeader],
+    method: &str,
+    path: &str,
+    context: &RequestContext,
+    smart: &mut Option<Prng>,
+) -> Vec<MockHeader> {
+    headers
+        .iter()
+        .map(|header| {
+            let mut value = render_context_body(&header.value, method, path, context);
+            if let Some(prng) = smart {
+                value = render_smart_body(&value, prng);
+            }
+            MockHeader { key: header.key.clone(), value }
+        })
+        .collect()
+}
+
+/// Drop headers that would corrupt the response and sanitise CRLF in values.
+/// Pure so the security behaviour can be unit-tested without a socket.
+fn safe_extra_headers(headers: &[MockHeader]) -> Vec<(String, String)> {
+    const RESERVED: [&str; 7] = [
+        "content-type",
+        "content-length",
+        "connection",
+        "transfer-encoding",
+        "access-control-allow-origin",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+    ];
+    headers
+        .iter()
+        .filter_map(|header| {
+            let key = header.key.trim();
+            if key.is_empty()
+                || key.chars().any(|c| c == '\r' || c == '\n' || c == ':')
+                || RESERVED.contains(&key.to_ascii_lowercase().as_str())
+            {
+                return None;
+            }
+            let value: String = header
+                .value
+                .chars()
+                .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                .collect();
+            Some((key.to_string(), value))
+        })
+        .collect()
+}
+
 async fn write_response(
     stream: &mut TcpStream,
     status: u16,
     reason: &str,
     content_type: &str,
     body: &str,
+    extra_headers: &[MockHeader],
 ) -> std::io::Result<()> {
-    let head = format!(
+    let mut head = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS\r\n\
          Access-Control-Allow-Headers: *\r\n\
-         Connection: close\r\n\
-         \r\n",
+         Connection: close\r\n",
         body.len()
     );
+    for (key, value) in safe_extra_headers(extra_headers) {
+        head.push_str(&format!("{key}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
     stream.write_all(head.as_bytes()).await?;
     if !body.is_empty() {
         stream.write_all(body.as_bytes()).await?;
@@ -646,8 +751,26 @@ fn lookup_value(condition: &MockCondition, context: &RequestContext) -> Option<S
             .find(|(name, _)| name == &condition.key.to_ascii_lowercase())
             .map(|(_, value)| value.clone()),
         "body" => body_path_lookup(&context.body, &condition.key),
+        "cookie" => context
+            .headers
+            .iter()
+            .filter(|(name, _)| name == "cookie")
+            .find_map(|(_, value)| cookie_value(value, &condition.key)),
         _ => None,
     }
+}
+
+/// Read one `name=value` pair from a `Cookie` header value. Whitespace around
+/// the separator is tolerated; the first occurrence wins, like browsers.
+fn cookie_value(header: &str, key: &str) -> Option<String> {
+    header.split(';').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        if name.trim() == key {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    })
 }
 
 /// Navigate JSON text by a dotted path. Objects are indexed by key; array
@@ -1229,6 +1352,9 @@ const C_SENTENCES: &[&str] = &[
     "这份文档描述了服务的核心能力。",
     "数据同步任务在凌晨按时完成。",
 ];
+
+#[path = "mock/httpbin.rs"]
+mod httpbin;
 
 #[cfg(test)]
 #[path = "mock/tests.rs"]

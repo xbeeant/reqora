@@ -42,6 +42,10 @@ const FORMAT_KEYS: Record<ImportFormat, string> = {
   insomnia: "modals.importExport.format.insomnia",
   curl: "modals.importExport.format.curl",
   "test-assets": "modals.importExport.format.testAssets",
+  bruno: "modals.importExport.format.bruno",
+  http: "modals.importExport.format.http",
+  hurl: "modals.importExport.format.hurl",
+  httpie: "modals.importExport.format.httpie",
   unknown: "modals.importExport.format.unknown",
 };
 
@@ -290,7 +294,7 @@ export function ImportExportModal() {
 
       {mode === "import" ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-5 gap-3">
+          <div className="grid grid-cols-3 gap-3 lg:grid-cols-6">
             <div className="wb-import-card">
               <FileJson className="h-5 w-5 text-brand-500" />
               <div className="text-xs font-semibold text-ink">Postman</div>
@@ -316,6 +320,11 @@ export function ImportExportModal() {
               <div className="text-xs font-semibold text-ink">cURL</div>
               <div className="text-2xs text-ink-faint">{t("modals.importExport.card.curlDesc")}</div>
             </div>
+            <div className="wb-import-card">
+              <FileCode2 className="h-5 w-5 text-brand-500" />
+              <div className="text-xs font-semibold text-ink">.http / .rest</div>
+              <div className="text-2xs text-ink-faint">{t("modals.importExport.card.httpDesc")}</div>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -326,7 +335,7 @@ export function ImportExportModal() {
             <input
               ref={fileRef}
               type="file"
-              accept=".json,.yaml,.yml,.txt,.har,application/json"
+              accept=".json,.yaml,.yml,.txt,.har,.http,.rest,.bru,.hurl,application/json"
               className="hidden"
               aria-hidden="true"
               tabIndex={-1}
@@ -442,6 +451,9 @@ export function ImportExportModal() {
                 <span>{t("modals.importExport.countCollections", { count: pending.preview.collectionNames.length })}</span>
                 <span>{t("modals.importExport.countRequests", { count: pending.preview.requestCount })}</span>
                 <span>{t("modals.importExport.countEnvironments", { count: pending.preview.environmentNames.length })}</span>
+                {pending.preview.modelNames.length > 0 && (
+                  <span>{t("modals.importExport.countModels", { count: pending.preview.modelNames.length })}</span>
+                )}
               </div>
 
               <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded border border-surface-border bg-surface px-2 py-1.5 text-2xs text-ink-soft">

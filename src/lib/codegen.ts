@@ -2,13 +2,21 @@ import type { RequestDraft } from "../types";
 import { substitute } from "./template.ts";
 
 /** 支持的代码生成目标语言。 */
-export type CodeLanguage = "curl" | "fetch" | "python" | "go";
+export type CodeLanguage =
+  | "curl" | "fetch" | "python" | "go"
+  | "axios" | "node" | "php" | "ruby" | "csharp" | "java";
 
 export const CODE_LANGUAGES: { id: CodeLanguage; label: string }[] = [
   { id: "curl", label: "cURL" },
   { id: "fetch", label: "JavaScript fetch" },
+  { id: "axios", label: "JavaScript axios" },
+  { id: "node", label: "Node.js https" },
   { id: "python", label: "Python requests" },
   { id: "go", label: "Go net/http" },
+  { id: "php", label: "PHP cURL" },
+  { id: "ruby", label: "Ruby Net::HTTP" },
+  { id: "csharp", label: "C# HttpClient" },
+  { id: "java", label: "Java OkHttp" },
 ];
 
 export function shellQuote(value: string): string {
@@ -30,6 +38,16 @@ const goQuote = JSON.stringify;
 
 function jsQuote(value: string): string {
   return `'${value.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n")}'`;
+}
+
+/** PHP / Java / C# string literal: JSON.stringify is a valid double-quoted form. */
+const phpQuote = JSON.stringify;
+const javaQuote = JSON.stringify;
+const csQuote = JSON.stringify;
+
+/** Ruby double-quoted string: escape backslash, quote and interpolation marker. */
+function rbQuote(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/#/g, "\\#").replace(/\n/g, "\\n")}"`;
 }
 
 export interface EffectiveRequest {
@@ -219,6 +237,106 @@ export function generateCode(
     }
     lines.push(")", "print(resp.status_code)", "print(resp.text)");
     if (request_.bodyNote) lines.unshift(comment("python", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "axios") {
+    const lines = [
+      "const axios = require('axios');",
+      "",
+      "const response = await axios({",
+      `  method: ${jsQuote(request_.method.toLowerCase())},`,
+      `  url: ${jsQuote(request_.url)},`,
+    ];
+    if (request_.headers.length > 0) {
+      lines.push("  headers: {");
+      for (const [key, value] of request_.headers) lines.push(`    ${jsQuote(key)}: ${jsQuote(value)},`);
+      lines.push("  },");
+    }
+    if (request_.body !== null) lines.push(`  data: ${jsQuote(request_.body)},`);
+    lines.push("});", "", "console.log(response.status, response.data);");
+    if (request_.bodyNote) lines.unshift(comment("axios", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "node") {
+    const lines = [
+      "const https = require('https');",
+      "const http = require('http');",
+      "",
+      `const url = new URL(${jsQuote(request_.url)});`,
+      "const client = url.protocol === 'https:' ? https : http;",
+      "const req = client.request(url, {",
+      `  method: ${jsQuote(request_.method)},`,
+    ];
+    if (request_.headers.length > 0) {
+      lines.push("  headers: {");
+      for (const [key, value] of request_.headers) lines.push(`    ${jsQuote(key)}: ${jsQuote(value)},`);
+      lines.push("  },");
+    }
+    lines.push("}, (res) => {", "  let data = '';", "  res.on('data', (chunk) => data += chunk);", "  res.on('end', () => console.log(res.statusCode, data));", "});");
+    if (request_.body !== null) lines.push(`req.write(${jsQuote(request_.body)});`);
+    lines.push("req.on('error', console.error);", "req.end();");
+    if (request_.bodyNote) lines.unshift(comment("node", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "php") {
+    const lines = [
+      "<?php",
+      "$ch = curl_init();",
+      `curl_setopt($ch, CURLOPT_URL, ${phpQuote(request_.url)});`,
+      `curl_setopt($ch, CURLOPT_CUSTOMREQUEST, ${phpQuote(request_.method)});`,
+      "curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);",
+    ];
+    if (request_.headers.length > 0) {
+      const headers = request_.headers.map(([key, value]) => `${phpQuote(`${key}: ${value}`)}`).join(", ");
+      lines.push(`curl_setopt($ch, CURLOPT_HTTPHEADER, [${headers}]);`);
+    }
+    if (request_.body !== null) lines.push(`curl_setopt($ch, CURLOPT_POSTFIELDS, ${phpQuote(request_.body)});`);
+    lines.push("$response = curl_exec($ch);", "echo curl_getinfo($ch, CURLINFO_HTTP_CODE) . PHP_EOL . $response;", "curl_close($ch);");
+    if (request_.bodyNote) lines.splice(1, 0, `// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "ruby") {
+    const lines = ["require 'net/http'", "require 'uri'", "", `uri = URI(${rbQuote(request_.url)})`];
+    const klass = { GET: "Get", POST: "Post", PUT: "Put", PATCH: "Patch", DELETE: "Delete", HEAD: "Head" }[request_.method.toUpperCase()] ?? "Get";
+    lines.push(`req = Net::HTTP::${klass}.new(uri)`);
+    for (const [key, value] of request_.headers) lines.push(`req[${rbQuote(key)}] = ${rbQuote(value)}`);
+    if (request_.body !== null) lines.push(`req.body = ${rbQuote(request_.body)}`);
+    lines.push("", "res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == 'https') { |http| http.request(req) }", "puts res.code, res.body");
+    if (request_.bodyNote) lines.unshift(`# ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "csharp") {
+    const lines = [
+      "using System;",
+      "using System.Net.Http;",
+      "using System.Text;",
+      "",
+      "var client = new HttpClient();",
+      `var request = new HttpRequestMessage(new HttpMethod(${csQuote(request_.method)}), new Uri(${csQuote(request_.url)}));`,
+    ];
+    for (const [key, value] of request_.headers) lines.push(`request.Headers.TryAddWithoutValidation(${csQuote(key)}, ${csQuote(value)});`);
+    if (request_.body !== null) lines.push(`request.Content = new StringContent(${csQuote(request_.body)}, Encoding.UTF8, "application/json");`);
+    lines.push("", "var response = await client.SendAsync(request);", "Console.WriteLine((int)response.StatusCode);", "Console.WriteLine(await response.Content.ReadAsStringAsync());");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "java") {
+    const lines = [
+      'OkHttpClient client = new OkHttpClient();',
+      "RequestBody body = " + (request_.body !== null
+        ? `RequestBody.create(${javaQuote(request_.body)}, MediaType.parse("application/json"));`
+        : "null;"),
+      `Request request = new Request.Builder().url(${javaQuote(request_.url)}).method(${javaQuote(request_.method)}, body).build();`,
+    ];
+    for (const [key, value] of request_.headers) lines.push(`request = request.newBuilder().header(${javaQuote(key)}, ${javaQuote(value)}).build();`);
+    lines.push("", "try (Response response = client.newCall(request).execute()) {", "  System.out.println(response.code());", "  System.out.println(response.body().string());", "}");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
     return lines.join("\n");
   }
 

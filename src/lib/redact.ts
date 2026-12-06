@@ -237,7 +237,31 @@ const SENTINEL_RE = /\u0000RQ(\d+)\u0000/g;
  * 模板占位符 `{{token}}` 在处理前被替换成哨兵、处理完原样还原，因此任何
  * 一层都不会误伤它。所有层对已脱敏标记与自身产物均保持不变（幂等）。
  */
+/** Bounded memo for short strings only. Pure function: identical input always
+ * produces identical output, so caching cannot change semantics. Large bodies
+ * are skipped to keep the cache from pinning multi-MiB strings in memory. */
+const REDACT_CACHE_LIMIT = 4096;
+const REDACT_CACHE_MAX_CHARS = 1024;
+const redactCache = new Map<string, string>();
+
 export function redactFreeText(input: string): string {
+  if (input.length <= REDACT_CACHE_MAX_CHARS) {
+    const hit = redactCache.get(input);
+    if (hit !== undefined) return hit;
+  }
+  const redacted = redactFreeTextUncached(input);
+  if (input.length <= REDACT_CACHE_MAX_CHARS) {
+    if (redactCache.size >= REDACT_CACHE_LIMIT) {
+      // Drop the oldest insertion (Map preserves order); no need for full LRU.
+      const oldest = redactCache.keys().next().value;
+      if (oldest !== undefined) redactCache.delete(oldest);
+    }
+    redactCache.set(input, redacted);
+  }
+  return redacted;
+}
+
+function redactFreeTextUncached(input: string): string {
   // (0) 保护模板占位符：这是 `{{token}} 不被误伤` 的硬保证。
   const placeholders: string[] = [];
   let output = input.replace(PLACEHOLDER_RE, (match) => {

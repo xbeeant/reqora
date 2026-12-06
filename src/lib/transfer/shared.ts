@@ -6,6 +6,7 @@
  */
 import type {
   Collection,
+  DataModel,
   Environment,
   KeyValue,
   RequestDoc,
@@ -22,6 +23,11 @@ export interface ImportResult {
   warnings: string[];
   /** T2.1：原生测试资产导入时的只读附加载荷；既有导入器不填。 */
   testAssets?: TestAssetsDocument;
+  /**
+   * OpenAPI contract schemas become workspace data models. IDs are generated
+   * here because response examples bind to them by `modelId`.
+   */
+  dataModels?: DataModel[];
 }
 
 // ------------------------------------------------------------ 小工具 ----

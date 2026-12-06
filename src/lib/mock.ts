@@ -102,6 +102,14 @@ export function buildMockRules(
       if (seen.has(key)) continue;
       seen.add(key);
       const { body, status, contentType } = mockBodyFor(request, snapshot.dataModels ?? []);
+      // Documented response headers become real mock headers. Their example
+      // values go through the same request-context / smart-token renderer as
+      // the body, so `{{request.header.X-Trace}}` and `@guid` work here too.
+      const example = request.doc?.responses.find((item) => item.body.trim())
+        ?? request.doc?.responses[0];
+      const headers = (example?.params ?? [])
+        .filter((param) => param.location === "header" && param.name.trim())
+        .map((param) => ({ key: param.name.trim(), value: param.example }));
       rules.push({
         id: uid(),
         method: request.method,
@@ -115,6 +123,7 @@ export function buildMockRules(
         // bodies generate fresh data per request (Mock.js-flavoured subset).
         smart: true,
         conditions: [],
+        headers,
       });
     }
   }
