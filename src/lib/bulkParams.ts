@@ -1,5 +1,6 @@
 import type { KeyValue } from "../types.ts";
 import { uid } from "./id.ts";
+import { splitQuotedRow } from "./splitQuoted.ts";
 
 /**
  * Bulk parameter editing — pure functions only, so the parser can be unit
@@ -44,39 +45,9 @@ function row(key: string, value: string, description = ""): BulkRow {
   return { key: cap(key.trim()), value: cap(value.trim()), description: cap(description.trim()) };
 }
 
-/**
- * Split a line on `separator`, honouring double-quoted cells (a doubled quote
- * is an escaped quote). Mirrors `splitCsvLine` in scenario.ts but works for
- * `:` / `=` / tab as well.
- */
+/** Split a line on `separator` (`:` / `=` / tab), honouring quoted cells. */
 function splitQuoted(line: string, separator: string): string[] {
-  const cells: string[] = [];
-  let current = "";
-  let inQuotes = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (inQuotes) {
-      if (char === '"') {
-        if (line[index + 1] === '"') {
-          current += '"';
-          index += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        current += char;
-      }
-    } else if (char === '"') {
-      inQuotes = true;
-    } else if (char === separator) {
-      cells.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  cells.push(current.trim());
-  return cells;
+  return splitQuotedRow(line, separator).map((cell) => cell.trim());
 }
 
 /** Trim a wrapping pair of quotes left over from a pasted JSON snippet. */

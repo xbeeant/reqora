@@ -15,6 +15,7 @@ import type {
 import { selectPath } from "./scripts.ts";
 import { substitute } from "./template.ts";
 import { uid } from "./id.ts";
+import { splitQuotedRow } from "./splitQuoted.ts";
 
 /**
  * Test scenarios are ordered chains of steps (a case reference or an inline
@@ -187,33 +188,9 @@ export const MAX_DATASET_ROWS = 200;
 
 /** 双引号感知的 CSV 行拆分（支持 "" 转义引号；逗号分隔）。 */
 function splitCsvLine(line: string): string[] {
-  const cells: string[] = [];
-  let current = "";
-  let inQuotes = false;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (inQuotes) {
-      if (char === '"') {
-        if (line[index + 1] === '"') {
-          current += '"';
-          index += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        current += char;
-      }
-    } else if (char === '"') {
-      inQuotes = true;
-    } else if (char === ",") {
-      cells.push(current);
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  cells.push(current);
-  return cells.map((cell) => (cell.length > MAX_CSV_CELL ? cell.slice(0, MAX_CSV_CELL) : cell));
+  return splitQuotedRow(line, ",").map((cell) =>
+    cell.length > MAX_CSV_CELL ? cell.slice(0, MAX_CSV_CELL) : cell,
+  );
 }
 
 /**

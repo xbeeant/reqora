@@ -195,6 +195,17 @@ export interface WorkspaceRowsPayload {
   positions?: PositionPatchPayload;
 }
 
+/** 空白行集：所有域均为空数组。 */
+export const emptyWorkspaceRows = (): WorkspaceRowsPayload => ({
+  folders: [],
+  requests: [],
+  environments: [],
+  cases: [],
+  scenarios: [],
+  suites: [],
+  artifacts: [],
+});
+
 const rowOf = (updatedAt: unknown): number =>
   typeof updatedAt === "number" && updatedAt > 0 ? updatedAt : 0;
 

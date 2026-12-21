@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useCopy } from "../lib/useCopy.ts";
 import {
   Check,
   ChevronDown,
@@ -49,7 +50,7 @@ export function SseViewer() {
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
   const [showReasoning, setShowReasoning] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopy();
 
   const sse = useWorkspace((state) => state.sse);
   const config =
@@ -69,15 +70,6 @@ export function SseViewer() {
     [frames, needle],
   );
 
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   if (!sse.active) {
     return (

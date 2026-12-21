@@ -25,58 +25,9 @@ export type AuthType =
   | "awsSigV4"
   | "mtls";
 
-export type OAuth2Grant =
-  | "authorizationCode"
-  | "clientCredentials"
-  | "password"
-  | "implicit";
-
-export interface OAuth2Auth {
-  type: "oauth2";
-  grant: OAuth2Grant;
-  authUrl?: string;
-  tokenUrl?: string;
-  clientId?: string;
-  clientSecret?: string;
-  scope?: string;
-  audience?: string;
-  redirectUri?: string;
-  state?: string;
-  username?: string;
-  password?: string;
-  pkce?: boolean;
-  codeVerifier?: string;
-  code?: string;
-  accessToken?: string;
-  refreshToken?: string;
-  tokenType?: string;
-  expiresAt?: number;
-  tokenPrefix?: string;
-  clientAuth?: "body" | "basic";
-}
-
-export interface AwsSigV4Auth {
-  type: "awsSigV4";
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  region: string;
-  service: string;
-  signQuery?: boolean;
-  expiresIn?: number;
-  unsignedPayload?: boolean;
-}
-
-export interface MtlsAuth {
-  type: "mtls";
-  certPem?: string;
-  keyPem?: string;
-  caPem?: string;
-  p12Base64?: string;
-  passphrase?: string;
-  minTlsVersion?: "1.2" | "1.3";
-  serverName?: string;
-}
+// 与 types.ts 共享同一份 wire 类型；纯类型导入，运行时零依赖。
+import type { AwsSigV4Auth, MtlsAuth, OAuth2Auth, OAuth2Grant } from "../types.ts";
+export type { AwsSigV4Auth, MtlsAuth, OAuth2Auth, OAuth2Grant };
 
 export interface SigV4Options {
   method: string;

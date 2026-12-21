@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../i18n";
 import { BODY_WINDOW_LINES, windowFor } from "../lib/bodyWindow.ts";
+import { HighlightedCode } from "./responseViewer/ResponseParts";
 
 export interface VirtualCodeViewProps {
   /** Static lines, used when no async loader is supplied. */
@@ -19,45 +20,6 @@ export interface VirtualCodeViewProps {
 
 const DEFAULT_ROW_HEIGHT = 20;
 const OVERSCAN = 12;
-
-/** Token highlighting for a single line. Never uses innerHTML. */
-function HighlightedCode({ text }: { text: string }) {
-  const nodes = useMemo(() => {
-    const parts: ReactNode[] = [];
-    const pattern =
-      /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g;
-    let lastIndex = 0;
-    let key = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(text)) !== null) {
-      if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
-      if (match[1]) {
-        parts.push(
-          <span key={key++} className={match[2] ? "wb-json-key" : "wb-json-string"}>
-            {match[1]}
-          </span>,
-        );
-        if (match[2]) parts.push(<span key={key++}>{match[2]}</span>);
-      } else if (match[3]) {
-        parts.push(
-          <span key={key++} className="wb-json-number">
-            {match[3]}
-          </span>,
-        );
-      } else if (match[4]) {
-        parts.push(
-          <span key={key++} className="wb-json-bool">
-            {match[4]}
-          </span>,
-        );
-      }
-      lastIndex = pattern.lastIndex;
-    }
-    parts.push(text.slice(lastIndex));
-    return parts;
-  }, [text]);
-  return <>{nodes}</>;
-}
 
 interface LoadedWindow {
   start: number;

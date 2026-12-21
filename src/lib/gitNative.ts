@@ -33,9 +33,10 @@ import {
   restoreRowsCredentials,
   rowsToSnapshot,
   threeWayMerge,
+  emptyWorkspaceRows,
+  snapshotToRows,
 } from "./workspaceRows.ts";
 import type { WorkspaceRowsPayload } from "./workspaceRows.ts";
-import { snapshotToRows } from "./workspaceRows.ts";
 import {
   GIT_CRDT_FILE,
   createCrdtFileFromRows,
@@ -294,15 +295,7 @@ function asRows(value: unknown, file: string): Record<string, unknown>[] {
   });
 }
 
-const emptyRows = (): WorkspaceRowsPayload => ({
-  folders: [],
-  requests: [],
-  environments: [],
-  cases: [],
-  scenarios: [],
-  suites: [],
-  artifacts: [],
-});
+const emptyRows = emptyWorkspaceRows;
 
 /**
  * 把同步目录里的 YAML 文件解析回行模型。

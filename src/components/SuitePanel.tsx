@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { suiteItemName } from "../lib/suite.ts";
 import type { SuiteItem, SuiteItemResult } from "../types";
 import { Button, EmptyState, Select, inputClass } from "./ui";
+import { RunReportHeader } from "./RunReportHeader";
 
 const KIND_LABEL: Record<SuiteItem["kind"], string> = {
   case: "testing.kind.case",
@@ -161,30 +162,7 @@ export function SuitePanel({ suiteId }: { suiteId: string }) {
 
       {run && (
         <div className="wb-scenario-report">
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold text-ink">{t("testing.col.lastRun")}</span>
-            <span className="text-2xs text-ink-faint">
-              {t("testing.viewRun.meta", {
-                at: new Date(run.at).toLocaleString("zh-CN"),
-                ms: run.timeMs,
-              })}
-            </span>
-            <span className={`wb-case-pill ${run.failed > 0 ? "fail" : "ok"}`}>
-              {run.failed > 0
-                ? t("testing.runStat.fail", { count: run.failed })
-                : t("testing.runStat.pass", { passed: run.passed, total: run.total })}
-              {run.skipped > 0 ? ` · ${t("testing.runStat.skipped", { count: run.skipped })}` : ""}
-            </span>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="ml-auto"
-              onClick={() => updateSuite(suiteId, { lastRun: undefined })}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {t("testing.clearReport")}
-            </Button>
-          </div>
+          <RunReportHeader run={run} onClear={() => updateSuite(suiteId, { lastRun: undefined })} />
           <table className="wb-case-table mt-2">
             <thead>
               <tr>

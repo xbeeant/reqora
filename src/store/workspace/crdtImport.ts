@@ -44,6 +44,7 @@ import {
 } from "../../lib/cloudSync.ts";
 import { crdtDocStore } from "../../lib/syncStateStore.ts";
 import {
+  emptyWorkspaceRows,
   restoreRowsCredentials,
   rowsToSnapshot,
   snapshotToRows,
@@ -52,15 +53,7 @@ import {
 import type { WorkspaceSnapshot } from "../../types.ts";
 import { t } from "../../i18n/index.ts";
 
-const emptyRows = (): WorkspaceRowsPayload => ({
-  folders: [],
-  requests: [],
-  environments: [],
-  cases: [],
-  scenarios: [],
-  suites: [],
-  artifacts: [],
-});
+const emptyRows = emptyWorkspaceRows;
 
 async function loadState(
   localProjectId: string,

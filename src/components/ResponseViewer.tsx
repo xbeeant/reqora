@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCopy } from "../lib/useCopy.ts";
 import {
   AlertCircle,
   AlertTriangle,
@@ -56,7 +57,7 @@ export function ResponseViewer() {
   const t = useT();
   const [tab, setTab] = useState<ResponseTab>("body");
   const [view, setView] = useState<"pretty" | "raw" | "tree">("pretty");
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopy();
   const [jar, setJar] = useState<StoredCookie[] | null>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
 
@@ -289,15 +290,6 @@ export function ResponseViewer() {
   const validationErrors = validation.filter((item) => item.level === "error").length;
   const validationWarnings = validation.filter((item) => item.level === "warning").length;
 
-  const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   const tabs: { key: ResponseTab; label: string; badge?: number }[] = [
     { key: "body", label: "Body" },

@@ -13,6 +13,7 @@ import type {
   RequestDraft,
 } from "../../types.ts";
 import { uid } from "../id.ts";
+import { emptyDoc } from "../docDefaults.ts";
 import { DYNAMIC_VARIABLES } from "../dynamic.ts";
 import type { TestAssetsDocument } from "../testAssets.ts";
 
@@ -81,17 +82,9 @@ export function newDraft(partial: Partial<RequestDraft> & { name: string }): Req
   };
 }
 
+/** 与 docDefaults.emptyDoc 同一份空文档模板，避免两处实现漂移。 */
 export function baseDoc(): RequestDoc {
-  return {
-    summary: "",
-    description: "",
-    owner: "",
-    status: "开发中",
-    tags: [],
-    paramMeta: {},
-    responses: [],
-    updatedAt: 0,
-  };
+  return emptyDoc();
 }
 
 /** 安全地 decodeURIComponent，失败时原样返回。 */
