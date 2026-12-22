@@ -82,6 +82,10 @@ export function sameTab(left: OpenTab, right: OpenTab): boolean {
   return left.kind === right.kind && left.id === right.id;
 }
 
+export function tabDraftKey(tab: { kind: OpenTab["kind"]; id: string }): string {
+  return `${tab.kind}:${tab.id}`;
+}
+
 export function toClientError(error: unknown): ApiClientError {
   if (error instanceof ApiClientError) return error;
   return new ApiClientError({

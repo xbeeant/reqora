@@ -2,7 +2,7 @@ import { DEFAULT_MERGE_CONFIG } from "../../../lib/sse.ts";
 import { createSseMerger } from "../../../lib/sse.ts";
 import { clone } from "../helpers.ts";
 import { emptySseState } from "../helpers.ts";
-import { sameTab } from "../helpers.ts";
+import { sameTab, tabDraftKey } from "../helpers.ts";
 import { emptyRequest, normalizeRequest } from "../../../lib/defaults.ts";
 import { requestOfRun } from "./history.ts";
 import { checkExternalChanges } from "../externalChanges.ts";
@@ -13,7 +13,7 @@ import type { OpenTab } from "../../../types.ts";
 export const createDraftUiSlice = (ctx: StoreContext): DraftUiSlice => {
   const { set, get, mutate } = ctx;
 
-  const tabKey = (tab: { kind: OpenTab["kind"]; id: string }) => `${tab.kind}:${tab.id}`;
+  const tabKey = tabDraftKey;
 
   /**
    * Rehydrate the shared editor state for the tab becoming active. A history
@@ -32,6 +32,10 @@ export const createDraftUiSlice = (ctx: StoreContext): DraftUiSlice => {
       // Closed the last remaining tab: hand back a fresh empty request so the
       // fallback draft tab shows cleared data instead of the stale request.
       return { draft: emptyRequest(), ...cleared };
+    }
+    const unsaved = state.unsavedDrafts?.[tabDraftKey(tab)];
+    if (unsaved && (tab.kind === "request" || tab.kind === "case")) {
+      return { draft: clone(unsaved), ...cleared };
     }
     if (tab.kind === "request") {
       const request = state.snapshot.collections
@@ -110,6 +114,7 @@ export const createDraftUiSlice = (ctx: StoreContext): DraftUiSlice => {
       const tabs = state.tabs.some((item) => sameTab(item, tab))
         ? state.tabs
         : [...state.tabs, tab];
+      const unsaved = state.unsavedDrafts?.[tabKey(tab)];
       if (tab.kind === "request") {
         const collection = state.snapshot.collections.find((item) =>
           item.items.some((request) => request.id === tab.id),
@@ -118,16 +123,25 @@ export const createDraftUiSlice = (ctx: StoreContext): DraftUiSlice => {
         set({
           tabs,
           activeTab: tab,
-          ...(request
+          ...(unsaved
             ? {
-                draft: clone(request),
+                draft: clone(unsaved),
                 activeCollectionId: collection?.id ?? null,
                 response: null,
                 scriptOutcome: null,
                 sse: emptySseState(),
                 sendError: null,
               }
-            : {}),
+            : request
+              ? {
+                  draft: clone(request),
+                  activeCollectionId: collection?.id ?? null,
+                  response: null,
+                  scriptOutcome: null,
+                  sse: emptySseState(),
+                  sendError: null,
+                }
+              : {}),
         });
         return;
       }
@@ -139,15 +153,23 @@ export const createDraftUiSlice = (ctx: StoreContext): DraftUiSlice => {
       set({
         tabs,
         activeTab: tab,
-        ...(caseItem
+        ...(unsaved
           ? {
-              draft: clone(caseItem.request),
+              draft: clone(unsaved),
               response: null,
               scriptOutcome: null,
               sse: emptySseState(),
               sendError: null,
             }
-          : {}),
+          : caseItem
+            ? {
+                draft: clone(caseItem.request),
+                response: null,
+                scriptOutcome: null,
+                sse: emptySseState(),
+                sendError: null,
+              }
+            : {}),
       });
     },
 

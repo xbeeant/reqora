@@ -6,7 +6,7 @@ import { normalizeSnapshot } from "../../../lib/defaults.ts";
 import { seedSnapshot } from "../../../lib/defaults.ts";
 import { uid } from "../../../lib/id.ts";
 import type { ConsoleEntry } from "../../../types.ts";
-import { messageOf } from "../helpers.ts";
+import { messageOf, tabDraftKey } from "../helpers.ts";
 import { clone } from "../helpers.ts";
 import { emptySseState } from "../helpers.ts";
 import { t } from "../../../i18n/index.ts";
@@ -25,6 +25,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
     snapshot: emptySnapshot(),
     runtime: null,
     draft: emptyRequest(),
+    unsavedDrafts: {},
     tabs: [],
     activeTab: null,
     detailTab: "debug",
@@ -232,6 +233,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         runtime:
           runtimeResult.status === "fulfilled" ? runtimeResult.value : null,
         draft: firstRequest ? clone(firstRequest) : emptyRequest(),
+        unsavedDrafts: {},
         activeTab: firstRequest ? { kind: "request", id: firstRequest.id } : null,
         activeCollectionId: firstCollection?.id ?? null,
         tabs: firstRequest ? [{ kind: "request", id: firstRequest.id }] : [],
@@ -248,6 +250,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
           loadError: messageOf(error),
           snapshot: emptySnapshot(),
           draft: emptyRequest(),
+          unsavedDrafts: {},
           projectsState: null,
         });
       }
@@ -278,6 +281,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         consoleLogs: [],
         activeTab: null,
         tabs: [],
+        unsavedDrafts: {},
         activeCollectionId: null,
         // Cloud connection state is app-global (localStorage), not tied to a
         // project snapshot; initialize() re-reads it and resolves the space
@@ -358,9 +362,17 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       // snapshot. No editor control may write back into them, even if a
       // disabled control somehow fires; sending / load-testing still read
       // the draft as usual.
-      const kind = get().activeTab?.kind;
-      if (kind === "history" || kind === "revision") return;
-      set({ draft: { ...get().draft, ...patch } });
+      const state = get();
+      const tab = state.activeTab;
+      if (tab?.kind === "history" || tab?.kind === "revision") return;
+      const draft = { ...state.draft, ...patch };
+      // Cache each user edit against the active tab so switching away and
+      // back restores unsaved work instead of rehydrating from the snapshot.
+      const unsavedDrafts =
+        tab && (tab.kind === "request" || tab.kind === "case")
+          ? { ...state.unsavedDrafts, [tabDraftKey(tab)]: draft }
+          : state.unsavedDrafts;
+      set({ draft, unsavedDrafts });
     },
 
     setDetailTab: (tab) => set({ detailTab: tab }),

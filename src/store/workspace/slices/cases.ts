@@ -17,7 +17,7 @@ import type { ApiCase } from "../../../types.ts";
 import type { RequestDoc } from "../../../types.ts";
 import { clone } from "../helpers.ts";
 import { withGlobalHeaders } from "../helpers.ts";
-import { pushTrash } from "../helpers.ts";
+import { pushTrash, tabDraftKey } from "../helpers.ts";
 import { executePipeline } from "../pipeline.ts";
 import { buildSingleRunRecord } from "../../../lib/historyRecord.ts";
 import { historyContextOf } from "./history.ts";
@@ -54,6 +54,11 @@ export const createCasesSlice = (ctx: StoreContext): CasesSlice => {
           item.id === id ? { ...item, ...patch, updatedAt: Date.now() } : item,
         ),
       }));
+      if (patch.request) {
+        const key = tabDraftKey({ kind: "case", id });
+        const { [key]: _cleared, ...unsavedDrafts } = get().unsavedDrafts ?? {};
+        set({ unsavedDrafts });
+      }
     },
 
     deleteCase: (id) => {

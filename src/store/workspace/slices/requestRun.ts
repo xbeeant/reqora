@@ -304,6 +304,7 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
         set({
           snapshot: seeded,
           draft: clone(firstRequest),
+          unsavedDrafts: {},
           activeTab: { kind: "request", id: firstRequest.id },
           tabs: [{ kind: "request", id: firstRequest.id }],
           activeCollectionId: firstCollection.id,

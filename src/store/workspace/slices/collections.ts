@@ -10,7 +10,7 @@ import { pushRevision } from "../../../lib/revisions.ts";
 import { requestFingerprint } from "../../../lib/revisions.ts";
 import { clone } from "../helpers.ts";
 import { emptySseState } from "../helpers.ts";
-import { sameTab } from "../helpers.ts";
+import { sameTab, tabDraftKey } from "../helpers.ts";
 import { pushTrash } from "../helpers.ts";
 import type { WorkspaceState } from "../types.ts";
 import type { StoreContext } from "../context.ts";
@@ -20,10 +20,11 @@ export const createCollectionsSlice = (ctx: StoreContext): CollectionsSlice => {
   const { set, get, commit, mutate } = ctx;
   return {
     selectRequest: (collectionId, request) => {
-      const tabs = get().tabs;
+      const state = get();
+      const tabs = state.tabs;
       const tab: OpenTab = { kind: "request", id: request.id };
       set({
-        draft: clone(request),
+        draft: clone(state.unsavedDrafts[tabDraftKey(tab)] ?? request),
         activeTab: tab,
         activeCollectionId: collectionId,
         tabs: tabs.some((item) => sameTab(item, tab)) ? tabs : [...tabs, tab],
@@ -35,11 +36,12 @@ export const createCollectionsSlice = (ctx: StoreContext): CollectionsSlice => {
     },
 
     loadFromHistory: (entry) => {
-      const tabs = get().tabs;
+      const state = get();
+      const tabs = state.tabs;
       const request = normalizeRequest(entry.request);
       const tab: OpenTab = { kind: "request", id: request.id };
       set({
-        draft: clone(request),
+        draft: clone(state.unsavedDrafts[tabDraftKey(tab)] ?? request),
         activeTab: tab,
         tabs: tabs.some((item) => sameTab(item, tab)) ? tabs : [...tabs, tab],
         response: null,
@@ -78,7 +80,7 @@ export const createCollectionsSlice = (ctx: StoreContext): CollectionsSlice => {
             draft: request,
             activeTab: tab,
             activeCollectionId: target ?? null,
-            tabs: [...get().tabs, tab],
+            tabs: [...state.tabs, tab],
             response: null,
             scriptOutcome: null,
             sse: emptySseState(),
@@ -141,7 +143,9 @@ export const createCollectionsSlice = (ctx: StoreContext): CollectionsSlice => {
         snapshot.collections
           .flatMap((collection) => collection.items)
           .find((item) => item.id === saved.id) ?? saved;
-      set({ draft: clone(persisted) });
+      const key = tabDraftKey({ kind: "request", id: saved.id });
+      const { [key]: _cleared, ...unsavedDrafts } = state.unsavedDrafts ?? {};
+      set({ draft: clone(persisted), unsavedDrafts });
     },
 
     deleteRequest: (collectionId, requestId) => {
@@ -171,9 +175,11 @@ export const createCollectionsSlice = (ctx: StoreContext): CollectionsSlice => {
       const patch: Partial<WorkspaceState> = { tabs };
       if (state.activeTab?.kind === "request" && state.activeTab.id === requestId) {
         const next = tabs[tabs.length - 1] ?? null;
+        const nextUnsaved = next ? state.unsavedDrafts?.[tabDraftKey(next)] : undefined;
         patch.activeTab = next;
-        patch.draft =
-          next?.kind === "request"
+        patch.draft = nextUnsaved
+          ? clone(nextUnsaved)
+          : next?.kind === "request"
             ? clone(
                 collections
                   .flatMap((collection) => collection.items)
