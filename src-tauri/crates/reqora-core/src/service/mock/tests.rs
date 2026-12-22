@@ -80,23 +80,9 @@ fn condition(source: &str, key: &str, op: &str, value: &str) -> MockCondition {
     }
 }
 
-fn context(query: &[(&str, &str)], headers: &[(&str, &str)], body: &str) -> RequestContext {
-    RequestContext {
-        query: query
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-        headers: headers
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect(),
-        body: body.to_string(),
-    }
-}
-
 #[test]
 fn conditions_match_query_header_and_body() {
-    let ctx = context(
+    let ctx = mock_ctx(
         &[("type", "admin"), ("page", "2")],
         &[("x-token", "abc123")],
         r#"{"user": {"name": "阿明", "tags": ["vip"]}, "count": 5}"#,
@@ -131,7 +117,7 @@ fn conditions_match_query_header_and_body() {
     let rules = [condition("body", "user.missing", "eq", "x")];
     assert!(!conditions_match(&rules, &ctx));
     // non-JSON body never matches body conditions (except via ne/exists=false)
-    let empty = context(&[], &[], "not json");
+    let empty = mock_ctx(&[], &[], "not json");
     let rules = [condition("body", "user", "exists", "")];
     assert!(!conditions_match(&rules, &empty));
 }
@@ -142,8 +128,8 @@ fn conditional_rules_win_over_plain_ones() {
     conditional.conditions = vec![condition("query", "type", "eq", "admin")];
     let rules = vec![conditional, rule("plain", "GET", "/api/list", 200)];
 
-    let admin_ctx = context(&[("type", "admin")], &[], "");
-    let guest_ctx = context(&[("type", "guest")], &[], "");
+    let admin_ctx = mock_ctx(&[("type", "admin")], &[], "");
+    let guest_ctx = mock_ctx(&[("type", "guest")], &[], "");
     assert_eq!(
         find_rule_ctx(&rules, "GET", "/api/list", &admin_ctx).unwrap().id,
         "cond"

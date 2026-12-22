@@ -4,6 +4,30 @@ use serde_json::json;
 use std::fs;
 use std::path::Path;
 
+/// RAII temp directory: created on construction, removed on drop.
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{}-{}", label, crate::logging::now_millis()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path { &self.0 }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::PathBuf;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
 fn test_store(dir: &Path) -> WorkspaceStore {
     fs::create_dir_all(dir).unwrap();
     WorkspaceStore {
@@ -23,10 +47,7 @@ fn default_snapshot_passes_validation() {
 
 #[test]
 fn workspace_limit_can_be_raised_at_runtime() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-limit-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-limit");
     let store = test_store(&directory);
     assert_eq!(store.max_bytes(), 1024 * 1024);
     assert_eq!(store.set_max_bytes(64 * 1024 * 1024).unwrap(), 64 * 1024 * 1024);
@@ -35,15 +56,11 @@ fn workspace_limit_can_be_raised_at_runtime() {
     assert!(store.set_max_bytes(0).is_err());
     assert!(store.set_max_bytes(u64::MAX).is_err());
     assert_eq!(store.max_bytes(), 64 * 1024 * 1024);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn size_cap_failure_names_the_cap_instead_of_blaming_permissions() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-cap-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-cap");
     let store = test_store(&directory);
     let mut snapshot = WorkspaceStore::default_snapshot();
     snapshot["settings"]["padding"] = json!("x".repeat(1024 * 1024 + 128));
@@ -52,20 +69,16 @@ fn size_cap_failure_names_the_cap_instead_of_blaming_permissions() {
     assert!(text.contains("超过当前上限"), "{text}");
     assert!(text.contains("调高"), "{text}");
     assert!(!text.contains("权限"), "{text}");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn run_history_table_is_created_idempotently_on_old_workspaces() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-run-history-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-run-history");
     fs::create_dir_all(&directory).unwrap();
-    let db = directory.join(DB_FILE);
+    let db = &directory.join(DB_FILE);
     // Simulate a pre-T1.5 workspace: only a legacy table with real data.
     {
-        let conn = Connection::open(&db).unwrap();
+        let conn = Connection::open(db).unwrap();
         conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO meta (key, value) VALUES ('legacy', 'keep-me');",
@@ -73,7 +86,7 @@ fn run_history_table_is_created_idempotently_on_old_workspaces() {
         .unwrap();
     }
     {
-        let conn = Connection::open(&db).unwrap();
+        let conn = Connection::open(db).unwrap();
         // Opening an old workspace must create the table and never rewrite it.
         ensure_schema(&conn).unwrap();
         ensure_schema(&conn).unwrap();
@@ -128,10 +141,7 @@ fn rejects_oversized_history() {
 
 #[test]
 fn sync_baseline_survives_workspace_saves_and_can_be_cleared() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-baseline-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-baseline");
     let store = test_store(&directory);
     // Saving a snapshot replaces every `meta` row; the baseline must live
     // in its own table or that diff would silently wipe it.
@@ -162,15 +172,11 @@ fn sync_baseline_survives_workspace_saves_and_can_be_cleared() {
         .clear_all_sync_baselines(std::slice::from_ref(&directory))
         .unwrap();
     assert_eq!(store.load_sync_baseline("p1").unwrap(), None);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn tombstones_roundtrip_as_deleted_rows() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-tombstone-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-tombstone");
     let store = test_store(&directory);
 
     let mut snapshot = WorkspaceStore::default_snapshot();
@@ -220,20 +226,12 @@ fn tombstones_roundtrip_as_deleted_rows() {
     snapshot.as_object_mut().unwrap().remove("tombstones");
     store.save(&snapshot).unwrap();
     assert!(store.load().unwrap().get("tombstones").is_none());
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn copy_to_writes_a_verified_database_without_wal_sidecars() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-copy-src-{}",
-        crate::logging::now_millis()
-    ));
-    let target = std::env::temp_dir().join(format!(
-        "reqora-storage-copy-dst-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-copy-src");
+    let target = TestDir::new("reqora-storage-copy-dst");
     let store = test_store(&directory);
 
     let mut snapshot = WorkspaceStore::default_snapshot();
@@ -256,9 +254,6 @@ fn copy_to_writes_a_verified_database_without_wal_sidecars() {
         .unwrap();
     assert_eq!(integrity, "ok");
     drop(conn);
-
-    let _ = fs::remove_dir_all(&directory);
-    let _ = fs::remove_dir_all(&target);
 }
 
 #[test]
@@ -277,10 +272,7 @@ fn trash_is_optional_but_bounded() {
 
 #[test]
 fn save_load_roundtrip_stores_rows() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-test-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-test");
     let store = test_store(&directory);
 
     let mut initial = WorkspaceStore::default_snapshot();
@@ -309,7 +301,7 @@ fn save_load_roundtrip_stores_rows() {
     assert_eq!(store.load().unwrap(), WorkspaceStore::default_snapshot()); // empty -> defaults
     store.save(&initial).unwrap();
 
-    assert!(directory.join(DB_FILE).exists());
+    assert!(&directory.join(DB_FILE).exists());
 
     let loaded = store.load().unwrap();
     assert_eq!(loaded["collections"], initial["collections"]);
@@ -338,16 +330,11 @@ fn save_load_roundtrip_stores_rows() {
     emptied["seeded"] = json!(true);
     store.save(&emptied).unwrap();
     assert_eq!(store.load().unwrap(), emptied);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn legacy_split_json_is_imported_once_and_kept() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-legacy-test-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-legacy-test");
     let store = test_store(&directory);
     let mut legacy = WorkspaceStore::default_snapshot();
     legacy["history"] = json!([{ "id": "legacy", "at": 1, "status": 201 }]);
@@ -383,7 +370,7 @@ fn legacy_split_json_is_imported_once_and_kept() {
     assert_eq!(loaded["history"], legacy["history"]);
     assert_eq!(loaded["environments"], legacy["environments"]);
     // The original JSON files are kept for manual inspection / revert.
-    assert!(directory.join("history.json").exists());
+    assert!(&directory.join("history.json").exists());
     assert!(directory.join(MANIFEST_FILE).exists());
 
     // A second load must not re-import (flagged in meta).
@@ -391,16 +378,11 @@ fn legacy_split_json_is_imported_once_and_kept() {
         .unwrap();
     let reloaded = store.load().unwrap();
     assert_eq!(reloaded["history"], legacy["history"]);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn legacy_single_file_is_imported() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-legacy-single-test-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-legacy-single-test");
     let store = test_store(&directory);
     let mut legacy = WorkspaceStore::default_snapshot();
     legacy["history"] = json!([{ "id": "single", "at": 2, "status": 200 }]);
@@ -411,7 +393,6 @@ fn legacy_single_file_is_imported() {
     .unwrap();
     assert_eq!(store.load().unwrap()["history"], legacy["history"]);
     assert!(directory.join(LEGACY_FILE).exists());
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// A representative snapshot without credential-shaped fields: the vault
@@ -444,10 +425,7 @@ fn diff_snapshot() -> Value {
 
 #[test]
 fn repeated_save_is_a_no_op_and_single_edit_writes_one_row() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-diff-noop-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-diff-noop");
     let store = test_store(&directory);
     let mut snapshot = diff_snapshot();
     let first_writes = store.save_with_write_count(&snapshot).unwrap();
@@ -466,8 +444,6 @@ fn repeated_save_is_a_no_op_and_single_edit_writes_one_row() {
         "only the changed request row should be written"
     );
     assert_eq!(store.load().unwrap()["collections"], snapshot["collections"]);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// P0 regression: the WebView's in-memory snapshot must not silently
@@ -475,10 +451,7 @@ fn repeated_save_is_a_no_op_and_single_edit_writes_one_row() {
 /// `workspace_rev` counter, and a stale auto-save writes nothing at all.
 #[test]
 fn checked_save_detects_external_writer_and_can_be_forced_after_backup() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-rev-cas-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-rev-cas");
     let store = test_store(&directory);
     let snapshot = diff_snapshot();
     let saved = match store.save_checked(&snapshot, None, false).unwrap() {
@@ -550,15 +523,11 @@ fn checked_save_detects_external_writer_and_can_be_forced_after_backup() {
         store.load().unwrap()["collections"][0]["items"][0]["name"],
         json!("Desktop edit")
     );
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn diff_save_removes_rows_that_disappeared_from_the_snapshot() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-diff-delete-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-diff-delete");
     let store = test_store(&directory);
     let mut snapshot = diff_snapshot();
     store.save(&snapshot).unwrap();
@@ -582,16 +551,11 @@ fn diff_save_removes_rows_that_disappeared_from_the_snapshot() {
     }
     drop(conn);
     assert_eq!(store.load().unwrap()["collections"], snapshot["collections"]);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn saving_an_emptied_snapshot_still_clears_every_row() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-storage-diff-empty-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-storage-diff-empty");
     let store = test_store(&directory);
     store.save(&diff_snapshot()).unwrap();
     let mut emptied = WorkspaceStore::default_snapshot();
@@ -607,16 +571,11 @@ fn saving_an_emptied_snapshot_still_clears_every_row() {
         assert_eq!(count, 0, "{table} still has stale rows");
     }
     drop(conn);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn backup_keeps_a_real_copy_and_prunes_to_ten() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-backup-test-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-backup-test");
     let store = test_store(&directory);
     let mut snapshot = WorkspaceStore::default_snapshot();
     snapshot["history"] = json!([{ "id": "local-only", "at": 1, "status": 200 }]);
@@ -638,11 +597,31 @@ fn backup_keeps_a_real_copy_and_prunes_to_ten() {
         .filter(|entry| entry.path().is_dir())
         .count();
     assert_eq!(backups, 10);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 // ---------------------------------------------- save_rows_checked ----
+
+
+/// Seed a single folder row and return the resulting workspace revision.
+fn seed_folder(store: &WorkspaceStore) -> i64 {
+    store
+        .save_rows_checked(
+            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
+            None,
+        )
+        .unwrap();
+    store.workspace_rev().unwrap().rev
+}
+
+/// Seed a single folder row without capturing the revision.
+fn seed_folder_only(store: &WorkspaceStore) {
+    store
+        .save_rows_checked(
+            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
+            None,
+        )
+        .unwrap();
+}
 
 fn delta_request_row(id: &str, url: &str, updated_at: i64) -> Value {
     json!({
@@ -678,18 +657,9 @@ fn delta(rows: Value) -> Value {
 /// 后端若不认识该域，会抛「未知的行域: artifacts」，模板编辑全部落盘失败。
 #[test]
 fn save_rows_accepts_unified_artifacts_domain() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-artifacts-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-artifacts");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev = store.workspace_rev().unwrap().rev;
+    let rev = seed_folder(&store);
 
     let template = json!({
         "id": "tpl-code",
@@ -724,16 +694,11 @@ fn save_rows_accepts_unified_artifacts_domain() {
     let templates = snapshot["codeTemplates"].as_array().unwrap();
     assert_eq!(templates.len(), 1);
     assert_eq!(templates[0]["id"], "tpl-code");
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn save_rows_rejects_unknown_artifact_kind() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-artifact-bad-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-artifact-bad");
     let store = test_store(&directory);
     let bad = json!({
         "id": "bad-1",
@@ -747,24 +712,13 @@ fn save_rows_rejects_unknown_artifact_kind() {
         .save_rows_checked(&json!({ "rows": { "artifacts": [bad] } }), None)
         .expect_err("unknown artifact kind must be rejected");
     assert!(error.to_string().contains("未知 kind"), "{error}");
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn save_rows_upserts_changes_and_bumps_rev() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev0 = store.workspace_rev().unwrap().rev;
+    let rev0 = seed_folder(&store);
 
     let outcome = store
         .save_rows_checked(&delta(json!([delta_request_row("r1", "{{base}}/login", 100)])), Some(rev0))
@@ -789,8 +743,6 @@ fn save_rows_upserts_changes_and_bumps_rev() {
     let item = &snapshot["collections"][0]["items"][0];
     assert_eq!(item["url"], "{{base}}/logout");
     assert_eq!(item["updatedAt"], 200);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 fn count_entity_rows(store: &WorkspaceStore) -> i64 {
@@ -805,18 +757,9 @@ fn count_entity_rows(store: &WorkspaceStore) -> i64 {
 
 #[test]
 fn save_rows_conflicts_on_stale_rev() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-conflict-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-conflict");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev0 = store.workspace_rev().unwrap().rev;
+    let rev0 = seed_folder(&store);
     let outcome = store
         .save_rows_checked(&delta(json!([delta_request_row("r1", "{{base}}/login", 100)])), Some(rev0))
         .unwrap();
@@ -828,23 +771,13 @@ fn save_rows_conflicts_on_stale_rev() {
     // Conflict 时一行不写：数据保持第一次保存的内容。
     let snapshot = store.load().unwrap();
     assert_eq!(snapshot["collections"][0]["items"][0]["url"], "{{base}}/login");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn save_rows_secrets_are_sealed_and_roundtrip() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-vault-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-vault");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev0 = store.workspace_rev().unwrap().rev;
+    let rev0 = seed_folder(&store);
     let mut row = delta_request_row("r1", "{{base}}/login", 100);
     row["data"]["auth"] = json!({ "type": "bearer", "token": "super-secret-token" });
     store.save_rows_checked(&delta(json!([row])), Some(rev0)).unwrap();
@@ -866,23 +799,13 @@ fn save_rows_secrets_are_sealed_and_roundtrip() {
         snapshot["collections"][0]["items"][0]["auth"]["token"],
         "super-secret-token"
     );
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn save_rows_tombstones_and_aux_rows() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-tomb-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-tomb");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev0 = store.workspace_rev().unwrap().rev;
+    let rev0 = seed_folder(&store);
     store
         .save_rows_checked(&delta(json!([delta_request_row("r1", "{{base}}/login", 100)])), Some(rev0))
         .unwrap();
@@ -918,16 +841,11 @@ fn save_rows_tombstones_and_aux_rows() {
         .unwrap();
     let snapshot = store.load().unwrap();
     assert_eq!(snapshot["history"].as_array().unwrap().len(), 0);
-
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn save_rows_meta_upserts_only_given_keys() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-meta-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-meta");
     let store = test_store(&directory);
     let rev0 = store.workspace_rev().unwrap().rev;
     store
@@ -940,15 +858,11 @@ fn save_rows_meta_upserts_only_given_keys() {
     assert_eq!(snapshot["activeEnvironmentId"], "env-1");
     // settings 未随 meta 提供时不得被清空。
     assert!(snapshot["settings"]["timeoutSecs"].as_i64().is_some());
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn save_rows_enforces_kind_caps() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-cap-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-cap");
     let store = test_store(&directory);
     let rev = store.workspace_rev().unwrap().rev;
     let mcp_rows: Vec<Value> = (0..MAX_MCP_SERVERS)
@@ -975,25 +889,15 @@ fn save_rows_enforces_kind_caps() {
         )
         .expect_err("over-cap insert must fail");
     assert!(error.to_string().contains("上限"), "{error}");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// P0 回归：行级保存必须采用行自带的 `position`。旧实现用数组下标覆盖，
 /// 单行编辑（数组里只有一行）会把该行 position 写成 0，重开项目后顺序错乱。
 #[test]
 fn save_rows_keeps_explicit_position() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-position-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-position");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev0 = store.workspace_rev().unwrap().rev;
+    let rev0 = seed_folder(&store);
     // 两行的数组下标是 0 / 1，但业务顺序是 7 / 3：落库必须按行内字段。
     let mut first = delta_request_row("r1", "{{base}}/one", 100);
     first["position"] = json!(7);
@@ -1034,25 +938,15 @@ fn save_rows_keeps_explicit_position() {
         .map(|item| item["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, vec!["r2", "r1"]);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// P0 回归：拖拽重排的紧凑位置行只准改 position / updated_at / rev 三列，
 /// 绝不能因为没带完整实体就把 name / url / data 清空。
 #[test]
 fn save_rows_position_patch_preserves_entity_data() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-position-patch-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-position-patch");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let rev0 = store.workspace_rev().unwrap().rev;
+    let rev0 = seed_folder(&store);
     let mut first = delta_request_row("r1", "{{base}}/one", 100);
     first["name"] = json!("接口一");
     let mut second = delta_request_row("r2", "{{base}}/two", 100);
@@ -1131,16 +1025,12 @@ fn save_rows_position_patch_preserves_entity_data() {
         })
         .collect::<Vec<_>>();
     assert_eq!(positions, vec![("r2".to_string(), 0), ("r1".to_string(), 1)]);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// 位置行必须是 [id, position] 元组；缺 id 必须报错而不是静默丢行。
 #[test]
 fn save_rows_rejects_malformed_position_patch() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-position-invalid-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-position-invalid");
     let store = test_store(&directory);
     let error = store
         .save_rows_checked(
@@ -1151,7 +1041,6 @@ fn save_rows_rejects_malformed_position_patch() {
         )
         .expect_err("missing id must be rejected");
     assert!(error.to_string().contains("缺少 id"), "{error}");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// P1 回归：整份保存只删除"载荷实际提供的域"里的多余行。云同步 / 旧快照
@@ -1159,10 +1048,7 @@ fn save_rows_rejects_malformed_position_patch() {
 /// 显式空数组仍然表示"这个域被清空了"。
 #[test]
 fn full_save_preserves_domains_absent_from_payload() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-full-save-partial-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-full-save-partial");
     let store = test_store(&directory);
     let mut snapshot = diff_snapshot();
     snapshot["suites"] = json!([{ "id": "s1", "name": "冒烟", "updatedAt": 5 }]);
@@ -1193,7 +1079,6 @@ fn full_save_preserves_domains_absent_from_payload() {
     assert_eq!(count("docPages"), 0);
     // 已有集合同样保留（partial 仍提供了 collections）。
     assert_eq!(loaded["collections"][0]["id"], "c1");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// P2 回归：辅助表（history / trash / revisions / meta）没有实体行可增量
@@ -1201,18 +1086,9 @@ fn full_save_preserves_domains_absent_from_payload() {
 /// 历史/回收站会被静默漏掉。
 #[test]
 fn workspace_delta_flags_auxiliary_table_changes() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-delta-aux-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-delta-aux");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let base = store.workspace_rev().unwrap().rev;
+    let base = seed_folder(&store);
     let clean = store.workspace_delta(base).unwrap();
     assert_eq!(clean["auxChanged"], false);
     assert_eq!(clean["auxTables"].as_array().unwrap().len(), 0);
@@ -1239,24 +1115,15 @@ fn workspace_delta_flags_auxiliary_table_changes() {
     let next = payload["rev"].as_i64().unwrap();
     let after = store.workspace_delta(next).unwrap();
     assert_eq!(after["auxChanged"], false);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 /// P3 回归：行级保存同样受"工作区上限"约束，超限必须回滚（行没落库、
 /// 版本号不动），而不是悄悄把库撑大或退化成权限错误。
 #[test]
 fn save_rows_enforces_workspace_size_limit() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-save-rows-size-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-save-rows-size");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
+    seed_folder_only(&store);
     // 上限只比当前物理占用高 64 KiB：下一次写入必然越过。
     let used = store
         .with_conn(|conn| live_storage_bytes(conn))
@@ -1294,7 +1161,6 @@ fn save_rows_enforces_workspace_size_limit() {
     store
         .save_rows_checked(&json!({}), Some(rev))
         .expect("不增加占用的保存不应被容量门禁拦住");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 // ---------------------------------------------- external delta read ----
@@ -1334,17 +1200,9 @@ fn external_write(store: &WorkspaceStore, entity_id: &str, url: &str) -> i64 {
 
 #[test]
 fn workspace_delta_returns_only_rows_changed_after_rev() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-delta-read-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-delta-read");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
+    seed_folder_only(&store);
     store
         .save_rows_checked(&delta(json!([delta_request_row("r1", "{{base}}/a", 100)])), None)
         .unwrap();
@@ -1368,38 +1226,24 @@ fn workspace_delta_returns_only_rows_changed_after_rev() {
     // 再次按新基线读取：没有新变化。
     let after = store.workspace_delta(rev).unwrap();
     assert_eq!(after["entries"].as_array().unwrap().len(), 0);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn workspace_delta_signals_reset_when_revision_is_ahead() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-delta-reset-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-delta-reset");
     let store = test_store(&directory);
     store.save(&WorkspaceStore::default_snapshot()).unwrap();
     let rev = store.workspace_rev().unwrap().rev;
     let payload = store.workspace_delta(rev + 10).unwrap();
     assert_eq!(payload["reset"], true);
     assert_eq!(payload["rev"], rev);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn workspace_delta_exposes_tombstones_and_decrypts_secrets() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-delta-tomb-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-delta-tomb");
     let store = test_store(&directory);
-    store
-        .save_rows_checked(
-            &json!({ "rows": { "folders": [delta_folder_row("c1", 0)] } }),
-            None,
-        )
-        .unwrap();
-    let base = store.workspace_rev().unwrap().rev;
+    let base = seed_folder(&store);
     let mut row = delta_request_row("r1", "{{base}}/login", 100);
     row["data"]["auth"] = json!({ "type": "bearer", "token": "delta-secret" });
     store.save_rows_checked(&delta(json!([row])), Some(base)).unwrap();
@@ -1431,19 +1275,15 @@ fn workspace_delta_exposes_tombstones_and_decrypts_secrets() {
     assert_eq!(tombstone["domain"], "requests");
     assert_eq!(tombstone["tombstone"]["kind"], "request");
     assert_eq!(tombstone["tombstone"]["id"], "r2");
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn legacy_entity_table_gets_rev_column_backfilled() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-delta-migration-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-delta-migration");
     fs::create_dir_all(&directory).unwrap();
-    let db = directory.join(DB_FILE);
+    let db = &directory.join(DB_FILE);
     {
-        let conn = Connection::open(&db).unwrap();
+        let conn = Connection::open(db).unwrap();
         // 升级前真实表结构：没有 rev 列，而 workspace_rev 已领先。
         conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -1472,15 +1312,11 @@ fn legacy_entity_table_gets_rev_column_backfilled() {
     let empty = store.workspace_delta(7).unwrap();
     assert_eq!(empty["rev"], 7);
     assert_eq!(empty["entries"].as_array().unwrap().len(), 0);
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn legacy_case_rows_drop_transient_collection_cache_on_read() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-case-cache-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-case-cache");
     let store = test_store(&directory);
     let _ = store.workspace_rev().unwrap().rev;
     store
@@ -1524,15 +1360,11 @@ fn legacy_case_rows_drop_transient_collection_cache_on_read() {
         .find(|entry| entry["item"]["id"] == "case-legacy")
         .expect("case row must appear in the delta");
     assert!(entry["item"]["request"].get("__collection").is_none());
-    let _ = fs::remove_dir_all(&directory);
 }
 
 #[test]
 fn get_entity_reads_one_decrypted_row_with_derived_fields() {
-    let directory = std::env::temp_dir().join(format!(
-        "reqora-get-entity-{}",
-        crate::logging::now_millis()
-    ));
+    let directory = TestDir::new("reqora-get-entity");
     let store = test_store(&directory);
     let mut row = delta_request_row("r-detail", "{{base}}/detail", 400);
     row["folderPath"] = json!("分组/子目录");
@@ -1550,5 +1382,4 @@ fn get_entity_reads_one_decrypted_row_with_derived_fields() {
         store.get_entity("request", "missing").is_err(),
         "不存在的实体必须报错而不是返回空壳"
     );
-    let _ = fs::remove_dir_all(&directory);
 }

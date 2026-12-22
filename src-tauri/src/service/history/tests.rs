@@ -108,23 +108,12 @@ fn list_filters_by_kind_project_and_encrypted_text() {
     history.append(&case_record).unwrap();
     history.append(&record("run-3", "scenario", "下单流程")).unwrap();
 
-    let all = history.list(&ListQuery {
-        scope: "all".into(),
-        project_id: None,
-        kind: None,
-        search: None,
-        limit: 50,
-        cursor: None,
-    }).unwrap();
+    let all = history.list(&paged_query(50, None)).unwrap();
     assert_eq!(all.len(), 3);
 
     let only_cases = history.list(&ListQuery {
-        scope: "all".into(),
-        project_id: None,
         kind: Some("case".into()),
-        search: None,
-        limit: 50,
-        cursor: None,
+        ..paged_query(50, None)
     }).unwrap();
     assert_eq!(only_cases.len(), 1);
     assert_eq!(only_cases[0]["id"].as_str(), Some("run-2"));
@@ -132,22 +121,15 @@ fn list_filters_by_kind_project_and_encrypted_text() {
     let project_a = history.list(&ListQuery {
         scope: "project".into(),
         project_id: Some("project-a".into()),
-        kind: None,
-        search: None,
-        limit: 50,
-        cursor: None,
+        ..paged_query(50, None)
     }).unwrap();
     assert_eq!(project_a.len(), 2);
 
     // name lives only inside the envelope, so this proves search happens
     // after decryption rather than in SQL.
     let found = history.list(&ListQuery {
-        scope: "all".into(),
-        project_id: None,
-        kind: None,
         search: Some("下单".into()),
-        limit: 50,
-        cursor: None,
+        ..paged_query(50, None)
     }).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["id"].as_str(), Some("run-3"));
@@ -271,12 +253,8 @@ fn benchmark_runs_round_trip_with_aggregate_metrics() {
 
     let listed = history
         .list(&ListQuery {
-            scope: "all".into(),
-            project_id: None,
             kind: Some("benchmark".into()),
-            search: None,
-            limit: 50,
-            cursor: None,
+            ..paged_query(50, None)
         })
         .unwrap();
     assert_eq!(listed.len(), 1);

@@ -18,6 +18,27 @@ const HELLO_PROTO: &str = r#"
     }
 "#;
 
+fn invoke_spec(
+    descriptor_id: String,
+    address: impl Into<String>,
+    service: &str,
+    method: &str,
+    message_json: &str,
+    timeout_ms: u64,
+) -> GrpcInvokeSpec {
+    GrpcInvokeSpec {
+        descriptor_id,
+        address: address.into(),
+        service: service.into(),
+        method: method.into(),
+        message_json: message_json.into(),
+        headers: BTreeMap::new(),
+        timeout_ms: Some(timeout_ms),
+        verify_tls: None,
+        ca_pem: None,
+    }
+}
+
 fn manager_with_proto() -> (GrpcManager, String) {
     // Parallel tests can start in the same millisecond and then both write
     // the same demo.proto (PermissionDenied on Windows). Make the temp dir
@@ -150,16 +171,8 @@ fn tls_options_default_to_secure_and_flow_through_specs() {
 async fn invoke_rejects_unknown_pool_service_method_and_client_streaming() {
     use futures_util::FutureExt;
     let (manager, descriptor_id) = manager_with_proto();
-    let spec = |service: &str, method: &str| GrpcInvokeSpec {
-        descriptor_id: descriptor_id.clone(),
-        address: "127.0.0.1:1".into(),
-        service: service.into(),
-        method: method.into(),
-        message_json: "{}".into(),
-        headers: BTreeMap::new(),
-        timeout_ms: Some(500),
-        verify_tls: None,
-        ca_pem: None,
+    let spec = |service: &str, method: &str| {
+        invoke_spec(descriptor_id.clone(), "127.0.0.1:1", service, method, "{}", 500)
     };
     let error = manager
         .invoke(spec("demo.v1.Nope", "Ping"))
@@ -186,17 +199,7 @@ async fn invoke_rejects_unknown_pool_service_method_and_client_streaming() {
 #[tokio::test]
 async fn invoke_fails_to_connect_and_reports_timeout() {
     let (manager, descriptor_id) = manager_with_proto();
-    let spec = GrpcInvokeSpec {
-        descriptor_id,
-        address: "127.0.0.1:1".into(),
-        service: "demo.v1.Demo".into(),
-        method: "Ping".into(),
-        message_json: r#"{"text": "hi"}"#.into(),
-        headers: BTreeMap::new(),
-        timeout_ms: Some(800),
-        verify_tls: None,
-        ca_pem: None,
-    };
+    let spec = invoke_spec(descriptor_id, "127.0.0.1:1", "demo.v1.Demo", "Ping", r#"{"text": "hi"}"#, 800);
     let error = manager.invoke(spec).await.unwrap_err();
     assert!(
         error.contains("连接失败") || error.contains("超时"),
@@ -218,17 +221,7 @@ async fn unary_and_streaming_roundtrip() {
     let server_task = tokio::spawn(serve_demo(listener, pool));
 
     // Unary.
-    let unary = GrpcInvokeSpec {
-        descriptor_id: descriptor_id.clone(),
-        address: format!("{address}"),
-        service: "demo.v1.Demo".into(),
-        method: "Ping".into(),
-        message_json: r#"{"text": "e2e"}"#.into(),
-        headers: BTreeMap::new(),
-        timeout_ms: Some(5000),
-        verify_tls: None,
-        ca_pem: None,
-    };
+    let unary = invoke_spec(descriptor_id.clone(), format!("{address}"), "demo.v1.Demo", "Ping", r#"{"text": "e2e"}"#, 5000);
     let result = manager.invoke(unary).await.expect("unary invoke");
     assert_eq!(result.status, "OK");
     assert_eq!(result.responses.len(), 1);
@@ -238,17 +231,7 @@ async fn unary_and_streaming_roundtrip() {
     );
 
     // Server streaming.
-    let stream = GrpcInvokeSpec {
-        descriptor_id: descriptor_id.clone(),
-        address: format!("{address}"),
-        service: "demo.v1.Demo".into(),
-        method: "Stream".into(),
-        message_json: r#"{"from": 5}"#.into(),
-        headers: BTreeMap::new(),
-        timeout_ms: Some(5000),
-        verify_tls: None,
-        ca_pem: None,
-    };
+    let stream = invoke_spec(descriptor_id.clone(), format!("{address}"), "demo.v1.Demo", "Stream", r#"{"from": 5}"#, 5000);
     let result = manager.invoke(stream).await.expect("streaming invoke");
     assert_eq!(result.status, "OK");
     assert_eq!(result.responses.len(), 2);
@@ -445,17 +428,7 @@ async fn reflection_roundtrip_and_invoke() {
     assert!(service.methods[0].path == "/demo.v1.Demo/Ping");
 
     // The reflected descriptor_id works for real invocation.
-    let invoke = GrpcInvokeSpec {
-        descriptor_id: schema.descriptor_id,
-        address: format!("{address}"),
-        service: "demo.v1.Demo".into(),
-        method: "Ping".into(),
-        message_json: r#"{"text": "ref"}"#.into(),
-        headers: BTreeMap::new(),
-        timeout_ms: Some(5000),
-        verify_tls: None,
-        ca_pem: None,
-    };
+    let invoke = invoke_spec(schema.descriptor_id, format!("{address}"), "demo.v1.Demo", "Ping", r#"{"text": "ref"}"#, 5000);
     let result = manager.invoke(invoke).await.expect("invoke");
     assert_eq!(result.status, "OK");
     assert_eq!(

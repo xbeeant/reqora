@@ -703,20 +703,22 @@ mod keychain_tests {
     }
 
     /// 状态化 keychain：初始为空，write 存入，read 读回（可模拟真实读写）。
+    fn runner_from_store(store: Rc<RefCell<Option<Vec<u8>>>>) -> impl KeychainRunner {
+        let s1 = store.clone();
+        let s2 = store;
+        mock(
+            move || s1.borrow().clone(),
+            move |key| {
+                *s2.borrow_mut() = Some(key.to_vec());
+                true
+            },
+        )
+    }
+
     fn stateful_keychain() -> (Rc<RefCell<Option<Vec<u8>>>>, impl KeychainRunner) {
         let store: Rc<RefCell<Option<Vec<u8>>>> = Rc::new(RefCell::new(None));
-        let s1 = store.clone();
-        let s2 = store.clone();
-        (
-            store,
-            mock(
-                move || s1.borrow().clone(),
-                move |key| {
-                    *s2.borrow_mut() = Some(key.to_vec());
-                    true
-                },
-            ),
-        )
+        let runner = runner_from_store(store.clone());
+        (store, runner)
     }
 
     fn key_id(bytes: &[u8]) -> String {
@@ -761,15 +763,7 @@ mod keychain_tests {
         assert!(!path.exists(), "读回一致后必须删除旧文件");
 
         // 删掉文件后再次解析，只能从 keychain 取回同一把密钥；旧信封仍可解密。
-        let s1 = store.clone();
-        let s2 = store;
-        let runner2 = mock(
-            move || s1.borrow().clone(),
-            move |k| {
-                *s2.borrow_mut() = Some(k.to_vec());
-                true
-            },
-        );
+        let runner2 = runner_from_store(store);
         let again = Vault::open_or_create_with(&path, &runner2).unwrap();
         assert_eq!(again.key_id, key_id(&file_key), "删文件后仍能从 keychain 恢复");
         let sealed = Vault::from_bytes(&file_key)

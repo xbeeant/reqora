@@ -254,10 +254,15 @@ mod tests {
         store.capture(url, &values);
     }
 
+    fn store_with(url: &str, set_cookies: &[&str]) -> CookieStore {
+        let mut store = CookieStore::default();
+        capture(&mut store, url, set_cookies);
+        store
+    }
+
     #[test]
     fn captures_and_sends_back_basic_cookie() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/login", &["sid=abc123; Path=/"]);
+        let store = store_with("http://a.test/login", &["sid=abc123; Path=/"]);
         assert_eq!(
             store.cookie_header("http://a.test/dashboard").as_deref(),
             Some("sid=abc123")
@@ -266,16 +271,14 @@ mod tests {
 
     #[test]
     fn host_only_cookie_does_not_match_subdomains() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["sid=1"]);
+        let store = store_with("http://a.test/x", &["sid=1"]);
         assert!(store.cookie_header("http://a.test/y").is_some());
         assert!(store.cookie_header("http://www.a.test/y").is_none());
     }
 
     #[test]
     fn domain_attribute_matches_subdomains() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["sid=1; Domain=a.test"]);
+        let store = store_with("http://a.test/x", &["sid=1; Domain=a.test"]);
         assert_eq!(
             store.cookie_header("http://api.a.test/y").as_deref(),
             Some("sid=1")
@@ -284,16 +287,14 @@ mod tests {
 
     #[test]
     fn foreign_domain_attribute_is_ignored() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["sid=1; Domain=evil.test"]);
+        let store = store_with("http://a.test/x", &["sid=1; Domain=evil.test"]);
         assert_eq!(store.list().len(), 0);
         assert!(store.cookie_header("http://evil.test/y").is_none());
     }
 
     #[test]
     fn default_path_is_the_request_directory() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/api/v1/login", &["sid=1"]);
+        let store = store_with("http://a.test/api/v1/login", &["sid=1"]);
         // Same directory subtree matches…
         assert!(store.cookie_header("http://a.test/api/v1/me").is_some());
         // …the parent does not.
@@ -310,8 +311,7 @@ mod tests {
 
     #[test]
     fn max_age_expiry_drops_the_cookie() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["gone=1; Max-Age=1"]);
+        let mut store = store_with("http://a.test/x", &["gone=1; Max-Age=1"]);
         assert!(store.cookie_header("http://a.test/x").is_some());
         // Force-expire by rewriting the timestamp into the past.
         store.cookies[0].expires_at_ms = Some(now_ms().saturating_sub(1));
@@ -322,24 +322,21 @@ mod tests {
 
     #[test]
     fn max_age_zero_discards_immediately() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["kept=1"]);
+        let mut store = store_with("http://a.test/x", &["kept=1"]);
         capture(&mut store, "http://a.test/x", &["kept=; Max-Age=0"]);
         assert_eq!(store.list().len(), 0);
     }
 
     #[test]
     fn secure_cookie_never_travels_over_http() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "https://a.test/x", &["tok=1; Secure"]);
+        let store = store_with("https://a.test/x", &["tok=1; Secure"]);
         assert!(store.cookie_header("https://a.test/y").is_some());
         assert!(store.cookie_header("http://a.test/y").is_none());
     }
 
     #[test]
     fn same_name_replaces_older_value() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["sid=old; Path=/"]);
+        let mut store = store_with("http://a.test/x", &["sid=old; Path=/"]);
         capture(&mut store, "http://a.test/y", &["sid=new; Path=/"]);
         assert_eq!(store.list().len(), 1);
         assert_eq!(
@@ -363,8 +360,7 @@ mod tests {
 
     #[test]
     fn clear_all_empties_the_store() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["a=1"]);
+        let mut store = store_with("http://a.test/x", &["a=1"]);
         store.clear_all();
         assert!(store.list().is_empty());
         assert!(store.cookie_header("http://a.test/y").is_none());
@@ -372,8 +368,7 @@ mod tests {
 
     #[test]
     fn malformed_set_cookie_is_skipped() {
-        let mut store = CookieStore::default();
-        capture(&mut store, "http://a.test/x", &["", "novalue", "=novar", "ok=1"]);
+        let store = store_with("http://a.test/x", &["", "novalue", "=novar", "ok=1"]);
         assert_eq!(store.list().len(), 1);
         assert_eq!(store.list()[0].name, "ok");
     }
