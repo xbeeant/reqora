@@ -99,6 +99,8 @@ pub struct WorkspaceSnapshot {
     pub selected_doc: Option<String>,
     pub batch_result: Option<Value>,
     pub revision_diff: Option<Value>,
+    /// Decrypted pairwise history comparison (baseline/target response diff).
+    pub history_diff: Option<Value>,
     pub ai_result: Option<Value>,
     pub settings_tab: String,
     pub find_query: String,
@@ -168,6 +170,7 @@ impl Default for WorkspaceSnapshot {
             selected_doc: None,
             batch_result: None,
             revision_diff: None,
+            history_diff: None,
             ai_result: None,
             settings_tab: "request".into(),
             find_query: String::new(),
@@ -453,6 +456,7 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     state.history_detail = result.history_detail.clone();
     state.history_stats = result.history_stats.clone();
     state.history_next_cursor = result.history_next_cursor.clone();
+    state.history_diff = result.history_diff.clone();
     if result.logs.len() >= state.logs.len() {
         state.logs = result.logs.clone();
     }
@@ -900,10 +904,31 @@ fn push_revision(state: &mut WorkspaceSnapshot, request_id: &str, old_item: &Val
         return;
     }
     ensure_arrays(&mut state.snapshot);
+    let id = format!("rev-{}-{}", state.generation, now_ms());
+    let (parent_id, root_id) = state
+        .snapshot
+        .get("revisions")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(request_id))
+        .and_then(Value::as_array)
+        .and_then(|list| list.last())
+        .map(|last| {
+            let parent = last.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let root = last
+                .get("rootId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| parent.clone());
+            (parent, root)
+        })
+        .unwrap_or_else(|| (String::new(), id.clone()));
     let revision = json!({
-        "id": format!("rev-{}-{}", state.generation, now_ms()),
+        "id": id,
         "requestId": request_id,
         "at": now_ms(),
+        "parentId": parent_id,
+        "rootId": root_id,
         "snapshot": old_item,
     });
     if let Some(map) = state.snapshot.get_mut("revisions").and_then(Value::as_object_mut) {
@@ -939,6 +964,60 @@ pub(crate) fn revisions_for(snapshot: &Value, request_id: &str) -> Vec<Value> {
         }
     }
     out
+}
+
+/// Tree display order/depth for one request's revisions. Revisions are
+/// stored oldest-first with a `parentId` chain; newest revisions sit at the
+/// top of the UI tree and children indent one level per parent hop.
+pub(crate) fn revision_tree(revisions: &[Value]) -> Vec<(Value, usize)> {
+    let ids: std::collections::HashSet<&str> = revisions
+        .iter()
+        .filter_map(|rev| rev.get("id").and_then(Value::as_str))
+        .collect();
+    revisions
+        .iter()
+        .rev()
+        .map(|rev| {
+            let mut depth = 0usize;
+            let mut parent = rev.get("parentId").and_then(Value::as_str).unwrap_or_default();
+            let mut seen = std::collections::HashSet::new();
+            while !parent.is_empty() && depth < 8 && seen.insert(parent) {
+                if !ids.contains(parent) {
+                    break;
+                }
+                depth += 1;
+                parent = revisions
+                    .iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(parent))
+                    .and_then(|item| item.get("parentId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+            }
+            (rev.clone(), depth)
+        })
+        .collect()
+}
+
+/// Current saved request for a revision owner, falling back to the active
+/// draft when the request no longer exists in a collection.
+pub(crate) fn revision_current(snapshot: &Value, draft: &Value, request_id: &str) -> Value {
+    find_request(snapshot, request_id)
+        .cloned()
+        .unwrap_or_else(|| draft.clone())
+}
+
+/// Which revision (if any) is the chain root for a node.
+pub(crate) fn revision_root_id<'a>(rev: &'a Value, revisions: &'a [Value]) -> &'a str {
+    let id = rev.get("id").and_then(Value::as_str).unwrap_or_default();
+    let mut root = rev
+        .get("rootId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(id);
+    if !revisions.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(root)) {
+        root = id;
+    }
+    root
 }
 
 fn find_revision(snapshot: &Value, revision_id: &str) -> Option<(String, Value)> {
@@ -2259,11 +2338,18 @@ fn apply_revision_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             state.modal.clear();
         }
         "compare" => {
-            if let Some((_, revision)) = find_revision(&state.snapshot, &id) {
+            if let Some((owner, revision)) = find_revision(&state.snapshot, &id) {
+                let snapshot = revision.get("snapshot").cloned().unwrap_or(Value::Null);
+                let current = revision_current(&state.snapshot, &state.draft, &owner);
+                let changes = crate::diff::revision_diff(&current, &snapshot);
                 state.revision_diff = Some(json!({
-                    "revision": revision.get("snapshot").cloned().unwrap_or(Value::Null),
-                    "current": state.draft,
+                    "revision": snapshot,
+                    "current": current,
                     "at": revision.get("at").cloned().unwrap_or(Value::Null),
+                    "revisionId": revision.get("id").cloned().unwrap_or(Value::Null),
+                    "parentId": revision.get("parentId").cloned().unwrap_or(Value::Null),
+                    "rootId": revision.get("rootId").cloned().unwrap_or(Value::Null),
+                    "changes": changes,
                 }));
                 state.modal = "revision-diff".into();
             }
@@ -3176,12 +3262,65 @@ async fn apply_history_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 Err(error) => state.error = Some(error),
             }
         }
+        "compare" => {
+            let baseline_id = payload.get("baselineId").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            let target_id = payload.get("targetId").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            if baseline_id.is_empty() || target_id.is_empty() {
+                state.error = Some("请选择用于对比的基线与目标历史记录".into());
+                return;
+            }
+            if baseline_id == target_id {
+                state.error = Some("基线与目标不能是同一条历史记录".into());
+                return;
+            }
+            let baseline = crate::engine::history_get(&baseline_id);
+            let target = crate::engine::history_get(&target_id);
+            match (baseline, target) {
+                (Ok(baseline), Ok(target)) => {
+                    let comparison = crate::diff::compare_responses(
+                        baseline.get("response"),
+                        target.get("response"),
+                    );
+                    let Some(comparison) = comparison else {
+                        state.error = Some("所选记录缺少可对比的响应数据".into());
+                        return;
+                    };
+                    let label = |value: &Value| -> String {
+                        let name = value.get("name").and_then(Value::as_str)
+                            .or_else(|| value.get("subjectName").and_then(Value::as_str))
+                            .unwrap_or("历史记录");
+                        let at = value.get("at").and_then(Value::as_u64).unwrap_or(0);
+                        format!("{name} · {at}")
+                    };
+                    state.history_diff = Some(json!({
+                        "baselineId": baseline_id,
+                        "targetId": target_id,
+                        "baselineLabel": label(&baseline),
+                        "targetLabel": label(&target),
+                        "baselineAt": baseline.get("at").cloned().unwrap_or(Value::Null),
+                        "targetAt": target.get("at").cloned().unwrap_or(Value::Null),
+                        "comparison": comparison.to_value(),
+                        "comparedAt": now_ms(),
+                    }));
+                    state.modal.clear();
+                }
+                (Err(error), _) | (_, Err(error)) => state.error = Some(error),
+            }
+        }
+        "clear-compare" => {
+            state.history_diff = None;
+        }
         "delete" => {
             match crate::engine::history_delete(&id) {
                 Ok(()) => {
                     state.history_items.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
                     if state.history_detail.as_ref().and_then(|d| d.get("id")).and_then(Value::as_str) == Some(id.as_str()) {
                         state.history_detail = None;
+                    }
+                    if let Some(diff) = &state.history_diff
+                        && (diff.get("baselineId").and_then(Value::as_str) == Some(id.as_str())
+                            || diff.get("targetId").and_then(Value::as_str) == Some(id.as_str())) {
+                        state.history_diff = None;
                     }
                     toast(state, "warn", "历史记录已删除");
                 }
@@ -3193,6 +3332,7 @@ async fn apply_history_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 Ok(count) => {
                     state.history_items.clear();
                     state.history_detail = None;
+                    state.history_diff = None;
                     state.history_next_cursor = None;
                     state.snapshot["history"] = json!([]);
                     state_toast_and_log(state, "ok", format!("已清空 {count} 条历史记录"));

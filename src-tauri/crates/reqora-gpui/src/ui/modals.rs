@@ -788,26 +788,120 @@ fn revision_diff_body(cx: &Cx<'_>) -> Div {
     };
     let rev = diff.get("revision").cloned().unwrap_or(Value::Null);
     let cur = diff.get("current").cloned().unwrap_or(Value::Null);
+    let changes = diff.get("changes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut change_col = div().flex().flex_col().gap(px(1.));
+    if changes.is_empty() {
+        change_col = change_col.child(label("内容指纹一致，无行为字段变化", 10., p.ink_faint));
+    } else {
+        for change in changes {
+            let text = change.as_str().unwrap_or_default();
+            if !text.is_empty() {
+                change_col = change_col.child(label(format!("• {text}"), 10., p.ink_soft));
+            }
+        }
+    }
     let mut rows = div().flex().flex_col().gap(px(3.));
-    for key in ["method", "url", "name", "headers", "query", "body", "auth", "assertions"] {
+    for key in ["protocol", "method", "url", "headers", "query", "body", "auth", "preScript", "postScript", "assertions", "stream"] {
         let old_v = rev.get(key).cloned().unwrap_or(Value::Null);
         let new_v = cur.get(key).cloned().unwrap_or(Value::Null);
         if old_v == new_v { continue; }
+        let old_text = match &old_v {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        let new_text = match &new_v {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
         rows = rows.child(div().flex().flex_col().gap(px(1.)).px(px(6.)).py(px(4.)).rounded(px(5.)).bg(p.surface_muted)
             .child(label(key.to_string(), 10., p.ink_soft))
-            .child(mono(format!("- {}", old_v), 9.5, p.danger))
-            .child(mono(format!("+ {}", new_v), 9.5, p.ok)));
+            .child(mono(format!("- {old_text}"), 9.5, p.danger))
+            .child(mono(format!("+ {new_text}"), 9.5, p.ok)));
     }
-    let revision_id = rev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let revision_id = diff.get("revisionId").and_then(Value::as_str).unwrap_or_default().to_string();
+    let at = diff.get("at").and_then(Value::as_u64).unwrap_or(0);
+    let lineage = if at > 0 {
+        format!("旧修订 {} · 记录于 {} ms", if revision_id.is_empty() { "—" } else { revision_id.as_str() }, at)
+    } else {
+        "旧修订".to_string()
+    };
     div().flex().flex_col().gap(px(6.))
         .child(div().flex().items_center().gap(px(5.))
                 .child(label("旧修订", 11., p.ink_soft))
                 .child(super::widgets::icon(IconName::ArrowRight, 10., p.ink_faint))
-                .child(label("当前草稿", 11., p.ink_soft)))
-        .child(div().h(px(260.)).scroll_y().child(rows))
+                .child(label("当前保存版本", 11., p.ink_soft))
+                .child(label(lineage, 9., p.ink_faint)))
+        .child(label("变更摘要（对照 Web RevisionList）", 10.5, p.ink_soft))
+        .child(div().rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted).p(px(6.)).child(change_col))
+        .child(div().h(px(240.)).scroll_y().child(rows))
         .child(row_actions(cx, div().child(primary_button(cx, "revision-restore-from-diff", "恢复此修订", move || {
             Intent::RevisionOp(json!({ "op": "restore", "id": revision_id.clone() }))
         }))))
+}
+
+fn history_compare_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let baseline = m(cx, "history.compare.baseline");
+    let target = m(cx, "history.compare.target");
+    let items = cx.snap.history_items.clone();
+    let mut col = div().flex().flex_col().gap(px(5.));
+    if items.len() < 2 {
+        return col.child(empty_state("至少需要两条历史记录", "发送请求或运行用例/场景后，可在此选择基线与目标响应做对比", cx.mode));
+    }
+    col = col.child(div().flex().items_center().gap(px(8.)).flex_wrap()
+        .child(pill("基线", p.brand[6], p.brand[0]))
+        .child(label(if baseline.is_empty() { "未选择".to_string() } else { baseline.chars().take(28).collect() }, 10., p.ink_soft))
+        .child(label("→", 10., p.ink_faint))
+        .child(pill("目标", p.ok, p.ok_soft))
+        .child(label(if target.is_empty() { "未选择".to_string() } else { target.chars().take(28).collect() }, 10., p.ink_soft)));
+    let mut list = div().flex().flex_col().gap(px(3.));
+    for item in &items {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = item.get("name").and_then(Value::as_str)
+            .or_else(|| item.get("subjectName").and_then(Value::as_str))
+            .unwrap_or("历史记录").to_string();
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("api").to_string();
+        let status = item.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let at = item.get("at").and_then(Value::as_u64).unwrap_or(0);
+        let time_ms = item.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+        let is_baseline = baseline == id;
+        let is_target = target == id;
+        let base_id = id.clone();
+        list = list.child(div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.))
+            .border_1().border_color(if is_baseline || is_target { p.brand[3] } else { p.border })
+            .bg(if is_baseline { p.brand[0] } else if is_target { p.ok_soft } else { p.surface_muted })
+            .child(pill(kind, p.brand[6], p.brand[0]))
+            .child(label(name, 10.5, p.ink))
+            .child(label(format!("#{} · {} · {}ms", fmt_time(at), if status > 0 { format!("{status}") } else { "ERR".into() }, time_ms), 9.5, p.ink_faint))
+            .child(div().ml_auto().flex().items_center().gap(px(4.))
+                .child(small_select_action(cx, "设为基线", is_baseline, "history.compare.baseline", base_id))
+                .child(small_select_action(cx, "设为目标", is_target, "history.compare.target", id))));
+    }
+    let base_for_compare = baseline;
+    let target_for_compare = target;
+    col = col.child(div().max_h(px(300.)).scroll_y().child(list))
+        .child(row_actions(cx, div().child(primary_button(cx, "history-compare-run", "对比响应", move || {
+            Intent::HistoryOp(json!({
+                "op": "compare", "baselineId": base_for_compare.clone(), "targetId": target_for_compare.clone(),
+            }))
+        }))));
+    col
+}
+
+fn small_select_action(cx: &Cx<'_>, text: &str, active: bool, key: &'static str, value: String) -> Div {
+    let p = palette(cx.mode);
+    clickable(cx,
+        div().px(px(6.)).py(px(3.)).rounded(px(4.))
+            .border_1().border_color(if active { p.brand[4] } else { p.border })
+            .bg(if active { p.brand[0] } else { p.surface })
+            .child(label(text.to_string(), 9.5, if active { p.brand[6] } else { p.ink_soft })),
+        move || Intent::SetModalField(key.into(), value.clone()))
+}
+
+fn fmt_time(ms: u64) -> String {
+    if ms == 0 { return "-".into(); }
+    let total_seconds = ms / 1000;
+    format!("{:02}:{:02}:{:02}", (total_seconds / 3600) % 24, (total_seconds / 60) % 60, total_seconds % 60)
 }
 
 fn mock_rule_body(cx: &Cx<'_>) -> Div {
@@ -1215,6 +1309,7 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "doc-create" => ("新建文档", "创建 Markdown 文档页", 620., doc_create_body(cx)),
         "confirm-delete-doc" => ("删除文档", "删除后站点不再包含此页", 520., confirm_delete_doc_body(cx)),
         "revision-diff" => ("修订比较", "旧修订与当前草稿的差异", 660., revision_diff_body(cx)),
+        "history-compare" => ("历史响应对比", "选择基线与目标记录，对比状态、耗时、大小、响应头、响应体与 JSON 字段（仅本机解密）", 700., history_compare_body(cx)),
         "mock-rule" => ("Mock 规则", "规则按顺序匹配方法 + 路径，命中返回响应", 640., mock_rule_body(cx)),
         "ai-generate" => ("AI 生成请求", "由自然语言生成请求草稿，应用前可确认", 640., ai_generate_body(cx)),
         "project-switcher" => ("项目切换", "本机项目目录隔离，切换会重新加载工作区", 600., project_switcher_body(cx)),

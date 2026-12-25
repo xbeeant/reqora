@@ -118,6 +118,96 @@ fn docs_page(cx: &Cx<'_>) -> Div {
     col
 }
 
+fn signed(delta: i64) -> String {
+    if delta >= 0 { format!("+{delta}") } else { delta.to_string() }
+}
+
+fn diff_lines_block(result: &Value, p: &crate::theme::Palette) -> Div {
+    let lines = result.get("lines").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut col = div().flex().flex_col();
+    if lines.is_empty() {
+        return col.child(label("无变化", 10., p.ink_faint));
+    }
+    for line in lines.iter().take(240) {
+        let kind = line.get("kind").and_then(Value::as_str).unwrap_or("context");
+        let (prefix, color, bg) = match kind {
+            "add" => ("+", p.ok, p.ok_soft),
+            "remove" => ("-", p.danger, p.danger_soft),
+            _ => (" ", p.ink_faint, p.surface_muted),
+        };
+        let no = if kind == "remove" {
+            line.get("oldLine").and_then(Value::as_u64).unwrap_or(0)
+        } else {
+            line.get("newLine").and_then(Value::as_u64).unwrap_or(0)
+        };
+        col = col.child(div().flex().items_start().gap(px(4.)).px(px(4.)).bg(bg)
+            .child(label(format!("{no:>4}"), 9., p.ink_faint))
+            .child(label(prefix, 9.5, color))
+            .child(mono(line.get("text").and_then(Value::as_str).unwrap_or("").to_string(), 9.5, color)));
+    }
+    if lines.len() > 240 {
+        col = col.child(label(format!("仅显示前 240 行（共 {} 行）", lines.len()), 9.5, p.ink_faint));
+    }
+    col
+}
+
+/// Pairwise history response comparison panel (decrypted, local-only records).
+pub fn history_diff_panel(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let Some(diff) = cx.snap.history_diff.clone() else {
+        return div();
+    };
+    let cmp = diff.get("comparison").cloned().unwrap_or(Value::Null);
+    let status_before = cmp.get("statusBefore").and_then(Value::as_u64);
+    let status_after = cmp.get("statusAfter").and_then(Value::as_u64);
+    let status_changed = cmp.get("statusChanged").and_then(Value::as_bool).unwrap_or(false);
+    let time_delta = cmp.get("timeDeltaMs").and_then(Value::as_i64).unwrap_or(0);
+    let size_delta = cmp.get("sizeDelta").and_then(Value::as_i64).unwrap_or(0);
+    let mode = cmp.get("mode").and_then(Value::as_str).unwrap_or("text");
+    let truncated = cmp.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+    let status_text = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "ERR".into());
+    let fields = cmp.get("fields").and_then(Value::as_array).cloned().unwrap_or_default();
+    let headers = cmp.get("headers").cloned().unwrap_or(Value::Null);
+    let body = cmp.get("body").cloned().unwrap_or(Value::Null);
+    let mut col = div().flex().flex_col().gap(px(4.)).p(px(8.)).rounded(px(7.))
+        .border_1().border_color(p.border).bg(p.surface_muted)
+        .child(div().flex().items_center().gap(px(6.)).flex_wrap()
+            .child(label("响应对比", 11., p.ink_soft))
+            .child(label(diff.get("baselineLabel").and_then(Value::as_str).unwrap_or("基线").to_string(), 9.5, p.ink_faint))
+            .child(label("→", 10., p.ink_faint))
+            .child(label(diff.get("targetLabel").and_then(Value::as_str).unwrap_or("目标").to_string(), 9.5, p.ink_faint))
+            .child(pill(format!("{} → {}", status_text(status_before), status_text(status_after)),
+                if status_changed { p.danger } else { p.ok }, if status_changed { p.danger_soft } else { p.ok_soft }))
+            .child(pill(format!("耗时 {}", signed(time_delta)), if time_delta > 0 { p.warn } else { p.ink_soft }, p.surface))
+            .child(pill(format!("大小 {}", signed(size_delta)), p.ink_soft, p.surface))
+            .child(pill(if mode == "json" { "JSON 字段 + 行差异" } else { "文本行差异" }, p.brand[6], p.brand[0]))
+            .when(truncated, |el| el.child(pill("已截断", p.warn, p.warn_soft)))
+            .child(div().ml_auto().child(small_action(cx, "关闭对比", vec![Intent::HistoryOp(json!({ "op": "clear-compare" }))]))));
+    if !fields.is_empty() {
+        let added = fields.iter().filter(|f| f.get("kind").and_then(Value::as_str) != Some("removed")).count();
+        let removed = fields.iter().filter(|f| f.get("kind").and_then(Value::as_str) == Some("removed")).count();
+        col = col.child(label(format!("JSON 字段差异 · 新增/变更 {added} / 删除 {removed}"), 10., p.ink_soft));
+        let mut list = div().max_h(px(130.)).scroll_y().flex().flex_col().gap(px(1.));
+        for field in fields.iter().take(120) {
+            let kind = field.get("kind").and_then(Value::as_str).unwrap_or("changed");
+            list = list.child(div().flex().items_start().gap(px(6.))
+                .child(mono(field.get("path").and_then(Value::as_str).unwrap_or("").to_string(), 9.5, p.brand[6]))
+                .child(pill(kind, if kind == "removed" { p.danger } else { p.ok }, if kind == "removed" { p.danger_soft } else { p.ok_soft }))
+                .child(mono(field.get("before").and_then(Value::as_str).unwrap_or("—").to_string(), 9., p.ink_faint))
+                .child(label("→", 9., p.ink_faint))
+                .child(mono(field.get("after").and_then(Value::as_str).unwrap_or("—").to_string(), 9., p.ink)));
+        }
+        col = col.child(list);
+    }
+    col = col.child(label("请求头差异", 10., p.ink_soft))
+        .child(div().max_h(px(100.)).scroll_y().rounded(px(4.)).bg(p.surface).p(px(4.)).child(diff_lines_block(&headers, &p)))
+        .child(label(format!("响应体差异（+{} / -{}）",
+            body.get("added").and_then(Value::as_u64).unwrap_or(0),
+            body.get("removed").and_then(Value::as_u64).unwrap_or(0)), 10., p.ink_soft))
+        .child(div().max_h(px(180.)).scroll_y().rounded(px(4.)).bg(p.surface).p(px(4.)).child(diff_lines_block(&body, &p)));
+    col
+}
+
 pub fn history_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
@@ -151,11 +241,24 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
             div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
                 .child(label("复制记录", 10., p.ink_soft)), &p, "复制");
         let _ = detail_for_copy;
+        let baseline_default = cx.snap.history_items.iter()
+            .find_map(|item| {
+                let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                (!item_id.is_empty() && item_id != id.as_str()).then(|| item_id.to_string())
+            })
+            .unwrap_or_default();
+        let target_for_compare = id.clone();
         col = col.child(action_bar()
             .child(button(cx, "history-replay", "重放到编辑器", move || Intent::HistoryOp(json!({ "op": "replay", "id": retry_id.clone(), "send": false }))))
             .child(button(cx, "history-replay-send", "重放并发送", move || Intent::HistoryOp(json!({ "op": "replay", "id": id.clone(), "send": true }))))
+            .child(small_action(cx, "对比基线/目标", vec![
+                Intent::SetModalField("history.compare.baseline".into(), baseline_default),
+                Intent::SetModalField("history.compare.target".into(), target_for_compare),
+                Intent::OpenModal("history-compare".into()),
+            ]))
             .child(button(cx, "history-delete", "删除", move || Intent::HistoryOp(json!({ "op": "delete", "id": del_id.clone() }))))
             .child(copy));
+        col = col.child(history_diff_panel(cx));
         let body = detail.get("response").and_then(|r| r.get("body")).and_then(Value::as_str).unwrap_or_default();
         let summary = detail.get("summary").map(|s| serde_json::to_string_pretty(s).unwrap_or_default());
         col = col.child(div().flex_1().min_h(px(0.)).scroll_y().rounded(px(8.))
@@ -168,6 +271,9 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
                 serde_json::to_string_pretty(&detail).unwrap_or_default()
             }, 10.5, p.code_ink)));
         return col;
+    }
+    if cx.snap.history_diff.is_some() {
+        col = col.child(history_diff_panel(cx));
     }
     if cx.snap.history_items.is_empty() {
         return col.child(empty_state("暂无运行历史", "发送请求或在列表中点击某条历史查看详情", cx.mode));
@@ -205,13 +311,14 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
         .child(label("保存接口或手动保存修订时留存旧版本，可比较与恢复", 10., p.ink_faint))
         .child(div().ml_auto().child(button(cx, "revision-save", "保存当前修订", || Intent::RevisionOp(json!({ "op": "save" }))))));
     let active_id = cx.snap.draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut revisions: Vec<Value> = crate::workspace::revisions_for(&cx.snap.snapshot, &active_id);
-    revisions.reverse();
+    let revisions: Vec<Value> = crate::workspace::revisions_for(&cx.snap.snapshot, &active_id);
     if revisions.is_empty() {
         return col.child(empty_state("暂无修订", "保存当前接口后旧版本会出现在这里，可查看、比较或恢复", cx.mode));
     }
+    let current = crate::workspace::revision_current(&cx.snap.snapshot, &cx.snap.draft, &active_id);
+    let tree = crate::workspace::revision_tree(&revisions);
     let mut list = div().flex().flex_col().gap(px(4.));
-    for rev in &revisions {
+    for (rev, depth) in &tree {
         let id = rev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         let request_id = rev.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
         let at = rev.get("at").and_then(Value::as_u64).unwrap_or(0);
@@ -219,14 +326,33 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
         let name = snapshot.get("name").and_then(Value::as_str).unwrap_or("未命名请求");
         let method = snapshot.get("method").and_then(Value::as_str).unwrap_or("GET");
         let url = snapshot.get("url").and_then(Value::as_str).unwrap_or("");
+        let changes = crate::diff::revision_diff(&current, &snapshot);
+        let root = crate::workspace::revision_root_id(rev, &revisions);
+        let root_short: String = root.chars().rev().take(6).collect::<String>().chars().rev().collect();
+        let lineage = if *depth == 0 {
+            format!("分支起点 · {root_short}")
+        } else {
+            format!("↳ 第 {depth} 层续接 · 分支 {root_short}")
+        };
         let restore_id = id.clone();
         let compare_id = id.clone();
         let del_id = id;
-        list = list.child(div().rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted).p(px(8.))
+        let mut change_list = div().flex().flex_col().gap(px(1.));
+        if changes.is_empty() {
+            change_list = change_list.child(label("与当前版本一致", 9.5, p.ink_faint));
+        } else {
+            for change in &changes {
+                change_list = change_list.child(label(format!("• {change}"), 9.5, p.ink_soft));
+            }
+        }
+        list = list.child(div().ml(px((*depth as f32 * 16.).min(96.))).rounded(px(7.))
+            .border_1().border_color(p.border).bg(p.surface_muted).p(px(8.))
             .flex().flex_col().gap(px(4.))
             .child(div().flex().items_center().gap(px(8.))
+                .when(*depth > 0, |el| el.child(label("↳", 10., p.brand[6])))
                 .child(label(method.to_string(), 10., method_color(method, cx.mode)))
                 .child(label(name.to_string(), 11., p.ink))
+                .child(label(lineage, 9., p.brand[6]))
                 .child(label(format!("修订时间 {}", fmt_time(at)), 9.5, p.ink_faint))
                 .child(div().ml_auto().flex().items_center().gap(px(4.))
                     .child(small_action(cx, "比较", vec![
@@ -239,6 +365,7 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
                     ]))
                     .child(small_action(cx, "删除", vec![Intent::RevisionOp(json!({ "op": "delete", "id": del_id }))]))))
             .child(mono(if url.is_empty() { "(无 URL)".to_string() } else { url.to_string() }, 10., p.ink_soft))
+            .child(change_list)
             .child(label(format!("接口 {}", request_id), 9., p.ink_faint)));
     }
     col.child(div().flex_1().min_h(px(0.)).scroll_y().child(list))
