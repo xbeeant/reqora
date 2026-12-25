@@ -251,7 +251,7 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
 const SETTING_INPUT_KEYS: &[&str] = &[
     "timeoutSecs", "proxyUrl", "maxResponseBytes", "maxRequestBodyBytes", "inlineBodyBytes",
     "maxBodySpoolBytes", "maxWorkspaceBytes", "scriptTimeoutMs", "aiBaseUrl", "aiApiKey",
-    "aiModel", "dbUrl", "historyStore", "autoSyncMinutes",
+    "aiModel", "dbUrl", "autoSyncMinutes",
 ];
 
 const ROW_INPUT_TARGETS: &[(&str, &str, &str)] = &[

@@ -171,7 +171,11 @@ fn database_tab(cx: &Cx<'_>) -> Div {
     let stats = cx.snap.history_stats.clone().unwrap_or(Value::Null);
     div().flex().flex_col().gap(px(8.))
         .child(setting_row(cx, "DB Query 默认连接", "dbUrl", "场景数据库步骤与 DB 面板的连接串（凭据走保险库）", "postgres://user@host/db"))
-        .child(setting_row(cx, "历史库说明", "historyStore", "本机 SQLite 加密历史；由 reqora-lib 管理", "sqlite (encrypted)"))
+        .child(div().flex().items_center().gap(px(10.))
+            .child(div().w(px(160.)).flex_shrink_0().flex().flex_col()
+                .child(label("历史库说明", 11., p.ink_soft))
+                .child(label("本机 SQLite 加密历史；由 reqora-lib 管理", 9., p.ink_faint)))
+            .child(div().w(px(240.)).child(mono("sqlite (encrypted)", 10., p.code_ink))))
         .child(div().px(px(10.)).py(px(8.)).rounded(px(7.)).bg(p.surface_muted).border_1().border_color(p.border)
             .flex().flex_col().gap(px(3.))
             .child(label("本地数据", 10.5, p.ink_soft))
