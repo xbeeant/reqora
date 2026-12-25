@@ -393,8 +393,13 @@ fn canonicalize(value: &Value, sync_meta: bool) -> Value {
                 && map.get("value").is_some_and(Value::is_string);
             let sensitive_key = map.get("key").and_then(Value::as_str)
                 .is_some_and(crate::redact::is_sensitive_name);
+            // `secret` is tri-state, symmetric with `restore_object` and
+            // `redact::walk`: true = local-only credential, false = explicitly
+            // shared even with a sensitive key name, unset = infer from name.
+            let secret_flag = map.get("secret").and_then(Value::as_bool);
+            let explicit_share = key_value && secret_flag == Some(false);
             let is_secret = key_value
-                && (map.get("secret").and_then(Value::as_bool) == Some(true) || sensitive_key);
+                && (secret_flag == Some(true) || (secret_flag != Some(false) && sensitive_key));
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort_by(|a, b| stable_key_order(a, b));
             let mut out = Map::new();
@@ -405,11 +410,15 @@ fn canonicalize(value: &Value, sync_meta: bool) -> Value {
                 if is_secret && key == "value" && !sync_meta {
                     continue;
                 }
-                let mut next = canonicalize(&map[key], sync_meta);
                 if sync_meta && is_secret && key == "value" {
-                    next = Value::String(String::new());
+                    out.insert(key.clone(), Value::String(String::new()));
+                    continue;
                 }
-                out.insert(key.clone(), next);
+                if sync_meta && explicit_share && key == "value" {
+                    out.insert(key.clone(), map[key].clone());
+                    continue;
+                }
+                out.insert(key.clone(), canonicalize(&map[key], sync_meta));
             }
             Value::Object(out)
         }
@@ -1306,6 +1315,97 @@ mod tests {
         let restored = restore_rows_credentials(&rows, &snapshot_to_rows(&snapshot));
         assert_eq!(restored["requests"][0]["data"]["auth"]["token"], "local-secret-token");
         assert_eq!(restored["environments"][0]["data"]["variables"][0]["value"], "env-secret-value");
+    }
+
+    fn snapshot_with_mixed_secret_variables() -> Value {
+        let mut snapshot = sample_snapshot();
+        snapshot["environments"][0]["variables"] = json!([
+            { "id": "v1", "key": "apiKey", "value": "env-secret-value", "secret": true },
+            { "id": "v2", "key": "token", "value": "token=shared-plain-token", "secret": false },
+            { "id": "v3", "key": "password", "value": "flagless-password-value" }
+        ]);
+        snapshot
+    }
+
+    fn variable_value<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
+        snapshot["environments"][0]["variables"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id))
+            .map(|item| &item["value"])
+            .expect("variable")
+    }
+
+    #[test]
+    fn explicit_non_secret_sensitive_variable_survives_export_and_second_sync() {
+        let snapshot = snapshot_with_mixed_secret_variables();
+        let files = snapshot_to_git_files(&snapshot);
+        let env_text = &files["reqora.environments.yaml"];
+        assert!(env_text.contains("token=shared-plain-token"), "explicit secret:false value must be shared verbatim: {env_text}");
+        assert!(!env_text.contains("env-secret-value"));
+        assert!(!env_text.contains("flagless-password-value"));
+
+        let baseline_rows = project_git_sync_rows(&snapshot);
+        let baseline = json!({ "dir": "/repo", "files": files, "rows": baseline_rows, "at": 1 });
+        let first = plan_git_sync(&snapshot, &files, Some(&baseline), &BTreeMap::new()).expect("first sync");
+        assert!(first.conflicts.is_empty());
+        assert!(first.changed_files.is_empty());
+        assert_eq!(variable_value(&first.snapshot, "v2"), "token=shared-plain-token");
+        assert_eq!(variable_value(&first.snapshot, "v1"), "env-secret-value");
+        assert_eq!(variable_value(&first.snapshot, "v3"), "flagless-password-value");
+
+        // Second sync over the converged files must keep the shared value and
+        // not blank it on the local side.
+        let second_baseline = json!({ "dir": "/repo", "files": first.files, "rows": first.rows, "at": 2 });
+        let second = plan_git_sync(&first.snapshot, &first.files, Some(&second_baseline), &BTreeMap::new()).expect("second sync");
+        assert!(second.conflicts.is_empty());
+        assert!(second.changed_files.is_empty());
+        assert_eq!(variable_value(&second.snapshot, "v2"), "token=shared-plain-token");
+        assert!(second.files["reqora.environments.yaml"].contains("token=shared-plain-token"));
+        assert_eq!(variable_value(&second.snapshot, "v1"), "env-secret-value");
+        assert_eq!(variable_value(&second.snapshot, "v3"), "flagless-password-value");
+    }
+
+    #[test]
+    fn secret_true_and_flagless_sensitive_variables_stay_redacted_in_rows() {
+        let snapshot = snapshot_with_mixed_secret_variables();
+        let files = snapshot_to_git_files(&snapshot);
+        let parsed = parse_git_sync_files(&files, None).expect("parse").rows.expect("rows");
+        let env_row = &parsed["environments"][0];
+        let shared = &env_row["data"]["variables"];
+        assert_eq!(shared[0]["value"], "");
+        assert_eq!(shared[1]["value"], "token=shared-plain-token");
+        assert_eq!(shared[2]["value"], "");
+        let restored = restore_rows_credentials(&parsed, &snapshot_to_rows(&snapshot));
+        let restored_vars = &restored["environments"][0]["data"]["variables"];
+        assert_eq!(restored_vars[0]["value"], "env-secret-value");
+        assert_eq!(restored_vars[1]["value"], "token=shared-plain-token");
+        assert_eq!(restored_vars[2]["value"], "flagless-password-value");
+    }
+
+    #[test]
+    fn git_subprocess_timeout_kills_child_and_reports_error() {
+        let base = std::env::temp_dir().join(format!(
+            "reqora-gpui-git-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.to_string_lossy().into_owned();
+        let started = std::time::Instant::now();
+        let result = reqora_lib::service::git_sync::run_with_timeout(
+            &dir,
+            "init",
+            None,
+            std::time::Duration::ZERO,
+        );
+        let error = result.expect_err("zero deadline must expire before git finishes");
+        assert!(error.to_string().contains("超时"), "unexpected error: {error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(reqora_lib::service::git_sync::DEFAULT_GIT_TIMEOUT >= std::time::Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

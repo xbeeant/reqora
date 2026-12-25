@@ -233,11 +233,6 @@ pub fn git_sync_write_files(dir: &str, files: &Value) -> Result<Value, String> {
     serde_json::to_value(written).map_err(|error| error.to_string())
 }
 
-/// Native folder chooser for the Git sync directory (called from the worker).
-pub fn pick_directory() -> Option<String> {
-    rfd::FileDialog::new().pick_folder().map(|path| path.to_string_lossy().into_owned())
-}
-
 fn git_sync_state_path() -> Result<std::path::PathBuf, String> {
     let dir = app_data_dir().map_err(|error| format!("数据目录不可用: {error}"))?;
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;

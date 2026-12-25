@@ -404,9 +404,17 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             // A send that arrives while one is already in flight is applied as
             // a no-op inline (its guard sees `is_sending`); only the first one
             // is spawned as a heavy task.
-            let spawn_heavy = starts_send && !snapshot_before.is_sending;
+            let starts_sync = sync_op_is_blocking(&task.intent) && !snapshot_before.git_busy;
+            let spawn_heavy = (starts_send && !snapshot_before.is_sending) || starts_sync;
             if starts_send {
                 state.snapshot.is_sending = true;
+                let inflight = state.snapshot.clone();
+                state.subscribers.retain(|tx| tx.send(inflight.clone()).is_ok());
+            }
+            if starts_sync {
+                // Publish the busy flag before the blocking sync starts so the
+                // status bar shows "同步进行中" while git runs off-worker.
+                state.snapshot.git_busy = true;
                 let inflight = state.snapshot.clone();
                 state.subscribers.retain(|tx| tx.send(inflight.clone()).is_ok());
             }
@@ -420,6 +428,7 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             // monotonic generation ordering.
             let shared2 = shared.clone();
             let base = previous.clone();
+            let sync_offload = sync_op_is_blocking(&task.intent);
             let cancellable = matches!(
                 &task.intent,
                 Intent::SendRequest(_) | Intent::SendCurrent | Intent::SendCurrentDownload
@@ -446,10 +455,12 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
                     }
                     state.generation = state.generation.wrapping_add(1);
                     let generation = state.generation;
-                    state.queue.push_back(Task {
-                        generation,
-                        intent: Intent::WorkerDone(Box::new(base), Box::new(result)),
-                    });
+                    let intent = if sync_offload {
+                        Intent::SyncWorkerDone(Box::new(base), Box::new(result))
+                    } else {
+                        Intent::WorkerDone(Box::new(base), Box::new(result))
+                    };
+                    state.queue.push_back(Task { generation, intent });
                 }
                 condvar.notify_one();
             });
@@ -484,6 +495,18 @@ fn is_heavy(intent: &Intent) -> bool {
             | Intent::StartMock(_)
             | Intent::StopMock
             | Intent::HistoryOp(_)
+            | Intent::SyncOp(_)
+    )
+}
+
+/// Git sync ops that run network/process work (pull/push/commit/init) or
+/// conflict re-planning. They are offloaded so an unreachable remote never
+/// stalls the serial worker; local sync ops stay inline.
+fn sync_op_is_blocking(intent: &Intent) -> bool {
+    let Intent::SyncOp(payload) = intent else { return false };
+    matches!(
+        payload.get("op").and_then(Value::as_str),
+        Some("sync" | "apply-resolutions" | "run-action")
     )
 }
 
@@ -543,6 +566,60 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     } else {
         merge_json_three_way(&mut state.snapshot, &base.snapshot, &result.snapshot);
     }
+}
+
+/// Merge a completed offloaded Git sync task (`SyncWorkerDone`). Sync only
+/// changes the workspace snapshot, persistence baselines and git status
+/// fields, so volatile response/protocol state stays with the live snapshot
+/// and a concurrent send is never clobbered by a stale clone.
+fn merge_sync_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, result: &WorkspaceSnapshot) {
+    fn keep_if_unchanged<T: PartialEq + Clone>(state: &mut T, base: &T, result: &T) {
+        if *state == *base {
+            *state = result.clone();
+        }
+    }
+    if result.error.is_some() {
+        state.error = result.error.clone();
+    }
+    if state.conflict == base.conflict {
+        state.conflict = result.conflict.clone();
+    }
+    if state.workspace_rev == base.workspace_rev {
+        state.workspace_rev = result.workspace_rev;
+        state.disk_base = result.disk_base.clone();
+    }
+    if result.toast != base.toast {
+        state.toast = result.toast.clone();
+    }
+    if result.logs.len() > base.logs.len() {
+        for entry in &result.logs[base.logs.len()..] {
+            if !state.logs.contains(entry) {
+                state.logs.push(entry.clone());
+            }
+        }
+    }
+    if state.external_epoch != base.external_epoch {
+        merge_json_rebase(&mut state.snapshot, &base.snapshot, &result.snapshot);
+    } else {
+        merge_json_three_way(&mut state.snapshot, &base.snapshot, &result.snapshot);
+    }
+    // The pre-published busy flag belongs to this task and clears here.
+    state.git_busy = result.git_busy;
+    // A local SyncOp that switched directories while the sync ran owns the
+    // git controls; the result computed for the old directory is stale.
+    if state.git_dir != base.git_dir && result.git_dir == base.git_dir {
+        return;
+    }
+    keep_if_unchanged(&mut state.git_dir, &base.git_dir, &result.git_dir);
+    keep_if_unchanged(&mut state.sync_mode, &base.sync_mode, &result.sync_mode);
+    keep_if_unchanged(&mut state.git_auto_pull, &base.git_auto_pull, &result.git_auto_pull);
+    keep_if_unchanged(&mut state.git_error, &base.git_error, &result.git_error);
+    keep_if_unchanged(&mut state.git_notice, &base.git_notice, &result.git_notice);
+    keep_if_unchanged(&mut state.git_last_sync_at, &base.git_last_sync_at, &result.git_last_sync_at);
+    keep_if_unchanged(&mut state.git_conflicts, &base.git_conflicts, &result.git_conflicts);
+    keep_if_unchanged(&mut state.git_resolutions, &base.git_resolutions, &result.git_resolutions);
+    keep_if_unchanged(&mut state.git_status, &base.git_status, &result.git_status);
+    keep_if_unchanged(&mut state.git_baseline, &base.git_baseline, &result.git_baseline);
 }
 
 fn json_row_id(value: &Value) -> Option<String> {
@@ -5316,7 +5393,7 @@ fn run_git_sync(
         return;
     }
     if state.git_busy {
-        state.git_notice = Some("Git 同步正在进行中".into());
+        // A blocking sync is already in flight (pre-published as git_busy).
         return;
     }
     state.git_busy = true;
@@ -5478,7 +5555,7 @@ fn run_git_action(state: &mut WorkspaceSnapshot, action: &str, message: Option<&
         return;
     }
     if state.git_busy {
-        state.git_notice = Some("Git 同步正在进行中".into());
+        // A blocking sync is already in flight (pre-published as git_busy).
         return;
     }
     state.git_busy = true;
@@ -5585,11 +5662,6 @@ fn apply_sync_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             save_current_checked(state);
             refresh_git_status(state);
         }
-        "pick-dir" => {
-            if let Some(dir) = crate::engine::pick_directory() {
-                apply_sync_op(state, &json!({ "op": "set-dir", "dir": dir }));
-            }
-        }
         "set-auto-pull" => {
             let value = payload
                 .get("value")
@@ -5674,9 +5746,24 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::WorkerDone(base, result) => {
             merge_worker_result(&mut state, &base, &result);
         }
+        Intent::SyncWorkerDone(base, result) => {
+            persist = false;
+            merge_sync_worker_result(&mut state, &base, &result);
+        }
         Intent::SyncOp(payload) => {
             persist = false;
-            apply_sync_op(&mut state, &payload);
+            if payload.get("op").and_then(Value::as_str) == Some("pick-dir") {
+                // Async native dialog: the UI/render thread is never blocked
+                // while the user picks a folder.
+                if !state.git_busy
+                    && let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await
+                {
+                    let dir = handle.path().to_string_lossy().into_owned();
+                    apply_sync_op(&mut state, &json!({ "op": "set-dir", "dir": dir }));
+                }
+            } else {
+                apply_sync_op(&mut state, &payload);
+            }
         }
         Intent::LoadWorkspace => {
             persist = false;
@@ -6877,6 +6964,67 @@ mod tests {
         assert_eq!(response["status"], 200);
         assert_eq!(response["body"], "{\"ok\":true}");
         assert!(!snap.is_sending, "WorkerDone must clear is_sending");
+    }
+
+    #[test]
+    fn worker_publishes_git_busy_before_offloaded_sync_and_recovers_after_failure() {
+        let workspace = Workspace::start();
+        let receiver = workspace.subscribe();
+        workspace.dispatch(Intent::SyncOp(json!({ "op": "sync", "pull": false })));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut saw_busy = false;
+        let mut settled = None;
+        while std::time::Instant::now() < deadline {
+            let Ok(snap) = receiver.recv_timeout(std::time::Duration::from_millis(250)) else {
+                continue;
+            };
+            if snap.git_busy {
+                saw_busy = true;
+            }
+            if saw_busy && !snap.git_busy && snap.error.is_some() {
+                settled = Some(snap);
+                break;
+            }
+        }
+        assert!(saw_busy, "git_busy=true snapshot must be published before the blocking sync");
+        let settled = settled.expect("failed sync must clear git_busy and publish an error");
+        assert!(!settled.git_busy);
+        assert!(
+            settled.error.as_deref().is_some_and(|text| text.contains("尚未成功加载")),
+            "unexpected error: {:?}",
+            settled.error
+        );
+    }
+
+    #[test]
+    fn sync_worker_done_clears_busy_and_drops_stale_dir_result() {
+        let mut origin = base();
+        origin.loaded = true;
+        origin.sync_mode = "git".into();
+        origin.git_dir = "/repo".into();
+        let mut result = origin.clone();
+        result.git_notice = Some("Git 同步完成".into());
+        result.git_last_sync_at = 123;
+        result.git_baseline = Some(json!({ "dir": "/repo", "at": 123 }));
+        let mut live = origin.clone();
+        live.git_busy = true;
+        live.response = Some(json!({ "status": 200 }));
+        merge_sync_worker_result(&mut live, &origin, &result);
+        assert!(!live.git_busy);
+        assert_eq!(live.git_notice.as_deref(), Some("Git 同步完成"));
+        assert_eq!(live.git_last_sync_at, 123);
+        assert_eq!(live.git_baseline, result.git_baseline);
+        assert_eq!(live.response, Some(json!({ "status": 200 })));
+
+        let mut switched = origin.clone();
+        switched.git_busy = true;
+        switched.git_dir = "/other".into();
+        merge_sync_worker_result(&mut switched, &origin, &result);
+        assert!(!switched.git_busy);
+        assert_eq!(switched.git_dir, "/other");
+        assert_eq!(switched.git_last_sync_at, 0);
+        assert!(switched.git_notice.is_none());
+        assert!(switched.git_baseline.is_none());
     }
 
     /// Three-way merge adopts the heavy task's changes unless the live state

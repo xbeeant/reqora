@@ -432,6 +432,13 @@ pub enum Intent {
         Box<crate::workspace::WorkspaceSnapshot>,
         Box<crate::workspace::WorkspaceSnapshot>,
     ),
+    /// Internal completion of an offloaded blocking Git sync task. Carries
+    /// the same base/result pair as `WorkerDone`; the serial worker merges
+    /// git sync fields and clears the pre-published busy flag.
+    SyncWorkerDone(
+        Box<crate::workspace::WorkspaceSnapshot>,
+        Box<crate::workspace::WorkspaceSnapshot>,
+    ),
 }
 
 impl From<&str> for SideView {
