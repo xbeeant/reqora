@@ -40,7 +40,7 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 
 ## 测试与验证基线（本轮实测）
 
-- `cargo test -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"' --lib -- --test-threads=1`：**127 passed，0 failed**。分布：`workspace::p0_tests` 29、`workspace::visual_p1_tests` 18、`engine::tests` 13、`ui::visual_view_tests` 9、`diff::tests` 7、`git_native::tests` 6、`workspace::tests` 6、`i18n::tests` 5、`scenario_tools::tests` 5、`mock_tools::tests` 4、`workspace::phase3_tests` 4、`redact::tests` 3、`theme::tests` 3、`ui::protocols::tests` 3、`variable_tools::tests` 3、`workspace::protocol_p1_tests` 3、`workspace::scenario_p1_tests` 3、`ui::tests` 2、`ui::widgets::visual_widget_tests` 1。
+- `cargo test -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"' --lib -- --test-threads=1`：**132 passed，0 failed**。分布：`workspace::p0_tests` 29、`workspace::visual_p1_tests` 18、`engine::tests` 13、`ui::visual_view_tests` 9、`diff::tests` 7、`git_native::tests` 9、`workspace::tests` 8、`i18n::tests` 5、`scenario_tools::tests` 5、`mock_tools::tests` 4、`workspace::phase3_tests` 4、`redact::tests` 3、`theme::tests` 3、`ui::protocols::tests` 3、`variable_tools::tests` 3、`workspace::protocol_p1_tests` 3、`workspace::scenario_p1_tests` 3、`ui::tests` 2、`ui::widgets::visual_widget_tests` 1（本轮新增：`secret:false` 敏感键导出/二次同步保留 2 项、git 子进程超时 1 项、`git_busy` 预发布与失败恢复 1 项、`SyncWorkerDone` 合并/切目录丢弃 1 项）。`cargo test -p reqora --lib service::git_sync`：3 passed（服务层文件白名单与原子读写）。
 - `cargo clippy -p reqora-gpui --all-targets --offline --config 'source.crates-io.replace-with="aliyun"' -- -D warnings`：0 error、0 crate warning；仅上游 `Cargo.toml` 的 `package.homepage` 冗余提示（L3 记录，不改 manifest）。
 - `npm run contract:check`：`src/lib/wireContract.gen.ts`、`docs/reqora-contract.v1.json` 均 ok；`node --test test/dualImplementation.test.mjs`：2 passed（模板解析 + wireSpec golden vectors）。
 - **截图限制（如实记录）**：当前离线依赖源缺少 `gpui_bench_metrics`，`gpui-kit` 的 `test-support` / `TestAppContext` 无法启用，因此没有像素截图或窗口驱动测试。已保留并扩展 view-construction/helper 纯 `#[test]` 口径：视图树在 light/dark、7 个视图、DetailTab/EditorTab/ResponseTab 全集、11 个设置标签与全部 modal 下构造；新增交互状态机/纯逻辑测试覆盖 URL 补全触发与按键选择、历史/修订 diff、gRPC/TCP/MCP/Mock 状态折叠、场景/套件报告字段、i18n 词典与模板、外部变更判定/增量合并/冲突保留编辑器草稿、英文快照视图构造与冲突条构造。它不能替代真实窗口像素验收。
@@ -85,8 +85,8 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 | 4 | URL 变量补全下拉 | 已实现 | `variable_tools.rs` + `ui/editor.rs`/`ui/mod.rs`：`{{` 触发、环境/路径/动态目录过滤、上下/Enter/Tab/Esc 状态机、UTF-16 光标回填、敏感值不展示；3 个状态机测试 + 视图构造测试（提交 `21f0c3a`）。 |
 | 5 | 全量 zh/en i18n + 语言切换 | 已实现 | `i18n.rs` 加载 Web useT 全量 2277 键（zh/en 对称）+ 1317 条 GPUI 补充英文，支持 `{}`/`{name}`/`{:spec}` 模板（保留 `{{变量}}`）；顶栏语言按钮、原生菜单、设置中心「界面语言」真实切换并持久化 `settings.language`；`localize_text` 覆盖现有 UI 文案，用户数据/响应/名称走 `data_text` 与 `raw_label`/`raw_mono`/`raw_wrap`/`raw_pill` 不经词典翻译；补英文全视图冒烟测试（提交 `e54089e`、`f2323f2`）。 |
 | 6 | 外部变更监听/自动同步 | 已实现（本机边界） | 使用现有 `WorkspaceStore::workspace_rev` / `workspace_delta` / `save_checked` / `backup`：窗口聚焦 `observe_window_activation` + 2 秒轮询；`decide_external_change` 对齐 Web（none/advance-baseline/reload/conflict）；无本地未保存编辑时优先 `merge_external_delta` 增量合并，结构漂移/aux 变更回退整份重载并保留 tabs/draft；冲突条与冲突弹窗支持「刷新（保留外部改动）」/「备份并覆盖」，强制覆盖前先备份；自动保存使用 expectedRev CAS 防覆盖（提交 `2ba3234`、`f2323f2`）。 |
-| 7 | 视图层测试补强 | 已实现（纯测试口径） | 总计 127 tests；新增 Git 同步核心/通道与安全修复、i18n 5、URL 补全 3、diff 7、协议/场景/Mock/外部监听与英文视图等测试；保留 view-construction/helper 不依赖 GPU 的口径；离线缺少 `gpui_bench_metrics` 无法启用 `test-support` 截图，已在测试基线如实注明。 |
-| 8 | QA 低项 L3 | 已记录 | 上游 `Cargo.toml` 的 `package.homepage` 冗余警告按用户要求不改；测试口径统一到 `cargo test` 127 passed + clippy + contract:check + dualImplementation 2 passed，并在本文件记录真实数量与限制。 |
+| 7 | 视图层测试补强 | 已实现（纯测试口径） | 总计 132 tests；新增 Git 同步核心/通道与安全修复、`secret:false` 导出/二次同步、git 超时/busy 恢复、i18n 5、URL 补全 3、diff 7、协议/场景/Mock/外部监听与英文视图等测试；保留 view-construction/helper 不依赖 GPU 的口径；离线缺少 `gpui_bench_metrics` 无法启用 `test-support` 截图，已在测试基线如实注明。 |
+| 8 | QA 低项 L3 | 已记录 | 上游 `Cargo.toml` 的 `package.homepage` 冗余警告按用户要求不改；测试口径统一到 `cargo test` 132 passed + clippy + contract:check + dualImplementation 2 passed，并在本文件记录真实数量与限制。 |
 
 ### Architect P0/P1 与 QA 终验闭环（本轮）
 
@@ -104,6 +104,16 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 | QA L3：冲突备份+覆盖双锁 | 已实现 | `engine::backup_and_force_save` 在同一 store 写锁内依次 `backup` 与 `save_checked(..., force=true)`，toast 返回并脱敏备份路径；冲突覆盖操作改走该单锁事务。 |
 | QA L4：协议失败错误未脱敏 | 已实现 | 协议结果/超时/状态错误在赋值到 `state.error` 处统一 `redact_free_text`；响应查看器与测试断言不泄露密钥/私密值。 |
 
+### mooring-qa 复核中问题修复（中-1 / 中-2）
+
+| 项 | 状态 | 实现与验证 |
+| --- | --- | --- |
+| 中-1：`secret:false` 敏感键变量值丢失 | 已实现 | `git_native.rs::canonicalize` 按三态语义处理 `secret`：`is_secret = secret == Some(true) \|\| (secret != Some(false) && is_sensitive_name(key))`；显式 `secret:false` 的 `value` 原样共享（不经 `redact_free_text`、不置空），与 `restore_object` 的 `force_share` 及 `redact::walk` 对称；`secret:true` 与无 flag 的敏感键保持脱敏/置空。测试覆盖 `secret:false` + 敏感键（`token`）首次导出含原值、首次/二次同步后本机值保留且无文件抖动，以及 `secret:true`/无 flag 敏感键在 Git 行中仍为空、还原时从本机回填。 |
+| 中-1：Web 同源差异（本轮不改 Web） | 已记录 | Web 参考 `src/lib/gitMirror.ts:231-251` 存在同源 `secret:false` 敏感键误判；按任务要求本轮不改 Web 源码，保持 Web 零改动（`node --test test/dualImplementation.test.mjs` 仍 2 passed），差异记录于此，待 Web 侧单独修复。 |
+| 中-2：Git 子进程无超时 | 已实现 | `src-tauri/src/service/git_sync.rs` 新增 `DEFAULT_GIT_TIMEOUT = 30s` 与 `git_with_timeout`：子进程独立进程组（`process_group(0)`），独立线程抽干 stdout/stderr，截止时间先于轮询检查；超时通过 `kill(-pid, SIGKILL)` 终止 git 及其 ssh/https 辅助进程并返回 `TimedOut`（`git <子命令> 超时（N 秒），已终止子进程`），经 `engine::git_sync_run` 与 workspace 既有出口 `redact_free_text` 脱敏；`run_with_timeout` 供测试注入极短超时，`run`/`status`/`inside_repo` 默认走 30s。测试 `git_subprocess_timeout_kills_child_and_reports_error` 用 `Duration::ZERO` 验证超时错误与快速返回。 |
+| 中-2：同步阻塞串行 worker 且 `git_busy` 不可见 | 已实现 | `Intent::SyncOp` 纳入 `is_heavy`；`sync_op_is_blocking`（`sync`/`apply-resolutions`/`run-action`）在 `run_worker` 出队时先发布 `git_busy=true` 快照给订阅者，再 `tokio::spawn` 到共享 runtime 执行，完成后经 `Intent::SyncWorkerDone(base, result)` 回队；`merge_sync_worker_result` 清除 busy、三路合并 git 状态/基线/冲突/裁决/错误/提示、快照与 `workspace_rev`/`disk_base`/`conflict`（若同步期间切换目录则丢弃旧目录结果），保留响应/协议等易失字段不被陈旧克隆覆盖；本地同步操作（set-mode/set-dir/auto-pull/refresh-status/resolve/convert-git/clear-conflicts）仍内联，`git_busy` 期间重复阻塞同步直接 no-op。测试覆盖订阅流中先见 `git_busy=true`、失败后 `git_busy=false` 且错误落地；`SyncWorkerDone` 合并与切目录场景。 |
+| 中-2：`pick-dir` 阻塞对话框 | 已实现 | `Intent::SyncOp("pick-dir")` 在 `apply` 内改用 `rfd::AsyncFileDialog::pick_folder().await`（不再在 worker 线程调用阻塞 `rfd::FileDialog`），删除 `engine::pick_directory`；`git_busy` 期间忽略选择目录。对话框打开期间异步挂起，不阻塞 OS 主线程或 tokio runtime 线程；串行 worker 会等待用户选定/取消后继续后续 Intent（模态选择语义，记录为有意行为）。 |
+
 ### 实现提交列表（独立 worktree 分支 `xbeeant/reqora-gpui`，未推送、未建 PR）
 
 - `c747a2d` feat: add history response diff and revision tree comparison
@@ -117,7 +127,9 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 - `1f666f5` feat: wire Git sync channel and harden workspace safety
 - `8d2aca1` refactor: keep raw user data untranslated and use Lucide arrows
 - `16594cf` fix: remove obsolete Git no-backend copy and test new hint
-- 本次文档更新：`docs: update GPUI rebuild spec for Git sync and QA closure`
+- `60bd7cd` docs: update GPUI rebuild spec for Git sync and QA closure
+- `6244eae` fix: keep explicit shared env values and harden Git sync
+- 本次文档更新：`docs: record secret:false semantics and Git sync hardening in spec`
 
 ### 诚实边界与合规
 
@@ -125,5 +137,6 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 - 私密变量掩码、导出脱敏、日志/toast/错误出口脱敏沿用既有限制，不新增绕过。
 - 外部命令仅 MCP stdio 白名单裸命令，禁止路径/空白/内联参数；不执行 shell。
 - 云端协作 / Org / CloudPull 与设置中心 collab/org/admin：仍依赖远端服务与签名配置，本机无对应后端，因此只展示真实本机运行时/项目数据和边界说明，不提供伪操作；`autoSyncMinutes` 仅保存配置，不伪造云端自动同步。
-- Git 同步为本机真实通道：仅操作白名单 `reqora.*.yaml` 与 `reqora.MANIFEST.md`，凭据按脱敏/还原规则保持本地，冲突未裁决不写入快照或文件；不做 CRDT 自动合并。外部写入监听（2 秒轮询 + 聚焦）与 Git 同步相互独立，均经 CAS/备份保护，不静默覆盖用户编辑。
+- Git 同步为本机真实通道：仅操作白名单 `reqora.*.yaml` 与 `reqora.MANIFEST.md`，凭据按脱敏/还原规则保持本地（三态 `secret`：`true` 置空、`false` 显式共享原值、无 flag 敏感键按名称推断脱敏），冲突未裁决不写入快照或文件；不做 CRDT 自动合并。外部写入监听（2 秒轮询 + 聚焦）与 Git 同步相互独立，均经 CAS/备份保护，不静默覆盖用户编辑。
+- Git 同步阻塞动作已 offload 出串行 worker，`git_busy` 先在阻塞前发布并在 `SyncWorkerDone` 清除；每个 git 子进程 30 秒超时并终止进程组；错误/输出经 `redact_free_text` 脱敏。Web 参考 `src/lib/gitMirror.ts:231-251` 的同源 `secret:false` 问题本轮未改 Web 源码，已记录于上表。
 - 仅在本独立 worktree 分支提交，未触碰主工作树、未推送、未开 PR。
