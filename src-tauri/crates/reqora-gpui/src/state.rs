@@ -344,6 +344,9 @@ pub enum Intent {
     AddRowWithValues(String, String, String),
     SetBodyContent(String),
     ToggleProtocolDock,
+    DeleteBodyItem(String),
+    AddEnvVariable(String, String),
+    DeleteEnvVariable(String),
 }
 
 impl From<&str> for SideView {

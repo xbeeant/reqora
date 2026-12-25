@@ -47,6 +47,15 @@ fn dialog_input(cx: &Cx<'_>, id: &str, key: &str, placeholder: &str) -> Div {
             .child(label(placeholder, 10.5, p.ink_faint))))
 }
 
+fn form_field(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
+    let p = palette(cx.mode);
+    cx.form_edits.get(id).map(|state| {
+        div().h(px(30.)).px(px(6.)).flex().items_center()
+            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+            .child(Input::new(state).id(placeholder.to_string()).h(px(26.)).flex_1())
+    }).unwrap_or_else(|| div().h(px(30.)).child(label(placeholder, 10.5, p.ink_faint)))
+}
+
 fn result_box(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let Some(value) = &cx.snap.protocol_result else { return div() };
@@ -303,8 +312,31 @@ pub fn modal_body(cx: &Cx<'_>, modal: Modal) -> Div {
                         .child(label(if active { "●" } else { "○" }, 10., p.brand[5]))
                         .child(label(name, 11.5, p.ink)),
                     move || Intent::ChangeEnvironment(id.clone())));
+                if active {
+                    for var in env.get("variables").and_then(Value::as_array).cloned().unwrap_or_default() {
+                        let key = var.get("key").and_then(Value::as_str).unwrap_or("").to_string();
+                        let val = var.get("value").and_then(Value::as_str).unwrap_or("");
+                        let secret = var.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                        let display = if secret { "••••••••".to_string() } else { val.to_string() };
+                        let dk = key.clone();
+                        col = col.child(div().flex().items_center().gap(px(8.)).pl(px(22.)).py(px(3.))
+                            .child(div().w(px(110.)).child(label(&key, 11., p.ink_soft)))
+                            .child(div().flex_1().child(label(display, 11., p.ink)))
+                            .child(super::hoverable(apply_click(
+                                div().w(px(20.)).child(label("×", 12., p.ink_faint)),
+                                on_intent(cx, move || Intent::DeleteEnvVariable(dk.clone())),
+                            ), &p)));
+                    }
+                    col = col.child(div().flex().items_center().gap(px(6.)).pl(px(22.)).py(px(5.))
+                        .child(form_field(cx, "field.env.key", "变量名"))
+                        .child(form_field(cx, "field.env.value", "变量值"))
+                        .child(action_chip(cx, "env-add-var", "添加", {
+                            let key = f("__env_key"); let value = f("__env_value");
+                            move || Intent::AddEnvVariable(key.clone(), value.clone())
+                        })));
+                }
             }
-            if envs.is_empty() { col = col.child(empty_state("暂无环境", "在设置中心创建环境变量", cx.mode)); }
+            if envs.is_empty() { col = col.child(empty_state("暂无环境", "添加变量名与值即可创建本地环境", cx.mode)); }
             col.child(label("私密变量由本机保险库加密，不进入导出和日志", 10., p.ink_faint))
         }
         Modal::Settings => {

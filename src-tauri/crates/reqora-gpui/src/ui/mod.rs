@@ -2,6 +2,7 @@
 //! published workspace snapshot and never perform IO or call `reqora-core`.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, ElementId, SharedString, Window, actions, div, px, rgb};
@@ -202,19 +203,18 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
     div()
         .w(px(272.)).flex_shrink_0().flex().flex_col()
         .border_r_1().border_color(p.border).bg(p.surface)
-        .child(apply_click(
+        .child(hoverable(apply_click(
             div().mx(px(10.)).mt(px(10.)).mb(px(8.)).h(px(30.))
                 .flex().items_center().gap(px(8.)).px(px(9.))
                 .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
-                .child(label("搜索接口 / 用例…", 11., p.ink_faint)),
+                .child(label("搜索接口 / 用例…", 11., p.ink_faint))
+                .child(div().ml_auto().child(label("⌘K", 10., p.ink_faint))),
             on_intent(cx, || Intent::OpenModal("search".into())),
-        ))
+        ), &p))
         .child(
             div().mx(px(10.)).flex().border_b_1().border_color(p.border)
-                .child(div().flex_1().py(px(8.)).flex().justify_center()
-                    .child(label("接口", 11., p.brand[5])))
-                .child(div().flex_1().py(px(8.)).flex().justify_center()
-                    .child(label("用例", 11., p.ink_faint))),
+                .child(clickable_tab(cx, "接口", cx.view == SideView::Apis, || Intent::SetView(SideView::Apis)))
+                .child(clickable_tab(cx, "用例", cx.view == SideView::Cases, || Intent::SetView(SideView::Cases))),
         )
         .child(tree)
         .child(
@@ -223,6 +223,20 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
                 .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(p.ok))
                 .child(label("GPUI 原生引擎就绪", 10., p.ink_faint)),
         )
+}
+
+fn clickable_tab(
+    cx: &Cx<'_>,
+    text: &'static str,
+    active: bool,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> Div {
+    let p = palette(cx.mode);
+    let cell = div().flex_1().py(px(8.)).flex().justify_center()
+        .border_b(if active { px(2.) } else { px(0.) })
+        .border_color(if active { p.brand[5] } else { p.border })
+        .child(label(text, 11., if active { p.brand[5] } else { p.ink_faint }));
+    apply_click(hoverable(cell, &p), on_intent(cx, make))
 }
 
 /// 39px centre tab bar.
@@ -234,14 +248,29 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
     for tab in &cx.snap.tabs {
         let active = cx.snap.active_tab.as_deref() == Some(tab.id.as_str());
         let id = tab.id.clone();
-        let cell = div().max_w(px(220.)).flex().items_center().gap(px(7.))
+        let close_id = id.clone();
+        let mut cell = div().max_w(px(220.)).flex().items_center().gap(px(7.))
             .px(px(12.)).border_r_1().border_color(p.border)
-            .bg(if active { p.surface } else { p.surface_muted })
-            .child(label(&tab.method, 9.5, method_color(&tab.method, cx.mode)))
-            .child(label(&tab.name, 11.5, if active { p.ink } else { p.ink_faint }));
-        row = row.child(apply_click(cell, on_intent(cx, move || Intent::SelectRequest(id.clone()))));
+            .bg(if active { p.surface } else { p.surface_muted });
+        cell = cell.child(apply_click(
+            div().flex().items_center().gap(px(7.))
+                .child(label(&tab.method, 9.5, method_color(&tab.method, cx.mode)))
+                .child(label(&tab.name, 11.5, if active { p.ink } else { p.ink_faint })),
+            on_intent(cx, move || Intent::SelectRequest(id.clone())),
+        ));
+        let close = hoverable(
+            div().w(px(18.)).h(px(18.)).rounded(px(4.))
+                .flex().items_center().justify_center()
+                .child(label("×", 11., p.ink_faint)),
+            &p,
+        );
+        cell = cell.child(apply_click(close, on_intent(cx, move || Intent::CloseTab(close_id.clone()))));
+        row = row.child(cell);
     }
-    let plus = div().px(px(10.)).flex().items_center().child(label("+", 14., p.ink_faint));
+    let plus = hoverable(
+        div().px(px(10.)).flex().items_center().child(label("+", 14., p.ink_faint)),
+        &p,
+    );
     row.child(apply_click(plus, on_intent(cx, || Intent::NewRequest)))
 }
 
@@ -372,6 +401,13 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 .child(Input::new(state).id(key.to_string()).h(px(26.)).flex_1())
         }).unwrap_or_else(|| div().h(px(30.)).child(label(key, 11., p.ink_faint)))
     };
+    let draft_input = |id: &str, key: &str| -> Div {
+        cx.form_edits.get(id).map(|state| {
+            div().h(px(30.)).px(px(6.)).flex().items_center()
+                .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+                .child(Input::new(state).id(key.to_string()).h(px(26.)).flex_1())
+        }).unwrap_or_else(|| div().h(px(30.)).child(label(key, 11., p.ink_faint)))
+    };
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(12.)).gap(px(6.));
     match cx.editor_tab {
         EditorTab::Params | EditorTab::Headers => {
@@ -404,6 +440,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                         .child(chk)
                         .child(div().flex_1().child(label(k, 11.5, p.ink)))
                         .child(div().flex_1().child(label(v, 11.5, p.ink_soft)))
+                        .child(label(if enabled { "启用" } else { "停用" }, 10., p.ink_faint))
                         .child(del),
                 );
             }
@@ -442,13 +479,29 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                     .child(field_input("field.body.variables", "graphql-variables")),
                 "form-urlencoded" | "form-data" => {
                     let items = body.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                    col = col.child(
+                        div().flex().gap(px(8.)).pb(px(4.)).border_b_1().border_color(p.border)
+                            .child(div().flex_1().child(label("键", 11., p.ink_soft)))
+                            .child(div().flex_1().child(label("值", 11., p.ink_soft)))
+                            .child(div().w(px(24.))),
+                    );
                     for item in &items {
-                        col = col.child(div().flex().gap(px(8.)).py(px(4.))
-                            .child(div().flex_1().child(label(item.get("key").and_then(serde_json::Value::as_str).unwrap_or(""), 11.5, p.ink)))
-                            .child(div().flex_1().child(label(item.get("value").and_then(serde_json::Value::as_str).unwrap_or(""), 11.5, p.ink_soft))));
+                        let did = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                        col = col.child(div().flex().items_center().gap(px(8.)).py(px(4.))
+                            .child(div().flex_1().child(draft_input(&format!("body-key-{did}"), "key")))
+                            .child(div().flex_1().child(draft_input(&format!("body-val-{did}"), "value")))
+                            .child(hoverable(apply_click(
+                                div().w(px(24.)).flex().items_center().justify_center().child(label("×", 13., p.ink_faint)),
+                                on_intent(cx, move || Intent::DeleteBodyItem(did.clone())),
+                            ), &p)));
                     }
+                    if items.is_empty() { col = col.child(label("暂无字段，点击下方「新增字段」添加", 11., p.ink_faint)); }
                     let add_kind = body_type.clone();
-                    col.child(action_chip(cx, "body-add-item", "新增字段", move || Intent::AddRow("body".into(), add_kind.clone())))
+                    col.child(hoverable(apply_click(
+                        div().px(px(9.)).py(px(5.)).rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+                            .child(label("+ 新增字段", 11., p.ink_soft)),
+                        on_intent(cx, move || Intent::AddRow("body".into(), add_kind.clone())),
+                    ), &p))
                 }
                 "binary" => col.child(field_input("body-content", "binary-path"))
                     .child(label("文件内容以 base64 形式进入 reqora-core 发送链", 10.5, p.ink_faint)),
@@ -480,21 +533,29 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
             }
         }
         EditorTab::Scripts => col
-            .child(label("前置 / 后置脚本", 11.5, p.ink))
-            .child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
-                .border_1().border_color(p.border).bg(p.code_bg)
-                .child(label(draft.get("preScript").and_then(serde_json::Value::as_str).unwrap_or("// 使用受限 JS 运行时执行"), 11.5, p.code_ink)))
-            .child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
-                .border_1().border_color(p.border).bg(p.code_bg)
-                .child(label(draft.get("postScript").and_then(serde_json::Value::as_str).unwrap_or("// 校验响应并提取变量"), 11.5, p.code_ink))),
+            .child(label("前置脚本（Pre-request）", 11.5, p.ink_soft))
+            .child(draft_input("field.preScript", "pre-script"))
+            .child(label("后置脚本（Test）", 11.5, p.ink_soft))
+            .child(draft_input("field.postScript", "post-script"))
+            .child(label("脚本由 reqora-core 受限运行时执行，敏感变量不会进入日志", 10., p.ink_faint)),
         EditorTab::Assertions => {
             let items = draft.get("assertions").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
             for item in &items {
-                col = col.child(div().px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
-                    .child(label(item.get("expression").and_then(serde_json::Value::as_str).unwrap_or("断言"), 11.5, p.ink)));
+                let did = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                let aid = did.clone();
+                col = col.child(div().flex().items_center().gap(px(8.)).py(px(4.))
+                    .child(div().flex_1().child(draft_input(&format!("assertion-{did}"), "expression")))
+                    .child(hoverable(apply_click(
+                        div().w(px(24.)).flex().items_center().justify_center().child(label("×", 13., p.ink_faint)),
+                        on_intent(cx, move || Intent::DeleteRow("assertions".into(), aid.clone())),
+                    ), &p)));
             }
             if items.is_empty() { col = col.child(panels::empty_state("暂无断言", "添加状态码 / JSON 路径断言", cx.mode)); }
-            col.child(action_chip(cx, "assertion-add", "新增断言", || Intent::AddRow("assertions".into(), "row".into())))
+            col.child(hoverable(apply_click(
+                div().px(px(9.)).py(px(5.)).rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+                    .child(label("+ 新增断言", 11., p.ink_soft)),
+                on_intent(cx, || Intent::AddRow("assertions".into(), "row".into())),
+            ), &p))
         }
         EditorTab::Settings => col
             .child(label("请求设置", 11.5, p.ink))
@@ -534,25 +595,24 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
         )
 }
 
-fn debug_split_or_detail(cx: &Cx<'_>) -> Div {
+fn debug_split_or_detail(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     match cx.detail_tab {
         DetailTab::Debug | DetailTab::Edit => debug_split(cx),
-        _ => div(),
+        _ => div().into_any_element(),
     }
 }
 
-pub fn debug_split(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
+pub fn debug_split(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     if cx.stacked {
-        div().flex_1().min_h(px(0.)).flex().flex_col()
-            .child(request_editor(cx).h(px(320.)))
-            .child(div().h(px(6.)).bg(p.surface_muted))
-            .child(response_viewer(cx))
+        v_resizable("editor-response-split")
+            .child(resizable_panel().size(px(320.)).child(request_editor(cx)))
+            .child(resizable_panel().child(response_viewer(cx)))
+            .into_any_element()
     } else {
-        div().flex_1().min_h(px(0.)).flex()
-            .child(request_editor(cx).w(px(520.)))
-            .child(div().w(px(6.)).bg(p.surface_muted))
-            .child(response_viewer(cx))
+        h_resizable("editor-response-split")
+            .child(resizable_panel().size(px(520.)).child(request_editor(cx)))
+            .child(resizable_panel().child(response_viewer(cx)))
+            .into_any_element()
     }
 }
 
@@ -660,29 +720,39 @@ impl AppView {
                 }
             });
             _input_subscriptions.push(sub);
+            let placeholder = if *id == "modal.import" { "粘贴 Postman / OpenAPI JSON 或 cURL 命令" }
+                else if *id == "modal.mcp.url" { "http://127.0.0.1:3000/mcp" }
+                else if *id == "modal.grpc.address" { "127.0.0.1:50051" }
+                else if *id == "modal.search" { "搜索集合、接口、用例" }
+                else { "" };
+            state.update(cx, |st, cx| {
+                if !placeholder.is_empty() { st.set_placeholder(placeholder, window, cx); }
+            });
             inputs.insert((*id).to_string(), state);
         }
-        let mut form_edits = std::collections::HashMap::new();
-        let form_specs: &[(&str, &str, &str)] = &[
-            ("row-key", "", "__new_row_key"),
-            ("row-value", "", "__new_row_value"),
-            ("body-content", "", "body.content"),
-            ("mcp-args", "{}", "__mcp_args"),
-        ];
-        for (id, initial, path) in form_specs {
+        let mut dynamic_inputs = std::collections::HashMap::new();
+        let sender_dyn = workspace.sender();
+        for (id, path, initial) in [
+            ("row-key", "__new_row_key", ""), ("row-value", "__new_row_value", ""),
+            ("mcp-args", "__mcp_args", "{}"), ("body-content", "body.content", ""),
+            ("field.preScript", "preScript", ""), ("field.postScript", "postScript", ""),
+            ("field.assertion.expr", "__assertion_expr", ""),
+            ("field.env.key", "__env_key", ""), ("field.env.value", "__env_value", ""),
+            ("field.name.new", "__request_name", ""),
+        ] {
             let state = cx.new(|cx| {
                 let mut s = InputState::new(window, cx);
-                if !initial.is_empty() { s = s.default_value(*initial); }
+                if !initial.is_empty() { s = s.default_value(initial); }
                 s
             });
-            let s = sender.clone();
-            let path = (*path).to_string();
+            let s = sender_dyn.clone();
+            let path = path.to_string();
             let sub = cx.subscribe(&state, move |_, input, event: &InputEvent, cx| {
-                let _ = &s;
                 if matches!(event, InputEvent::Change) || matches!(event, InputEvent::PressEnter { .. }) {
                     let value = input.read(cx).value().to_string();
                     let intent = match path.as_str() {
-                        "__new_row_key" | "__new_row_value" => Intent::SetModalField(path.clone(), value),
+                        "preScript" => Intent::SetDraftField("preScript".into(), value),
+                        "postScript" => Intent::SetDraftField("postScript".into(), value),
                         "body.content" => Intent::SetBodyContent(value),
                         _ => Intent::SetModalField(path.clone(), value),
                     };
@@ -690,10 +760,10 @@ impl AppView {
                 }
             });
             _input_subscriptions.push(sub);
-            form_edits.insert((*id).to_string(), state);
+            dynamic_inputs.insert(id.to_string(), state);
         }
         let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/api"));
-        form_edits.insert("url-input".to_string(), url_input.clone());
+        dynamic_inputs.insert("url-input".to_string(), url_input.clone());
         let _url_subscription = cx.subscribe(&url_input, move |_this, input, event: &InputEvent, _cx| {
             if matches!(event, InputEvent::PressEnter { .. }) || matches!(event, InputEvent::Change) {
                 let _ = sender.send(Intent::SetUrl(input.read(_cx).value().to_string()));
@@ -705,7 +775,7 @@ impl AppView {
             url_input,
             _url_subscription,
             inputs,
-            form_edits,
+            form_edits: dynamic_inputs,
             _input_subscriptions,
         }
     }
@@ -730,8 +800,14 @@ impl Render for AppView {
         if self.refresh_subscribed.compare_exchange(false, true, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
             let rx = self.workspace.subscribe();
             cx.spawn(async move |this, cx| {
-                while rx.recv().is_ok() {
-                    let _ = this.update(cx, |_, cx| cx.notify());
+                loop {
+                    match rx.try_recv() {
+                        Ok(_) => { let _ = this.update(cx, |_, cx| cx.notify()); }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            smol::Timer::after(std::time::Duration::from_millis(16)).await;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    }
                 }
             }).detach();
         }
@@ -760,6 +836,8 @@ impl Render for AppView {
             ("field.auth.password", snap.draft.get("auth").and_then(|a| a.get("password")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
             ("field.auth.key", snap.draft.get("auth").and_then(|a| a.get("key")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
             ("field.auth.value", snap.draft.get("auth").and_then(|a| a.get("value")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.preScript", snap.draft.get("preScript").and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.postScript", snap.draft.get("postScript").and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
             ("modal.search", snap.search_query.clone()),
             ("modal.import", snap.modal_fields.get("import").cloned().unwrap_or_default()),
         ] {

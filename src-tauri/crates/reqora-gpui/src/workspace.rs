@@ -220,6 +220,7 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
 async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
     state.generation = generation;
     state.error = None;
+    let before = state.snapshot.clone();
     match intent {
         Intent::LoadWorkspace => {
             match crate::engine::load_workspace() {
@@ -318,34 +319,49 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             set_draft_path(&mut state.draft, &key, value);
         }
         Intent::SetRowField(target, row_id, field, value) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
-            let Some(rows) = state.draft.get_mut(arr_name).and_then(Value::as_array_mut) else { return state };
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", "body" => "body.items", "assertions" => "assertions", _ => return state };
+            let arr = if arr_name == "body.items" {
+                state.draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else {
+                state.draft.get_mut(arr_name)
+            };
+            let Some(rows) = arr.and_then(Value::as_array_mut) else { return state };
             if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                 row[field] = Value::String(value);
             }
         }
         Intent::ToggleRowEnabled(target, row_id, enabled) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
-            let Some(rows) = state.draft.get_mut(arr_name).and_then(Value::as_array_mut) else { return state };
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", "body" => "body.items", "assertions" => "assertions", _ => return state };
+            let arr = if arr_name == "body.items" {
+                state.draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else {
+                state.draft.get_mut(arr_name)
+            };
+            let Some(rows) = arr.and_then(Value::as_array_mut) else { return state };
             if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                 row["enabled"] = Value::Bool(enabled == "true");
             }
         }
         Intent::AddRow(target, kind) => {
-            let key = match (target.as_str(), kind.as_str()) {
-                ("headers", _) => "headers",
-                ("query", _) => "query",
-                ("body", "form-urlencoded") => "body.items",
-                ("body", "form-data") => "body.items",
+            let (key, new_row) = match (target.as_str(), kind.as_str()) {
+                ("headers", _) => ("headers", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
+                ("query", _) => ("query", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
+                ("body", "form-urlencoded") | ("body", "form-data") => {
+                    ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
+                }
+                ("assertions", _) => ("assertions", json!({ "id": format!("row-{generation}"), "expression": "", "enabled": true })),
                 _ => return state,
             };
-            let id = format!("row-{}", generation);
-            let new_row = json!({ "id": id, "key": "", "value": "", "enabled": true });
             set_draft_array_item(&mut state.draft, key, new_row);
         }
         Intent::DeleteRow(target, row_id) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
-            if let Some(rows) = state.draft.get_mut(arr_name).and_then(Value::as_array_mut) {
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", "body" => "body.items", "assertions" => "assertions", _ => return state };
+            let arr = if arr_name == "body.items" {
+                state.draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else {
+                state.draft.get_mut(arr_name)
+            };
+            if let Some(rows) = arr.and_then(Value::as_array_mut) {
                 rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(row_id.as_str()));
             }
         }
@@ -491,6 +507,47 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 obj.insert("content".into(), Value::String(content));
             }
         }
+        Intent::DeleteBodyItem(id) => {
+            if let Some(items) = state.draft.get_mut("body").and_then(|b| b.get_mut("items")).and_then(Value::as_array_mut) {
+                items.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+        }
+        Intent::AddEnvVariable(key, value) => {
+            if !key.trim().is_empty() {
+                let env_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or("local").to_string();
+                let vars = state.snapshot.as_object_mut()
+                    .map(|o| o.entry("environments").or_insert_with(|| json!([])))
+                    .and_then(Value::as_array_mut);
+                if let Some(vars) = vars {
+                    let env = if let Some(env) = vars.iter_mut().find(|e| e.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
+                        env
+                    } else {
+                        vars.push(json!({ "id": env_id, "name": "本地环境", "variables": [] }));
+                        vars.last_mut().expect("pushed")
+                    };
+                    let rows = env.as_object_mut()
+                        .map(|o| o.entry("variables").or_insert_with(|| json!([])))
+                        .and_then(Value::as_array_mut);
+                    if let Some(rows) = rows {
+                        if let Some(row) = rows.iter_mut().find(|v| v.get("key").and_then(Value::as_str) == Some(key.as_str())) {
+                            row["value"] = Value::String(value);
+                        } else {
+                            rows.push(json!({ "key": key, "value": value, "secret": false }));
+                        }
+                    }
+                }
+                state.snapshot["activeEnvironmentId"] = Value::String(env_id);
+            }
+        }
+        Intent::DeleteEnvVariable(key) => {
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                for env in envs.iter_mut() {
+                    if let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
+                        rows.retain(|v| v.get("key").and_then(Value::as_str) != Some(key.as_str()));
+                    }
+                }
+            }
+        }
         Intent::ToggleProtocolDock => {
             let open = state.modal_fields.get("protocolOpen").map(String::as_str) == Some("1");
             state.modal_fields.insert("protocolOpen".into(), if open { "0".into() } else { "1".into() });
@@ -500,6 +557,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.error = Some(format!("切换项目: {id}"));
         }
         Intent::DismissError => { state.error = None; }
+    }
+    if state.snapshot != before && state.snapshot.is_object() && let Err(error) = crate::engine::save_workspace(&state.snapshot) {
+        state.error = Some(error);
     }
     state
 }
@@ -681,6 +741,29 @@ mod phase3_tests {
         assert_eq!(state.snapshot["settings"]["timeoutSecs"], 35);
         state = smol::block_on(apply(3, state, Intent::UpdateSettings("verifyTls".into(), "false".into())));
         assert_eq!(state.snapshot["settings"]["verifyTls"], false);
+    }
+
+    #[test]
+    fn body_items_assertions_and_env_variables_round_trip() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "form-data".into())));
+        state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "form-data".into())));
+        let body_id = state.draft["body"]["items"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(3, state, Intent::SetRowField("body".into(), body_id.clone(), "key".into(), "file".into())));
+        assert_eq!(state.draft["body"]["items"][0]["key"], "file");
+        state = smol::block_on(apply(4, state, Intent::DeleteBodyItem(body_id)));
+        assert_eq!(state.draft["body"]["items"].as_array().map(Vec::len), Some(0));
+        state = smol::block_on(apply(5, state, Intent::AddRow("assertions".into(), "row".into())));
+        assert_eq!(state.draft["assertions"].as_array().map(Vec::len), Some(1));
+        let assertion_id = state.draft["assertions"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(6, state, Intent::SetRowField("assertions".into(), assertion_id.clone(), "expression".into(), "status == 200".into())));
+        assert_eq!(state.draft["assertions"][0]["expression"], "status == 200");
+        state = smol::block_on(apply(7, state, Intent::DeleteRow("assertions".into(), assertion_id)));
+        assert_eq!(state.draft["assertions"].as_array().map(Vec::len), Some(0));
+        state = smol::block_on(apply(8, state, Intent::AddEnvVariable("BASE_URL".into(), "https://example.test".into())));
+        assert_eq!(state.snapshot["environments"][0]["variables"][0]["key"], "BASE_URL");
+        state = smol::block_on(apply(9, state, Intent::DeleteEnvVariable("BASE_URL".into())));
+        assert_eq!(state.snapshot["environments"][0]["variables"].as_array().map(Vec::len), Some(0));
     }
 
     #[test]
