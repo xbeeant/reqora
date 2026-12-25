@@ -3,10 +3,30 @@
 //! the published snapshot, so stale results from older generations are never
 //! rendered and no shared state is written concurrently.
 
-use crate::state::{Intent, OpenTab, Snapshot};
+use crate::state::{DesktopSnapshot, Intent, OpenTab, Snapshot};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
+
+/// A clonable handle that enqueues intents into the single workspace queue.
+#[derive(Clone)]
+pub struct SenderHandle(Arc<(Mutex<Shared>, Condvar)>);
+
+impl SenderHandle {
+    pub fn send(&self, intent: Intent) -> Result<(), std::sync::mpsc::SendError<Intent>> {
+        let (lock, condvar) = &*self.0;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(std::sync::mpsc::SendError(intent));
+        }
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
+        state.queue.push_back(Task { generation, intent });
+        condvar.notify_one();
+        Ok(())
+    }
+}
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -80,6 +100,12 @@ impl Workspace {
 
     /// Queue an intent with a fresh generation; only this function writes the
     /// queue under the shared lock, so ordering is total across UI threads.
+    /// Cloneable sender into the serial intent queue. UI callbacks use this
+    /// so no shared mutable UI state or global singleton is needed.
+    pub fn sender(&self) -> SenderHandle {
+        SenderHandle(self.shared.clone())
+    }
+
     pub fn dispatch(&self, intent: Intent) {
         let (lock, condvar) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -168,27 +194,32 @@ fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -
     state.error = None;
     match intent {
         Intent::LoadWorkspace => {
-            state.snapshot = json!({ "collections": [], "environments": [], "seeded": true });
+            state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
+            state.error = crate::engine::load_workspace().err();
         }
         Intent::SaveSnapshot(snapshot) => {
             state.snapshot = *snapshot;
+            if let Err(error) = crate::engine::save_workspace(&state.snapshot) {
+                state.error = Some(error);
+            }
         }
         Intent::SendRequest(spec) => {
             let spec = *spec;
+            let url = spec.url.clone();
+            state.response = crate::engine::send_request(&spec, &state.snapshot["settings"])
+                .or_else(|| Some(json!({
+                    "status": 0, "statusText": "",
+                    "ok": false, "timeMs": 0, "size": 0, "body": "",
+                    "headers": [], "url": url, "method": spec.method,
+                })));
             state.is_sending = true;
-            state.response = Some(json!({
-                "status": 0,
-                "statusText": "",
-                "ok": false,
-                "timeMs": 0,
-                "size": 0,
-                "body": "",
-                "headers": [],
-                "url": spec.url,
-                "method": spec.method,
-            }));
         }
         Intent::CancelSend(_) => { state.is_sending = false; }
+        Intent::ToggleTheme => {
+            state.theme = if state.theme == "dark" { "light".into() } else { "dark".into() };
+        }
+        Intent::ToggleConsole | Intent::SaveRequest | Intent::Search | Intent::NewTab
+        | Intent::CloseActiveTab | Intent::ToggleSplitLayout => {}
         Intent::SetTheme(theme) => { state.theme = theme; }
         Intent::SetView(_) | Intent::SetDetailTab(_) | Intent::SetEditorTab(_)
         | Intent::SetResponseTab(_) => {}
@@ -240,12 +271,13 @@ mod tests {
         ws.dispatch(Intent::NewRequest);
         ws.dispatch(Intent::SelectRequest("req-1".into()));
         ws.dispatch(Intent::SetDraftField("url".into(), "https://example.test".into()));
-        let rx = ws.subscribe();
-        let mut last = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("snapshot");
-        for _ in 0..3 {
-            last = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("snapshot");
+        let mut last = ws.snapshot();
+        for _ in 0..100 {
+            if last.generation >= 3 { break; }
+            std::thread::yield_now();
+            last = ws.snapshot();
         }
-        assert_eq!(last.generation, ws.generation());
+        assert_eq!(last.generation, 3);
         assert_eq!(last.draft["url"], "https://example.test");
         assert_eq!(last.active_tab.as_deref(), Some("req-1"));
         assert_eq!(last.tabs.len(), 2);
@@ -272,6 +304,6 @@ mod tests {
         let state = apply(7, base(), Intent::SendRequest(Box::new(spec)));
         assert_eq!(state.generation, 7);
         assert!(state.is_sending);
-        assert_eq!(state.response.unwrap()["url"], "https://example.test/health");
+        assert_eq!(state.response.expect("response")["url"], "https://example.test/health");
     }
 }

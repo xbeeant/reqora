@@ -5,14 +5,13 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Div, ElementId, SharedString, Window, actions, div, px, rgb};
 
+
 use crate::state::{DetailTab, EditorTab, Intent, ResponseTab, SideView};
 use crate::theme::{ThemeMode, method_color, palette};
 use crate::workspace::WorkspaceSnapshot;
 
-actions!(reqora_gpui, [
-    SendRequest, SaveRequest, CancelSend, Search, ToggleConsole, ToggleTheme,
-    NewTab, CloseActiveTab, ToggleSplitLayout,
-]);
+actions!(reqora_gpui, [SendRequest, SaveRequest, CancelSend, ToggleConsole, ToggleTheme]);
+
 
 /// Local view-selection state owned by the root view; authoritative workspace
 /// state lives in the serial `Workspace`.
@@ -25,6 +24,9 @@ pub struct UiState {
     pub stacked: bool,
 }
 
+/// Click/action payload routed through the root view, avoiding any global mutable UI state.
+pub struct DispatchIntent(pub Intent);
+
 pub struct Cx<'a> {
     pub snap: &'a WorkspaceSnapshot,
     pub mode: ThemeMode,
@@ -34,6 +36,7 @@ pub struct Cx<'a> {
     pub response_tab: ResponseTab,
     pub show_console: bool,
     pub stacked: bool,
+    pub dispatch: Option<std::sync::Arc<dyn Fn(Intent) + Send + Sync>>,
 }
 
 fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
@@ -44,8 +47,36 @@ fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div
     )
 }
 
-fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Button {
-    Button::new(id).label(text).secondary()
+type ClickFn = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+fn on_intent(cx: &Cx<'_>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Option<ClickFn> {
+    cx.dispatch.as_ref().map(|d| {
+        let d = std::sync::Arc::clone(d);
+        std::sync::Arc::new(move || d(make())) as ClickFn
+    })
+}
+
+fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
+    if let Some(h) = handler {
+        element.interactivity().on_click(
+            move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, _: &mut gpui_kit::App| h(),
+        );
+    }
+    element
+}
+
+fn action_chip(
+    cx: &Cx<'_>,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> Button {
+    let handler = on_intent(cx, make);
+    let mut b = Button::new(id).label(text).secondary();
+    if let Some(h) = handler {
+        b = b.on_click(move |_, _, _| h());
+    }
+    b
 }
 
 /// Apifox-style 52px top toolbar: brand, project crumb, search, environment,
@@ -88,12 +119,12 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
                 .child(label("⌘K", 10., p.ink_faint)),
         )
         .child(div().ml_auto().flex().items_center().gap(px(6.)))
-        .child(chip("top-env", "默认环境"))
-        .child(chip("top-import", "导入"))
-        .child(chip("top-export", "导出"))
-        .child(chip("top-console", "控制台"))
-        .child(chip("top-ai", "AI 生成"))
-        .child(chip("top-settings", "设置"))
+        .child(action_chip(cx, "top-env", "默认环境", || Intent::LoadWorkspace))
+        .child(action_chip(cx, "top-import", "导入", || Intent::LoadWorkspace))
+        .child(action_chip(cx, "top-export", "导出", || Intent::SaveRequest))
+        .child(action_chip(cx, "top-console", "控制台", || Intent::ToggleConsole))
+        .child(action_chip(cx, "top-ai", "AI 生成", || Intent::SetDetailTab(DetailTab::Edit)))
+        .child(action_chip(cx, "top-settings", "设置", || Intent::ToggleTheme))
 }
 
 fn count_requests(cx: &Cx<'_>) -> usize {
@@ -115,12 +146,11 @@ pub fn rail(cx: &Cx<'_>) -> Div {
         .py(px(12.)).border_r_1().border_color(p.border).bg(p.surface_muted);
     for (item, glyph) in views {
         let active = cx.view == item;
-        col = col.child(
-            div().w(px(32.)).h(px(32.)).rounded(px(8.))
-                .bg(if active { p.brand[0] } else { p.surface_muted })
-                .flex().items_center().justify_center()
-                .child(label(glyph, 12., if active { p.brand[5] } else { p.ink_faint })),
-        );
+        let cell = div().w(px(32.)).h(px(32.)).rounded(px(8.))
+            .bg(if active { p.brand[0] } else { p.surface_muted })
+            .flex().items_center().justify_center()
+            .child(label(glyph, 12., if active { p.brand[5] } else { p.ink_faint }));
+        col = col.child(apply_click(cell, on_intent(cx, move || Intent::SetView(item))));
     }
     col.child(div().mt_auto())
         .child(div().w(px(32.)).h(px(32.)).rounded(px(8.))
@@ -148,15 +178,15 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
                 for item in items {
                     let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("未命名请求");
                     let method = item.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
-                    tree = tree.child(
-                        div().flex().items_center().gap(px(7.)).pl(px(22.)).pr(px(8.)).py(px(6.))
-                            .rounded(px(6.))
-                            .child(
-                                div().w(px(46.)).flex().justify_center()
-                                    .child(label(method, 9.5, method_color(method, cx.mode))),
-                            )
-                            .child(label(name, 11.5, p.ink_soft)),
-                    );
+                    let id = item.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                    let row = div().flex().items_center().gap(px(7.)).pl(px(22.)).pr(px(8.)).py(px(6.))
+                        .rounded(px(6.))
+                        .child(
+                            div().w(px(46.)).flex().justify_center()
+                                .child(label(method, 9.5, method_color(method, cx.mode))),
+                        )
+                        .child(label(name, 11.5, p.ink_soft));
+                    tree = tree.child(apply_click(row, on_intent(cx, move || Intent::SelectRequest(id.clone()))));
                 }
             }
         }
@@ -196,15 +226,16 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
         .border_b_1().border_color(p.border).bg(p.surface_muted);
     for tab in &cx.snap.tabs {
         let active = cx.snap.active_tab.as_deref() == Some(tab.id.as_str());
-        row = row.child(
-            div().max_w(px(220.)).flex().items_center().gap(px(7.))
-                .px(px(12.)).border_r_1().border_color(p.border)
-                .bg(if active { p.surface } else { p.surface_muted })
-                .child(label(&tab.method, 9.5, method_color(&tab.method, cx.mode)))
-                .child(label(&tab.name, 11.5, if active { p.ink } else { p.ink_faint })),
-        );
+        let id = tab.id.clone();
+        let cell = div().max_w(px(220.)).flex().items_center().gap(px(7.))
+            .px(px(12.)).border_r_1().border_color(p.border)
+            .bg(if active { p.surface } else { p.surface_muted })
+            .child(label(&tab.method, 9.5, method_color(&tab.method, cx.mode)))
+            .child(label(&tab.name, 11.5, if active { p.ink } else { p.ink_faint }));
+        row = row.child(apply_click(cell, on_intent(cx, move || Intent::SelectRequest(id.clone()))));
     }
-    row.child(div().px(px(10.)).flex().items_center().child(label("+", 14., p.ink_faint)))
+    let plus = div().px(px(10.)).flex().items_center().child(label("+", 14., p.ink_faint));
+    row.child(apply_click(plus, on_intent(cx, || Intent::NewRequest)))
 }
 
 /// 38px detail sub-tabs (文档/编辑/调试/运行历史/修订/压测/用例/Mock).
@@ -215,12 +246,11 @@ pub fn detail_tabs(cx: &Cx<'_>) -> Div {
         .border_b_1().border_color(p.border).bg(p.surface);
     for tab in DetailTab::ALL {
         let active = cx.detail_tab == tab;
-        row = row.child(
-            div().h_full().flex().items_center().px(px(12.))
-                .border_b(if active { px(2.) } else { px(0.) })
-                .border_color(if active { p.brand[5] } else { p.border })
-                .child(label(tab.label(), 12., if active { p.brand[5] } else { p.ink_faint })),
-        );
+        let cell = div().h_full().flex().items_center().px(px(12.))
+            .border_b(if active { px(2.) } else { px(0.) })
+            .border_color(if active { p.brand[5] } else { p.border })
+            .child(label(tab.label(), 12., if active { p.brand[5] } else { p.ink_faint }));
+        row = row.child(apply_click(cell, on_intent(cx, move || Intent::SetDetailTab(tab))));
     }
     row.child(div().ml_auto().pr(px(8.)).child(label(if cx.stacked { "⊟" } else { "◫" }, 11., p.ink_faint)))
 }
@@ -237,18 +267,44 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         .border_b_1().border_color(p.border);
     for tab in EditorTab::ALL {
         let active = cx.editor_tab == tab;
-        cfg = cfg.child(
-            div().flex().items_center().px(px(10.))
-                .border_b(if active { px(2.) } else { px(0.) })
-                .border_color(if active { p.brand[5] } else { p.border })
-                .child(label(tab.label(), 11., if active { p.brand[5] } else { p.ink_faint })),
-        );
+        let cell = div().flex().items_center().px(px(10.))
+            .border_b(if active { px(2.) } else { px(0.) })
+            .border_color(if active { p.brand[5] } else { p.border })
+            .child(label(tab.label(), 11., if active { p.brand[5] } else { p.ink_faint }));
+        cfg = cfg.child(apply_click(cell, on_intent(cx, move || Intent::SetEditorTab(tab))));
     }
-    let send = if cx.snap.is_sending {
+    let settings = cx.snap.snapshot.get("settings").cloned().unwrap_or(serde_json::Value::Null);
+    let draft = cx.snap.draft.clone();
+    let send_intent = on_intent(cx, move || {
+        let spec = crate::engine::spec_from_draft(&draft, &settings)
+            .unwrap_or_else(|_| reqora_core::models::RequestSpec {
+                id: String::new(), name: String::new(), method: "GET".into(),
+                url: String::new(), headers: Vec::new(), query: Vec::new(),
+                body: reqora_core::models::BodySpec::None, auth: reqora_core::models::AuthSpec::None,
+                variables: Default::default(), timeout_secs: None, follow_redirects: None,
+                verify_tls: None, proxy_url: None, use_cookies: None, http_version: None,
+            });
+        Intent::SendRequest(Box::new(crate::state::WireRequestSpec {
+            id: spec.id, name: spec.name, method: spec.method, url: spec.url,
+            headers: Vec::new(), query: Vec::new(),
+            body: serde_json::Value::Null, auth: serde_json::Value::Null,
+            variables: spec.variables, timeout_secs: spec.timeout_secs,
+            follow_redirects: spec.follow_redirects, verify_tls: spec.verify_tls,
+            proxy_url: spec.proxy_url, use_cookies: spec.use_cookies,
+            http_version: spec.http_version,
+        }))
+    });
+    let mut send = if cx.snap.is_sending {
         Button::new("editor-cancel").label("取消").danger()
     } else {
         Button::new("editor-send").label("发送").primary()
     };
+    if let Some(h) = send_intent { send = send.on_click(move |_, _, _| h()); }
+    let snap = cx.snap.snapshot.clone();
+    let mut save = Button::new("editor-save").label("保存").secondary();
+    if let Some(h) = on_intent(cx, move || Intent::SaveSnapshot(Box::new(snap.clone()))) {
+        save = save.on_click(move |_, _, _| h());
+    }
     div().flex_1().min_h(px(0.)).flex().flex_col().bg(p.surface)
         .child(
             div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(10.))
@@ -264,7 +320,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                         .child(label(if url.is_empty() { "https://example.com/api" } else { url }, 12., if url.is_empty() { p.ink_faint } else { p.ink })),
                 )
                 .child(send)
-                .child(Button::new("editor-save").label("保存").secondary()),
+                .child(save),
         )
         .child(
             div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(5.))
@@ -286,12 +342,11 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
     let mut tabs = div().flex_1().min_w(px(0.)).flex().items_center().gap(px(2.));
     for tab in ResponseTab::ALL {
         let active = cx.response_tab == tab;
-        tabs = tabs.child(
-            div().px(px(8.)).py(px(6.))
-                .border_b(if active { px(2.) } else { px(0.) })
-                .border_color(if active { p.brand[5] } else { p.border })
-                .child(label(tab.label(), 10.5, if active { p.brand[5] } else { p.ink_faint })),
-        );
+        let cell = div().px(px(8.)).py(px(6.))
+            .border_b(if active { px(2.) } else { px(0.) })
+            .border_color(if active { p.brand[5] } else { p.border })
+            .child(label(tab.label(), 10.5, if active { p.brand[5] } else { p.ink_faint }));
+        tabs = tabs.child(apply_click(cell, on_intent(cx, move || Intent::SetResponseTab(tab))));
     }
     let status = cx.snap.response.as_ref().and_then(|r| r.get("status")).and_then(|v| v.as_u64());
     let body = cx.snap.response.as_ref().and_then(|r| r.get("body")).and_then(|v| v.as_str()).unwrap_or("");
@@ -380,22 +435,14 @@ impl AppView {
         cx.notify();
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
-        let snap = self.workspace.snapshot();
-        match crate::engine::Engine::spec_from_draft(&snap.draft, &snap.snapshot["settings"]) {
-            Ok(spec) => self.dispatch(Intent::SendRequest(Box::new(crate::state::WireRequestSpec {
-                id: spec.id, name: spec.name, method: spec.method, url: spec.url,
-                headers: serde_json::to_value(&spec.headers).unwrap_or_default(),
-                query: serde_json::to_value(&spec.query).unwrap_or_default(),
-                body: serde_json::to_value(&spec.body).unwrap_or_default(),
-                auth: serde_json::to_value(&spec.auth).unwrap_or_default(),
-                variables: spec.variables, timeout_secs: spec.timeout_secs,
-                follow_redirects: spec.follow_redirects, verify_tls: spec.verify_tls,
-                proxy_url: spec.proxy_url, use_cookies: spec.use_cookies,
-                http_version: spec.http_version,
-            })), cx),
-            Err(error) => eprintln!("invalid request draft: {error}"),
-        }
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        self.dispatch(Intent::SendRequest(Box::new(crate::state::WireRequestSpec {
+            id: String::new(), name: String::new(), method: "GET".into(), url: String::new(),
+            headers: Vec::new(), query: Vec::new(), body: serde_json::Value::Null,
+            auth: serde_json::Value::Null, variables: Default::default(),
+            timeout_secs: None, follow_redirects: None, verify_tls: None,
+            proxy_url: None, use_cookies: None, http_version: None,
+        })), cx);
     }
 }
 
@@ -403,12 +450,17 @@ impl Render for AppView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.workspace.snapshot();
         let mode = ThemeMode::from_mode_name(&snap.theme);
+        let sender = self.workspace.sender();
+        let dispatch = Some(std::sync::Arc::new(move |intent: Intent| {
+            let _ = sender.send(intent);
+        }) as std::sync::Arc<dyn Fn(Intent) + Send + Sync>);
         let p = palette(mode);
         let render_cx = Cx {
             snap: &snap, mode,
             view: self.state.view, detail_tab: self.state.detail_tab,
             editor_tab: self.state.editor_tab, response_tab: self.state.response_tab,
             show_console: self.state.show_console, stacked: self.state.stacked,
+            dispatch,
         };
         div()
             .size_full().flex().flex_col().bg(p.surface).text_color(p.ink)

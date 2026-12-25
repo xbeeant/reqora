@@ -10,6 +10,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 reqora-core = { path = "../reqora-core" }
 tokio = { workspace = true }
+reqora = { path = "../.." }
 
 [lints]
 workspace = true

@@ -1,12 +1,12 @@
-mod app_config;
-mod bundled_assets;
-mod commands;
-mod error_log;
-mod logging;
-mod paths;
-mod projects;
-mod service;
-mod storage;
+pub mod app_config;
+pub mod bundled_assets;
+pub mod commands;
+pub mod error_log;
+pub mod logging;
+pub mod paths;
+pub mod projects;
+pub mod service;
+pub mod storage;
 
 // Wire contract + error types live in the Tauri-free reqora-core crate and are
 // referenced as reqora_core::{config, error, models} directly.

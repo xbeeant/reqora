@@ -171,6 +171,91 @@ pub struct WireRequestSpec {
     pub http_version: Option<String>,
 }
 
+/// Full desktop snapshot projection (the Web `WorkspaceSnapshot`).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSnapshot {
+    #[serde(default = "one")]
+    pub version: u32,
+    #[serde(default)]
+    pub seeded: bool,
+    #[serde(default)]
+    pub collections: Vec<Collection>,
+    #[serde(default)]
+    pub environments: Vec<Environment>,
+    #[serde(default)]
+    pub active_environment_id: Option<String>,
+    #[serde(default)]
+    pub cases: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub scenarios: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub trash: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub settings: serde_json::Value,
+    #[serde(default)]
+    pub theme: Option<String>,
+}
+
+fn one() -> u32 { 1 }
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub auth: serde_json::Value,
+    #[serde(default)]
+    pub items: Vec<RequestItem>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestItem {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub query: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub body: serde_json::Value,
+    #[serde(default)]
+    pub auth: serde_json::Value,
+    #[serde(default)]
+    pub doc: serde_json::Value,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Environment {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub variables: Vec<serde_json::Value>,
+}
+
+impl Default for DesktopSnapshot {
+    fn default() -> Self {
+        Self {
+            version: 1, seeded: false, collections: Vec::new(), environments: Vec::new(),
+            active_environment_id: None, cases: Vec::new(), scenarios: Vec::new(),
+            trash: Vec::new(),
+            settings: serde_json::json!({ "timeoutSecs": 30, "followRedirects": true, "verifyTls": true }),
+            theme: None,
+        }
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 /// Intent emitted by GPUI views. Workspace processes these on a single serial
 /// queue with a monotonic generation and publishes `WorkspaceSnapshot` back.
@@ -180,7 +265,15 @@ pub enum Intent {
     SendRequest(Box<WireRequestSpec>),
     CancelSend(String),
     SetTheme(String),
+    ToggleTheme,
+    ToggleConsole,
     SetView(SideView),
+    SaveRequest,
+    Search,
+    NewTab,
+    CloseActiveTab,
+    ToggleSplitLayout,
+
     SetDetailTab(DetailTab),
     SetEditorTab(EditorTab),
     SetResponseTab(ResponseTab),
