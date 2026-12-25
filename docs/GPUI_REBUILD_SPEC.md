@@ -1,0 +1,62 @@
+# Reqora GPUI 重构规格与页面/操作对照
+
+目标：以 Rust + GPUI 原生桌面 UI 替代 Tauri/WebView 壳，页面、操作、视觉与 Web 版完全一致并在原生渲染下进一步打磨；`src-tauri/crates/reqora-core` 保持唯一请求引擎，`src/lib/wireSpec.ts` / `docs/reqora-contract.v1.json` wire 契约不漂移，镜像语义双侧对称，脱敏/私密变量/保险库规则不变。
+
+## 分层与边界（对齐 ARCHITECTURE.md）
+
+```
+src-tauri/crates/reqora-gpui/   (新增 GPUI 原生壳 crate)
+  ├─ ui/         纯 GPUI 视图：只发 Intent / 选渲染快照，不直接调用引擎或 IO
+  └─ theme/      Web CSS token 的 Rust 常量映射（light/dark）
+src-tauri/src/   (现有桌面服务层，删除 Tauri 依赖)
+  ├─ commands/   IPC 控制器 → 改造成 Intent 分发器（解析输入、日志、错误 shaping）
+  ├─ service/*   桌面专有业务层（storage / vault / history / protocols / sync）
+  └─ workspace.rs 串行队列 + generation：单一写者、陈旧结果丢弃、快照发布
+src-tauri/crates/reqora-core/  唯一请求引擎（不改动）
+```
+
+- UI → `Intent` → workspace 串行队列（单写者 + 单调 generation）→ `service/*` + `reqora-core` → `AppSnapshot` → UI 订阅刷新。
+- 请求发送严格按 `RequestDraft → wireSpec 等价的 Rust RequestSpec 构造 → reqora_core::HttpService`；`{{...}}` 占位符留给 Rust `template::resolve` 单次解析；不新增第二套 HTTP 发送链。
+- 所有外发物沿用 `redact` / `privateValues`；保险库字段级 AES-256-GCM、主密钥 OS 钥匙串优先、0600 回退；外部命令严格白名单与参数校验。
+
+## Web 页面 / 操作清单与 GPUI 映射
+
+| 区域 | Web 源 | GPUI 模块 | 操作清单 |
+| --- | --- | --- | --- |
+| 顶栏 | `TopBar.tsx`, `BrandMark`, `ProjectSwitcher`, `EnvironmentPicker` | `ui/topbar.rs` | 品牌/项目切换/环境选择/全局搜索(⌘K)/导入导出/控制台/主题/语言/AI 生成/gRPC/MCP/回收站/设置/Mock 运行徽标/请求计数 |
+| 活动栏 | `ActivityRail.tsx` | `ui/rail.rs` | 6 视图切换（apis/cases/scenarios/models/docs/history）、主题、关于、设置 |
+| 侧栏 | `Sidebar.tsx`, `sidebar/TreeRows.tsx` | `ui/sidebar.rs` | 集合树（展开/折叠/搜索/新建集合/文件夹/请求）、重命名、删除、拖放排序、右键菜单、集合鉴权、用例/场景/套件/文档/模型/历史分组、清空历史 |
+| 请求标签 | `RequestTabs.tsx` | `ui/tabs.rs` | 新建标签、激活、关闭、拖拽重排、未保存草稿缓存与恢复、冻结标签（历史/修订） |
+| 请求详情宿主 | `RequestDetail.tsx` | `ui/detail.rs` | 8 子页（文档/编辑/调试/运行历史/修订/压测/用例/Mock）、左右/上下分栏与拖拽分割、用例标签专用条、场景/套件标签宿主 |
+| 请求编辑器 | `RequestEditor.tsx`, `requestEditor/*`, `KeyValueTable`, `VariableInput`, `BodyEditor`, `AssertionEditor`, `ScriptEditor` | `ui/editor.rs` | 方法/URL/发送、发送并下载、取消、保存、分享、协议切换、SSE 模式、参数/Path/Headers/Auth/body(JSON/raw/form-urlencoded/form-data/binary/GraphQL)/脚本/断言/设置、批量编辑、变量提示、未解析变量警告 |
+| 响应查看器 | `ResponseViewer.tsx`, `responseViewer/*`, `JsonTree`, `VirtualCodeView`, `SseViewer` | `ui/response.rs` | 11 子页（Body/SSE/Timing/Raw/Headers/Cookies/Tests/Logs/Assertions/Validate/cURL）、Pretty/Raw/Tree、查找/JSONPath/XPath/展开、复制/下载、状态码/耗时/大小/测试徽标、缺失变量与截断提示 |
+| 协议面板 | `WsPanel`, `TcpPanel`, `MqttPanel`, `SoapPanel`, `ProtocolBar` | `ui/protocols.rs` | WS 连接/发送/关闭、TCP 调试、MQTT 连接/订阅/发布、SOAP 信封与 WSSE、协议返回条 |
+| 用例/场景/套件 | `CasePanel`, `ScenarioPanel`, `SuitePanel`, `AssertionEditor` | `ui/testing.rs` | 用例 CRUD/同步/运行/期望状态/响应示例、场景步骤编排与运行、套件批量运行与报告 |
+| 文档/模型/历史 | `ApiDocView`, `DocPagesModal`, `DocShareModal`, `DocSiteViewer`, `ModelsPanel`, `HistoryDetail`, `HistoryRunList`, `RevisionList`, `BenchmarkPanel` | `ui/views.rs` | 接口文档编辑、公共文档页、文档站点预览/分享、数据模型、历史查询/筛选/详情/对比、修订回滚、压测 |
+| 弹窗 | `EnvironmentModal`, `SettingsCenter`, `ImportExportModal`, `SearchModal`, `TrashModal`, `McpModal`, `GrpcModal`, `AboutModal`, `ErrorLogModal`, `ConfirmDialog`, `BulkEditModal`, `ConflictMergeModal`, `CodeTemplateModal`, `DocPagesModal`, `CloudPullModal`, `OrgPanel`, `SyncModePanel`, `UpdateChecker` | `ui/modals.rs` | 环境变量/私密标记、设置中心、导入导出、全局搜索、回收站还原、MCP/gRPC 配置与调用、关于/更新、冲突合并、批量编辑、代码模板、同步模式 |
+| 控制台/状态栏/提示 | `ConsolePanel`, `App.tsx` footer/toast/loading | `ui/shell.rs` | ⌘` 控制台日志与筛选、状态栏运行时/同步状态/快捷键、加载阶段、保存冲突与错误 toast |
+
+## 视觉 token 映射（`src/index.css` → `theme/tokens.rs`）
+
+| CSS 变量 | Light RGB | Dark RGB | GPUI 用途 |
+| --- | --- | --- | --- |
+| `--wb-brand-50..900` | 235 245 255 → 0 55 130 | 18 34 56 → 225 238 255 | 主按钮、激活态、focus ring、方法色强调 |
+| `--wb-surface` | 255 255 255 | 21 27 40 | 卡片/面板背景 |
+| `--wb-surface-muted` | 245 247 250 | 15 20 31 | 应用底色、标签栏、输入框 |
+| `--wb-surface-sunken` | 238 242 249 | 28 35 51 | 分割条、hover 下沉 |
+| `--wb-surface-border` | 224 230 240 | 40 49 68 | 1px 边框 |
+| `--wb-ink / soft / faint` | 24 32 48 / 88 100 120 / 145 156 175 | 229 236 247 / 156 168 189 / 105 118 140 | 三级文字层级 |
+| `--wb-hover` | 240 244 251 | 31 40 58 | hover 背景 |
+| `--wb-code-bg / ink` | 248 250 253 / 30 41 59 | 13 18 28 / 214 224 240 | 代码区 |
+| `--wb-json-key/string/number/bool` | 79 70 229 / 4 120 87 / 124 58 237 / 194 98 14 | 165 173 252 / 110 214 170 / 192 150 250 / 240 176 96 | JSON 语法高亮 |
+| `--wb-ok / warn / danger` | 5 135 90 / 180 108 8 / 205 42 48 | 74 208 152 / 240 182 92 / 248 124 124 | 状态徽标、错误提示 |
+
+尺寸：顶栏 52px、活动栏 44px、侧栏 272px、标签栏 39px、详情标签 38px、状态栏 26px、按钮 34px/28px、圆角 7~9px、基础字号 13px、细节字号 10~12px、字族 `-apple-system / SF Mono`。原生打磨：统一 focus ring、hover 过渡、分栏拖拽手感、滚动条细节与暗色对比度。
+
+## 阶段与验证
+
+1. 盘点与设计（本文件） → `cargo check` 基线 + 契约检查 → commit。
+2. 骨架与核心页面（GPUI 应用、主题、Intent/workspace/reqora-core 调用链、顶栏/活动栏/侧栏/标签/编辑器/响应）→ `cargo check/test` → commit。
+3. 逐页补齐（协议、用例、场景、套件、文档、模型、历史、修订、压测、Mock、弹窗、控制台）→ `cargo check/test` → commit。
+4. 视觉打磨与对照 → commit。
+5. 全量验证：`cargo check/test/clippy`、`contract:check`、`npm test`、合规 grep、文档更新 → commit。
