@@ -556,21 +556,52 @@ pub fn main_pane(cx: &Cx<'_>) -> Div {
 pub fn console(cx: &Cx<'_>) -> Div {
     if !cx.show_console { return div(); }
     let p = palette(cx.mode);
+    let filter = cx.snap.console_filter.as_str();
+    let filtered: Vec<&String> = cx.snap.logs.iter().filter(|line| match filter {
+        "error" => line.contains("失败") || line.contains("错误") || line.contains("error"),
+        "warn" => line.contains("警告") || line.contains("失败") || line.contains("warn"),
+        _ => true,
+    }).collect();
+    let visible: Vec<&String> = if cx.snap.console_autoscroll {
+        filtered.iter().rev().take(60).copied().collect()
+    } else {
+        filtered.iter().take(60).copied().collect()
+    };
     let mut col = div().flex_1().min_h(px(0.)).scroll_y().flex().flex_col().gap(px(2.));
-    for line in cx.snap.logs.iter().rev().take(60) {
+    for line in visible {
         col = col.child(widgets::mono(line.clone(), 10., p.ink_soft));
     }
-    if cx.snap.logs.is_empty() {
-        col = col.child(widgets::label("发送请求、运行用例/场景/压测后将在此显示诊断日志", 10., p.ink_faint));
+    if filtered.is_empty() {
+        col = col.child(widgets::label(if cx.snap.logs.is_empty() {
+            "发送请求、运行用例/场景/压测后将在此显示诊断日志"
+        } else {
+            "当前过滤条件下没有日志"
+        }, 10., p.ink_faint));
     }
+    let filter_for = |value: &'static str| {
+        widgets::chip(cx, match value {
+            "error" => "错误", "warn" => "警告", _ => "全部"
+        }, filter == value, move || Intent::ConsoleFilter(value.into()))
+    };
+    let autoscroll = cx.snap.console_autoscroll;
     div().h(px(140.)).flex_shrink_0().flex().flex_col().gap(px(4.))
         .border_t_1().border_color(p.border).bg(p.surface_muted).px(px(12.)).py(px(7.))
-        .child(div().flex().items_center().gap(px(8.))
+        .child(div().flex().items_center().gap(px(6.))
             .child(widgets::label("控制台日志", 11., p.ink_soft))
             .child(widgets::pill(format!("{} 条", cx.snap.logs.len()), p.brand[5], p.brand[0]))
-            .child(div().ml_auto().child(widgets::clickable(cx,
-                div().px(px(6.)).child(widgets::label("收起", 9.5, p.ink_faint)),
-                || Intent::ToggleConsole))))
+            .child(filter_for("all"))
+            .child(filter_for("warn"))
+            .child(filter_for("error"))
+            .child(widgets::chip(cx, "自动滚动", autoscroll, move || {
+                Intent::ConsoleAutoscroll(!autoscroll)
+            }))
+            .child(div().ml_auto().flex().items_center().gap(px(6.))
+                .child(widgets::clickable(cx,
+                    div().px(px(6.)).child(widgets::label("清空", 9.5, p.ink_faint)),
+                    || Intent::ClearConsole))
+                .child(widgets::clickable(cx,
+                    div().px(px(6.)).child(widgets::label("收起", 9.5, p.ink_faint)),
+                    || Intent::ToggleConsole))))
         .child(col)
 }
 

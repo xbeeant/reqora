@@ -3629,6 +3629,12 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.snapshot["settings"]["language"] = json!(state.lang);
         }
         Intent::ToggleConsole => { state.show_console = !state.show_console; }
+        Intent::ConsoleFilter(filter) => { state.console_filter = filter; }
+        Intent::ConsoleAutoscroll(enabled) => { state.console_autoscroll = enabled; }
+        Intent::ClearConsole => {
+            state.logs.clear();
+            toast(&mut state, "ok", "控制台日志已清空");
+        }
         Intent::ToggleSplitLayout => { state.stacked = !state.stacked; }
         Intent::SaveRequest => {
             match save_active_request(&mut state) {
@@ -4494,6 +4500,14 @@ mod tests {
         let state = smol::block_on(apply(5, state, Intent::ToggleSplitLayout));
         assert!(state.stacked);
         assert_eq!(state.generation, 5);
+        let state = smol::block_on(apply(6, state, Intent::ConsoleFilter("error".into())));
+        assert_eq!(state.console_filter, "error");
+        let mut state = smol::block_on(apply(7, state, Intent::ConsoleAutoscroll(false)));
+        assert!(!state.console_autoscroll);
+        state.logs.push("协议操作失败: ws-connect".into());
+        let state = smol::block_on(apply(8, state, Intent::ClearConsole));
+        assert!(state.logs.is_empty());
+        assert!(state.toast.is_some());
     }
 
     #[test]
