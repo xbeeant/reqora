@@ -171,12 +171,13 @@ pub struct WireRequestSpec {
     pub http_version: Option<String>,
 }
 
+#[allow(clippy::large_enum_variant)]
 /// Intent emitted by GPUI views. Workspace processes these on a single serial
 /// queue with a monotonic generation and publishes `WorkspaceSnapshot` back.
 pub enum Intent {
     LoadWorkspace,
-    SaveSnapshot(Snapshot),
-    SendRequest(WireRequestSpec),
+    SaveSnapshot(Box<Snapshot>),
+    SendRequest(Box<WireRequestSpec>),
     CancelSend(String),
     SetTheme(String),
     SetView(SideView),

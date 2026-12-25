@@ -11,7 +11,7 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub fn from_str(value: &str) -> Self {
+    pub fn from_mode_name(value: &str) -> Self {
         if value == "dark" { Self::Dark } else { Self::Light }
     }
 
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(dark.brand[5], c(112, 168, 250));
         assert_eq!(light.ink, c(24, 32, 48));
         assert_eq!(dark.ink, c(229, 236, 247));
-        assert_eq!(ThemeMode::from_str("dark"), ThemeMode::Dark);
+        assert_eq!(ThemeMode::from_mode_name("dark"), ThemeMode::Dark);
         assert_eq!(ThemeMode::Light.as_str(), "light");
     }
 }

@@ -10,7 +10,6 @@ use reqora_core::models::{KeyValue, RequestSpec, Variables};
 use reqora_core::service::cookies::CookieStore;
 use reqora_core::service::http::HttpService;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 pub struct Engine {
@@ -54,7 +53,7 @@ impl Engine {
         let variables: Variables = draft.get("variables")
             .and_then(Value::as_object)
             .map(|map| map.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
-            .unwrap_or_else(BTreeMap::new);
+            .unwrap_or_default();
         let body = serde_json::from_value(obj.get("body").cloned().unwrap_or(Value::Null))
             .map_err(|error| format!("invalid body: {error}"))?;
         let auth = serde_json::from_value(obj.get("auth").cloned().unwrap_or(Value::Null))

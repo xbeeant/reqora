@@ -52,6 +52,8 @@ fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Button {
 /// import/export, console, theme, language, AI, gRPC, MCP, trash and settings.
 pub fn topbar(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
+    let mut send = Button::new("top-send").label("发送").primary();
+    let _ = &mut send;
     div()
         .h(px(52.)).flex().items_center().gap(px(14.))
         .px(px(14.)).border_b_1().border_color(p.border).bg(p.surface)
@@ -377,12 +379,30 @@ impl AppView {
         self.workspace.dispatch(intent);
         cx.notify();
     }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let snap = self.workspace.snapshot();
+        match crate::engine::Engine::spec_from_draft(&snap.draft, &snap.snapshot["settings"]) {
+            Ok(spec) => self.dispatch(Intent::SendRequest(Box::new(crate::state::WireRequestSpec {
+                id: spec.id, name: spec.name, method: spec.method, url: spec.url,
+                headers: serde_json::to_value(&spec.headers).unwrap_or_default(),
+                query: serde_json::to_value(&spec.query).unwrap_or_default(),
+                body: serde_json::to_value(&spec.body).unwrap_or_default(),
+                auth: serde_json::to_value(&spec.auth).unwrap_or_default(),
+                variables: spec.variables, timeout_secs: spec.timeout_secs,
+                follow_redirects: spec.follow_redirects, verify_tls: spec.verify_tls,
+                proxy_url: spec.proxy_url, use_cookies: spec.use_cookies,
+                http_version: spec.http_version,
+            })), cx),
+            Err(error) => eprintln!("invalid request draft: {error}"),
+        }
+    }
 }
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.workspace.snapshot();
-        let mode = ThemeMode::from_str(&snap.theme);
+        let mode = ThemeMode::from_mode_name(&snap.theme);
         let p = palette(mode);
         let render_cx = Cx {
             snap: &snap, mode,

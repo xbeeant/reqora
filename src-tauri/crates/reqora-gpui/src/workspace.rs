@@ -171,9 +171,10 @@ fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -
             state.snapshot = json!({ "collections": [], "environments": [], "seeded": true });
         }
         Intent::SaveSnapshot(snapshot) => {
-            state.snapshot = snapshot;
+            state.snapshot = *snapshot;
         }
         Intent::SendRequest(spec) => {
+            let spec = *spec;
             state.is_sending = true;
             state.response = Some(json!({
                 "status": 0,
@@ -195,7 +196,7 @@ fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -
             state.active_tab = Some(id.clone());
             if !state.tabs.iter().any(|tab| tab.id == id) {
                 state.tabs.push(OpenTab {
-                    id: id.clone(), kind: "request".into(), name: "未命名请求".into(),
+                    id, kind: "request".into(), name: "未命名请求".into(),
                     method: "GET".into(), dirty: false,
                 });
             }
@@ -268,7 +269,7 @@ mod tests {
             variables: Default::default(), timeout_secs: None, follow_redirects: None,
             verify_tls: None, proxy_url: None, use_cookies: None, http_version: None,
         };
-        let state = apply(7, base(), Intent::SendRequest(spec));
+        let state = apply(7, base(), Intent::SendRequest(Box::new(spec)));
         assert_eq!(state.generation, 7);
         assert!(state.is_sending);
         assert_eq!(state.response.unwrap()["url"], "https://example.test/health");

@@ -9,7 +9,6 @@ gpui-kit = "=1.0.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqora-core = { path = "../reqora-core" }
-reqora = { path = "../.." }
 tokio = { workspace = true }
 
 [lints]
