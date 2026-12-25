@@ -132,6 +132,23 @@ pub struct WorkspaceSnapshot {
     /// Last on-disk `workspace_rev` baseline used for CAS saves and external
     /// change polling (window focus + 2s timer, matching the Web store).
     pub workspace_rev: Option<i64>,
+    /// True only after a workspace snapshot loaded successfully. Blocks
+    /// autosave/force-overwrite after a failed load or project switch.
+    pub loaded: bool,
+    /// Increments on external reloads so heavy-task merge can rebase instead
+    /// of misclassifying the reloaded snapshot as a user edit.
+    pub external_epoch: u64,
+    pub sync_mode: String,
+    pub git_dir: String,
+    pub git_auto_pull: bool,
+    pub git_busy: bool,
+    pub git_error: Option<String>,
+    pub git_notice: Option<String>,
+    pub git_last_sync_at: u64,
+    pub git_conflicts: Vec<Value>,
+    pub git_resolutions: BTreeMap<String, String>,
+    pub git_status: Option<Value>,
+    pub git_baseline: Option<Value>,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -199,6 +216,19 @@ impl Default for WorkspaceSnapshot {
             load_error: None,
             disk_base: None,
             workspace_rev: None,
+            loaded: false,
+            external_epoch: 0,
+            sync_mode: "local".into(),
+            git_dir: String::new(),
+            git_auto_pull: false,
+            git_busy: false,
+            git_error: None,
+            git_notice: None,
+            git_last_sync_at: 0,
+            git_conflicts: Vec::new(),
+            git_resolutions: BTreeMap::new(),
+            git_status: None,
+            git_baseline: None,
         }
     }
 }
@@ -459,7 +489,7 @@ fn is_heavy(intent: &Intent) -> bool {
 
 /// Merge a completed heavy task's result into the live snapshot. Volatile
 /// result fields are taken from the completed task; the persisted snapshot is
-/// merged three-way (base → result) so concurrent user edits win on conflict.
+/// merged three-way (base -> result) so concurrent user edits win on conflict.
 fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, result: &WorkspaceSnapshot) {
     state.response = result.response.clone();
     state.is_sending = result.is_sending;
@@ -508,7 +538,91 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     if state.selected_suite == base.selected_suite {
         state.selected_suite = result.selected_suite.clone();
     }
-    merge_json_three_way(&mut state.snapshot, &base.snapshot, &result.snapshot);
+    if state.external_epoch != base.external_epoch {
+        merge_json_rebase(&mut state.snapshot, &base.snapshot, &result.snapshot);
+    } else {
+        merge_json_three_way(&mut state.snapshot, &base.snapshot, &result.snapshot);
+    }
+}
+
+fn json_row_id(value: &Value) -> Option<String> {
+    value.get("id").and_then(Value::as_str).map(str::to_string)
+}
+
+fn merge_json_arrays_by_id(current: &mut Vec<Value>, base: &[Value], result: &[Value]) {
+    if base.iter().all(|item| json_row_id(item).is_none())
+        || result.iter().all(|item| json_row_id(item).is_none())
+    {
+        return;
+    }
+    for item in result {
+        let Some(id) = json_row_id(item) else { continue };
+        let base_item = base.iter().find(|row| json_row_id(row).as_deref() == Some(id.as_str()));
+        if base_item == Some(item) {
+            continue;
+        }
+        let current_index = current.iter().position(|row| json_row_id(row).as_deref() == Some(id.as_str()));
+        match (current_index, base_item) {
+            (Some(index), Some(base_row)) => {
+                if &current[index] == base_row {
+                    current[index] = item.clone();
+                } else {
+                    merge_json_rebase(&mut current[index], base_row, item);
+                }
+            }
+            (None, None) => current.push(item.clone()),
+            _ => {}
+        }
+    }
+    for base_row in base {
+        let Some(id) = json_row_id(base_row) else { continue };
+        if result.iter().any(|row| json_row_id(row).as_deref() == Some(id.as_str())) {
+            continue;
+        }
+        if let Some(index) = current.iter().position(|row| json_row_id(row).as_deref() == Some(id.as_str()))
+            && &current[index] == base_row
+        {
+            current.remove(index);
+        }
+    }
+}
+
+/// Rebase a heavy task's delta onto an externally reloaded snapshot: external
+/// changes act as the baseline, and task edits apply unless both sides changed
+/// the same entity (external wins). Lists of id-keyed rows merge per row.
+fn merge_json_rebase(current: &mut Value, base: &Value, result: &Value) {
+    if result == base || result == current {
+        return;
+    }
+    if current == base {
+        *current = result.clone();
+        return;
+    }
+    if let (Value::Object(current_obj), Value::Object(base_obj), Value::Object(result_obj)) =
+        (&mut *current, base, result)
+    {
+        let mut keys: Vec<String> = base_obj.keys().chain(result_obj.keys()).cloned().collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            let base_value = base_obj.get(&key).cloned().unwrap_or(Value::Null);
+            let result_value = result_obj.get(&key).cloned().unwrap_or(Value::Null);
+            if base_value == result_value {
+                continue;
+            }
+            if let Some(current_value) = current_obj.get_mut(&key) {
+                merge_json_rebase(current_value, &base_value, &result_value);
+            } else if !result_value.is_null() {
+                current_obj.insert(key, result_value);
+            }
+        }
+        return;
+    }
+    if let (Value::Array(current_arr), Value::Array(base_arr), Value::Array(result_arr)) =
+        (&mut *current, base, result)
+    {
+        merge_json_arrays_by_id(current_arr, base_arr, result_arr);
+    }
 }
 
 /// For every top-level key the heavy task changed relative to `base`, adopt
@@ -865,6 +979,7 @@ fn apply_external_reload(
     state.disk_base = Some(state.snapshot.clone());
     state.conflict = None;
     state.error = None;
+    state.external_epoch = state.external_epoch.wrapping_add(1);
     recompute_preview(state);
 }
 
@@ -1655,7 +1770,7 @@ fn evaluate_assertion(expr: &str, status: u16, time_ms: u64, body: &str) -> (boo
     } else {
         false
     };
-    (result, format!("{trimmed} → {}", if result { "通过" } else { "失败" }))
+    (result, format!("{trimmed} -> {}", if result { "通过" } else { "失败" }))
 }
 
 fn run_assertions(draft: &Value, status: u16, time_ms: u64, body: &str, expected_status: Option<u16>) -> Vec<Value> {
@@ -1749,9 +1864,9 @@ fn log_response(state: &mut WorkspaceSnapshot, method: &str, url: &str, response
     if status == 0 {
         let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求失败");
         let code = response.get("errorCode").and_then(Value::as_str).unwrap_or("error");
-        push_log(state, format!("{method} {safe_url} → {code}: {}", crate::redact::redact_free_text(message)));
+        push_log(state, format!("{method} {safe_url} -> {code}: {}", crate::redact::redact_free_text(message)));
     } else {
-        push_log(state, format!("{method} {safe_url} → {status} ({time} ms)"));
+        push_log(state, format!("{method} {safe_url} -> {status} ({time} ms)"));
     }
 }
 
@@ -1948,7 +2063,7 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
                 let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求失败");
                 toast(state, "warn", format!("{code}: {message}"));
             } else if status != 0 {
-                toast(state, if response.get("ok").and_then(Value::as_bool).unwrap_or(false) { "ok" } else { "warn" }, format!("{method} {} → {status}", crate::redact::redact_free_text(&url)));
+                toast(state, if response.get("ok").and_then(Value::as_bool).unwrap_or(false) { "ok" } else { "warn" }, format!("{method} {} -> {status}", crate::redact::redact_free_text(&url)));
             }
         }
     }
@@ -2351,7 +2466,7 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
             apply_protocol_failure(state, kind, payload, error);
             state.protocol_result = Some(json!({ "ok": false, "kind": kind, "error": error }));
             push_log(state, format!("协议操作失败: {kind} — {error}"));
-            state.error = Some(format!("协议操作失败: {kind} — {error}"));
+            state.error = Some(crate::redact::redact_free_text(&format!("协议操作失败: {kind} — {error}")));
             toast(state, "warn", format!("{kind} 失败"));
         }
     }
@@ -4369,6 +4484,13 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
                 Err(_) => validation_error = Some("超时时间增量必须是整数秒".into()),
             }
         }
+    } else if key == "httpVersion" {
+        let next = value.trim();
+        if matches!(next, "auto" | "http1" | "http2" | "http3") {
+            obj.insert("httpVersion".into(), json!(next));
+        } else {
+            validation_error = Some(format!("不支持的 HTTP 版本：{next}（可选 auto / http1 / http2 / http3）"));
+        }
     } else if bool_keys.contains(&key) {
         let parsed = matches!(value.trim(), "true" | "1" | "on");
         obj.insert(key.into(), json!(parsed));
@@ -4403,6 +4525,31 @@ fn apply_project_state(state: &mut WorkspaceSnapshot) {
     state.runtime = crate::engine::runtime_config();
 }
 
+fn reset_after_project_load_failure(state: &mut WorkspaceSnapshot, error: &str) {
+    let message = crate::redact::redact_free_text(error);
+    state.loaded = false;
+    state.load_error = Some(message.clone());
+    state.error = Some(message.clone());
+    state.workspace_rev = None;
+    state.disk_base = None;
+    state.conflict = None;
+    state.external_epoch = 0;
+    state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
+    ensure_arrays(&mut state.snapshot);
+    reset_sync_fields_from_snapshot(state);
+    state.tabs.clear();
+    state.tab_drafts.clear();
+    state.active_tab = None;
+    state.draft = default_draft("", "未命名请求", "GET");
+    state.selected_requests.clear();
+    state.selected_case = None;
+    state.selected_scenario = None;
+    state.selected_suite = None;
+    state.modal.clear();
+    recompute_preview(state);
+    toast(state, "error", format!("切换项目后加载失败: {message}"));
+}
+
 async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> bool {
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let result: Result<bool, String> = match op {
@@ -4422,8 +4569,13 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
                 match crate::engine::load_workspace() {
                     Ok(snapshot) => {
                         state.snapshot = snapshot;
+                        ensure_arrays(&mut state.snapshot);
+                        state.loaded = true;
+                        state.load_error = None;
+                        state.conflict = None;
                         state.disk_base = Some(state.snapshot.clone());
                         state.workspace_rev = baseline_rev;
+                        reset_sync_fields_from_snapshot(state);
                         state.tabs.clear();
                         state.tab_drafts.clear();
                         state.active_tab = None;
@@ -4439,7 +4591,7 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
                         }
                         toast(state, "ok", "已切换项目");
                     }
-                    Err(error) => state.error = Some(error),
+                    Err(error) => reset_after_project_load_failure(state, &error),
                 }
             } else {
                 state.modal.clear();
@@ -4447,7 +4599,7 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
             switched
         }
         Err(error) => {
-            state.error = Some(error);
+            state.error = Some(crate::redact::redact_free_text(&error));
             false
         }
     }
@@ -5022,6 +5174,491 @@ async fn apply_mock_op(state: &mut WorkspaceSnapshot, payload: &Value) {
 }
 
 // ---------------------------------------------------------------------------
+// Git-native sync channel (managed worker; baseline in local sync state)
+// ---------------------------------------------------------------------------
+
+fn apply_sync_saved_fields(state: &mut WorkspaceSnapshot, saved: &Value) {
+    if let Some(dir) = saved.get("dir").and_then(Value::as_str) {
+        state.git_dir = dir.to_string();
+    }
+    if let Some(auto) = saved.get("autoPull").and_then(Value::as_bool) {
+        state.git_auto_pull = auto;
+    }
+    if let Some(last) = saved.get("lastSyncAt").and_then(Value::as_u64) {
+        state.git_last_sync_at = last;
+    }
+    state.git_baseline = saved.get("baseline").filter(|value| value.is_object()).cloned();
+    state.git_conflicts = saved.get("conflicts").and_then(Value::as_array).cloned().unwrap_or_default();
+    state.git_resolutions = saved.get("resolutions").and_then(Value::as_object).map(|map| {
+        map.iter().filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_string()))).collect()
+    }).unwrap_or_default();
+}
+
+fn reset_sync_fields_from_snapshot(state: &mut WorkspaceSnapshot) {
+    state.sync_mode = "local".into();
+    state.git_dir = String::new();
+    state.git_auto_pull = false;
+    state.git_busy = false;
+    state.git_error = None;
+    state.git_notice = None;
+    state.git_last_sync_at = 0;
+    state.git_conflicts.clear();
+    state.git_resolutions.clear();
+    state.git_status = None;
+    state.git_baseline = None;
+    if let Ok(saved) = crate::engine::git_sync_state_load(&crate::engine::active_project_id()) {
+        apply_sync_saved_fields(state, &saved);
+    }
+    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    if let Some(mode) = settings.get("syncMode").and_then(Value::as_str) {
+        state.sync_mode = if mode == "git" { "git".into() } else { "local".into() };
+    }
+    if let Some(dir) = settings.get("gitSyncDir").and_then(Value::as_str) {
+        state.git_dir = dir.to_string();
+    }
+    if let Some(auto) = settings.get("gitAutoPull").and_then(Value::as_bool) {
+        state.git_auto_pull = auto;
+    }
+}
+
+fn sync_state_value(state: &WorkspaceSnapshot) -> Value {
+    json!({
+        "dir": state.git_dir,
+        "autoPull": state.git_auto_pull,
+        "lastSyncAt": state.git_last_sync_at,
+        "baseline": state.git_baseline,
+        "conflicts": state.git_conflicts,
+        "resolutions": state.git_resolutions,
+    })
+}
+
+fn save_sync_state(state: &WorkspaceSnapshot) -> Result<(), String> {
+    let project_id = crate::engine::active_project_id();
+    crate::engine::git_sync_state_save(&project_id, &sync_state_value(state))
+}
+
+fn read_sync_files(dir: &str) -> Result<BTreeMap<String, String>, String> {
+    let value = crate::engine::git_sync_read_files(dir)?;
+    let object = value.as_object().ok_or_else(|| "Git 同步文件响应不是对象".to_string())?;
+    let mut files = BTreeMap::new();
+    for (name, content) in object {
+        let text = content.as_str().ok_or_else(|| format!("同步文件内容不是字符串：{name}"))?;
+        files.insert(name.clone(), text.to_string());
+    }
+    Ok(files)
+}
+
+fn git_result_text(result: &Value) -> String {
+    let stderr = result.get("stderr").and_then(Value::as_str).unwrap_or_default().trim();
+    let stdout = result.get("stdout").and_then(Value::as_str).unwrap_or_default().trim();
+    let text = if !stderr.is_empty() { stderr } else if !stdout.is_empty() { stdout } else {
+        return format!("退出码 {}", result.get("code").and_then(Value::as_i64).unwrap_or(-1));
+    };
+    crate::redact::redact_free_text(text)
+}
+
+fn refresh_git_status(state: &mut WorkspaceSnapshot) {
+    let dir = state.git_dir.trim().to_string();
+    if dir.is_empty() {
+        state.git_status = None;
+        return;
+    }
+    match crate::engine::git_sync_status(&dir) {
+        Ok(status) => { state.git_status = Some(status); }
+        Err(error) => {
+            let message = crate::redact::redact_free_text(&error);
+            state.git_status = Some(json!({ "available": false, "error": message }));
+        }
+    }
+}
+
+fn enter_external_conflict(state: &mut WorkspaceSnapshot) {
+    state.conflict = Some("检测到 MCP / CLI 写入了新数据，但本地还有未保存的编辑。点「刷新（保留外部改动）」加载最新用例，或「备份并覆盖」保留当前编辑。".into());
+    state.error = None;
+    push_log(state, "检测到外部写入，自动保存已暂停；请在冲突合并中选择保留本地或采用外部版本");
+    toast(state, "warn", "检测到外部写入（MCP / CLI），自动保存已暂停");
+}
+
+fn save_current_checked(state: &mut WorkspaceSnapshot) {
+    if !state.loaded {
+        state.error = Some("工作区尚未成功加载，当前为只读浏览，设置不会写入磁盘".into());
+        return;
+    }
+    let snapshot = state.snapshot.clone();
+    match crate::engine::save_workspace_checked(&snapshot, state.workspace_rev, false) {
+        Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
+            state.workspace_rev = Some(rev.rev);
+            state.disk_base = Some(snapshot);
+        }
+        Ok(reqora_lib::storage::SaveResult::Conflict(_)) => enter_external_conflict(state),
+        Err(error) => {
+            let message = crate::redact::redact_free_text(&error);
+            state.error = Some(message.clone());
+            toast(state, "error", format!("工作区保存失败: {message}"));
+        }
+    }
+}
+
+fn run_git_sync(
+    state: &mut WorkspaceSnapshot,
+    pull: bool,
+    commit: bool,
+    push: bool,
+    message: Option<&str>,
+) {
+    if !state.loaded {
+        state.error = Some("工作区尚未成功加载，已禁止 Git 同步写入".into());
+        return;
+    }
+    let dir = state.git_dir.trim().to_string();
+    if dir.is_empty() {
+        state.git_error = Some("请先配置 Git 同步目录".into());
+        return;
+    }
+    if state.git_busy {
+        state.git_notice = Some("Git 同步正在进行中".into());
+        return;
+    }
+    state.git_busy = true;
+    state.git_error = None;
+    state.git_notice = None;
+    let mut warnings: Vec<String> = Vec::new();
+    if pull {
+        match crate::engine::git_sync_status(&dir) {
+            Ok(status)
+                if status.get("available").and_then(Value::as_bool) == Some(true)
+                    && status.get("repo").and_then(Value::as_bool) == Some(true) =>
+            {
+                match crate::engine::git_sync_run(&dir, "pull", None) {
+                    Ok(result) if result.get("ok").and_then(Value::as_bool) == Some(true) => {}
+                    Ok(result) => warnings.push(format!("Git pull 未完成: {}", git_result_text(&result))),
+                    Err(error) => warnings.push(format!(
+                        "Git pull 未完成: {}", crate::redact::redact_free_text(&error)
+                    )),
+                }
+            }
+            Ok(_) => warnings.push("同步目录不是 Git 仓库，已跳过拉取".into()),
+            Err(error) => warnings.push(format!(
+                "Git 状态不可用，已跳过拉取: {}", crate::redact::redact_free_text(&error)
+            )),
+        }
+    }
+    let files = match read_sync_files(&dir) {
+        Ok(files) => files,
+        Err(error) => {
+            state.git_error = Some(format!("读取 Git 同步文件失败: {}", crate::redact::redact_free_text(&error)));
+            refresh_git_status(state);
+            state.git_busy = false;
+            return;
+        }
+    };
+    let baseline = state
+        .git_baseline
+        .as_ref()
+        .filter(|value| value.get("dir").and_then(Value::as_str) == Some(dir.as_str()));
+    let resolutions = state.git_resolutions.clone();
+    let plan = match crate::git_native::plan_git_sync(&state.snapshot, &files, baseline, &resolutions) {
+        Ok(plan) => plan,
+        Err(error) => {
+            state.git_error = Some(format!("Git 同步规划失败: {}", crate::redact::redact_free_text(&error)));
+            refresh_git_status(state);
+            state.git_busy = false;
+            return;
+        }
+    };
+    if !plan.conflicts.is_empty() {
+        state.git_conflicts = plan.conflicts;
+        state.git_last_sync_at = 0;
+        state.git_notice = Some(format!(
+            "检测到 {} 个 Git 同步冲突；未写入快照或文件，请选择「用本地」或「用 Git」裁决后应用",
+            state.git_conflicts.len()
+        ));
+        if let Err(error) = save_sync_state(state) {
+            state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+        }
+        refresh_git_status(state);
+        state.git_busy = false;
+        return;
+    }
+    let changed_count = plan.changed_files.len();
+    let git_changes = plan.git_changes;
+    let mut tail_warnings = plan.warnings.clone();
+    let mut candidate = plan.snapshot.clone();
+    ensure_arrays(&mut candidate);
+    if candidate.get("mockRules").and_then(Value::as_array).is_none() {
+        candidate["mockRules"] = json!([]);
+    }
+    match crate::engine::save_workspace_checked(&candidate, state.workspace_rev, false) {
+        Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
+            state.workspace_rev = Some(rev.rev);
+            state.snapshot = candidate.clone();
+            state.disk_base = Some(candidate);
+            if !plan.changed_files.is_empty() {
+                let files_value = serde_json::to_value(&plan.changed_files).unwrap_or_else(|_| json!({}));
+                if let Err(error) = crate::engine::git_sync_write_files(&dir, &files_value) {
+                    state.git_error = Some(format!(
+                        "写入 Git 同步文件失败（快照已合并保存，基线未推进）: {}",
+                        crate::redact::redact_free_text(&error)
+                    ));
+                    refresh_git_status(state);
+                    state.git_busy = false;
+                    return;
+                }
+            }
+            state.git_baseline = Some(json!({
+                "dir": dir,
+                "files": plan.files,
+                "rows": plan.rows,
+                "at": now_ms(),
+            }));
+            state.git_conflicts.clear();
+            state.git_resolutions.clear();
+            state.git_last_sync_at = now_ms();
+            if let Err(error) = save_sync_state(state) {
+                state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+            }
+            if commit {
+                match crate::engine::git_sync_run(&dir, "commit", message) {
+                    Ok(result) if result.get("ok").and_then(Value::as_bool) == Some(true) => {}
+                    Ok(result) => tail_warnings.push(format!("Git commit 未完成: {}", git_result_text(&result))),
+                    Err(error) => tail_warnings.push(format!(
+                        "Git commit 未完成: {}", crate::redact::redact_free_text(&error)
+                    )),
+                }
+            }
+            if push {
+                match crate::engine::git_sync_run(&dir, "push", None) {
+                    Ok(result) if result.get("ok").and_then(Value::as_bool) == Some(true) => {}
+                    Ok(result) => tail_warnings.push(format!("Git push 未完成: {}", git_result_text(&result))),
+                    Err(error) => tail_warnings.push(format!(
+                        "Git push 未完成: {}", crate::redact::redact_free_text(&error)
+                    )),
+                }
+            }
+            refresh_git_status(state);
+            if state.git_error.is_none() {
+                let suffix = if tail_warnings.is_empty() {
+                    String::new()
+                } else {
+                    format!("；提示: {}", tail_warnings.join("；"))
+                };
+                state.git_notice = Some(format!(
+                    "Git 同步完成：写入 {changed_count} 个文件，应用 Git 变更 {git_changes} 项{suffix}"
+                ));
+            }
+            state.git_busy = false;
+        }
+        Ok(reqora_lib::storage::SaveResult::Conflict(_)) => {
+            enter_external_conflict(state);
+            state.git_notice = Some("检测到外部写入冲突，Git 同步未写入任何文件".into());
+            refresh_git_status(state);
+            state.git_busy = false;
+        }
+        Err(error) => {
+            let message = crate::redact::redact_free_text(&error);
+            state.git_error = Some(format!("Git 同步保存快照失败: {message}"));
+            refresh_git_status(state);
+            state.git_busy = false;
+        }
+    }
+}
+
+fn run_git_action(state: &mut WorkspaceSnapshot, action: &str, message: Option<&str>) {
+    if !state.loaded {
+        state.error = Some("工作区尚未成功加载，已禁止 Git 同步操作".into());
+        return;
+    }
+    if !matches!(action, "init" | "pull" | "push" | "commit") {
+        state.git_error = Some(format!("不支持的 Git 操作：{action}"));
+        return;
+    }
+    let dir = state.git_dir.trim().to_string();
+    if dir.is_empty() {
+        state.git_error = Some("请先配置 Git 同步目录".into());
+        return;
+    }
+    if state.git_busy {
+        state.git_notice = Some("Git 同步正在进行中".into());
+        return;
+    }
+    state.git_busy = true;
+    state.git_error = None;
+    state.git_notice = None;
+    match crate::engine::git_sync_run(&dir, action, message) {
+        Ok(result) if result.get("ok").and_then(Value::as_bool) == Some(true) => {
+            state.git_notice = Some(format!("Git {action} 完成"));
+        }
+        Ok(result) => {
+            state.git_error = Some(format!("Git {action} 失败: {}", git_result_text(&result)));
+        }
+        Err(error) => {
+            state.git_error = Some(format!("Git {action} 失败: {}", crate::redact::redact_free_text(&error)));
+        }
+    }
+    refresh_git_status(state);
+    state.git_busy = false;
+}
+
+fn convert_snapshot_to_git(state: &mut WorkspaceSnapshot) {
+    if !state.loaded {
+        state.error = Some("工作区尚未成功加载，已禁止写入 Git 同步文件".into());
+        return;
+    }
+    let dir = state.git_dir.trim().to_string();
+    if dir.is_empty() {
+        state.git_error = Some("请先配置 Git 同步目录".into());
+        return;
+    }
+    let files = crate::git_native::snapshot_to_git_files(&state.snapshot);
+    let files_value = match serde_json::to_value(&files) {
+        Ok(value) => value,
+        Err(error) => {
+            state.git_error = Some(format!("导出 Git 文件失败: {}", crate::redact::redact_free_text(&error.to_string())));
+            return;
+        }
+    };
+    if let Err(error) = crate::engine::git_sync_write_files(&dir, &files_value) {
+        state.git_error = Some(format!(
+            "导出 Git 文件失败: {}", crate::redact::redact_free_text(&error)
+        ));
+        return;
+    }
+    state.sync_mode = "git".into();
+    persist_ui_setting(state, "syncMode", json!("git"));
+    persist_ui_setting(state, "gitSyncDir", json!(dir));
+    state.git_baseline = Some(json!({
+        "dir": dir,
+        "files": files,
+        "rows": crate::git_native::project_git_sync_rows(&state.snapshot),
+        "at": now_ms(),
+    }));
+    state.git_conflicts.clear();
+    state.git_resolutions.clear();
+    state.git_last_sync_at = now_ms();
+    if let Err(error) = save_sync_state(state) {
+        state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+    }
+    save_current_checked(state);
+    refresh_git_status(state);
+    state.git_notice = Some("已将工作区导出到 Git 同步目录，并切换到 Git 通道".into());
+}
+
+fn apply_sync_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    match op {
+        "set-mode" => {
+            let mode = payload.get("mode").and_then(Value::as_str).unwrap_or_default();
+            if mode != "local" && mode != "git" {
+                state.git_error = Some("云端通道依赖远端服务配置，当前仅支持本地与 Git 同步通道".into());
+                return;
+            }
+            state.sync_mode = mode.to_string();
+            state.git_error = None;
+            persist_ui_setting(state, "syncMode", json!(mode));
+            save_current_checked(state);
+            if mode == "git" && !state.git_dir.trim().is_empty() {
+                refresh_git_status(state);
+            }
+        }
+        "set-dir" => {
+            let dir = payload.get("dir").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            if dir.len() > 4096 {
+                state.git_error = Some("Git 同步目录过长".into());
+                return;
+            }
+            let changed = dir != state.git_dir;
+            state.git_dir = dir.clone();
+            state.modal_fields.insert("gitSyncDir".into(), dir.clone());
+            if changed {
+                state.git_baseline = None;
+                state.git_conflicts.clear();
+                state.git_resolutions.clear();
+                state.git_last_sync_at = 0;
+                state.git_status = None;
+                state.git_notice = None;
+                state.git_error = None;
+            }
+            persist_ui_setting(state, "gitSyncDir", json!(dir));
+            if let Err(error) = save_sync_state(state) {
+                state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+            }
+            save_current_checked(state);
+            refresh_git_status(state);
+        }
+        "pick-dir" => {
+            if let Some(dir) = crate::engine::pick_directory() {
+                apply_sync_op(state, &json!({ "op": "set-dir", "dir": dir }));
+            }
+        }
+        "set-auto-pull" => {
+            let value = payload
+                .get("value")
+                .and_then(Value::as_bool)
+                .or_else(|| payload.get("value").and_then(Value::as_str).map(|text| matches!(text, "true" | "1" | "on")))
+                .unwrap_or(!state.git_auto_pull);
+            state.git_auto_pull = value;
+            persist_ui_setting(state, "gitAutoPull", json!(value));
+            if let Err(error) = save_sync_state(state) {
+                state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+            }
+            save_current_checked(state);
+        }
+        "refresh-status" => refresh_git_status(state),
+        "sync" => {
+            let pull = payload.get("pull").and_then(Value::as_bool).unwrap_or(state.git_auto_pull);
+            let commit = payload.get("commit").and_then(Value::as_bool).unwrap_or(false);
+            let push = payload.get("push").and_then(Value::as_bool).unwrap_or(false);
+            let message = payload.get("message").and_then(Value::as_str);
+            run_git_sync(state, pull, commit, push, message);
+        }
+        "apply-resolutions" => run_git_sync(state, false, false, false, None),
+        "run-action" => {
+            let action = payload.get("action").and_then(Value::as_str).unwrap_or_default();
+            let message = payload.get("message").and_then(Value::as_str);
+            run_git_action(state, action, message);
+        }
+        "resolve" => {
+            let key = payload.get("key").and_then(Value::as_str).map(str::to_string).or_else(|| {
+                let domain = payload.get("domain").and_then(Value::as_str)?;
+                let id = payload.get("id").and_then(Value::as_str)?;
+                Some(format!("{domain}:{id}"))
+            });
+            let choice = payload.get("choice").and_then(Value::as_str).unwrap_or_default();
+            let Some(key) = key else {
+                state.git_error = Some("缺少冲突条目标识".into());
+                return;
+            };
+            if choice != "local" && choice != "git" {
+                state.git_error = Some("冲突裁决只能是 local 或 git".into());
+                return;
+            }
+            state.git_resolutions.insert(key, choice.to_string());
+            if let Err(error) = save_sync_state(state) {
+                state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+            } else {
+                state.git_notice = Some(format!(
+                    "已记录 {} 项冲突裁决；点击「应用裁决并同步」重新规划（未写入文件）",
+                    state.git_resolutions.len()
+                ));
+            }
+        }
+        "convert-git" => convert_snapshot_to_git(state),
+        "clear-conflicts" => {
+            state.git_conflicts.clear();
+            state.git_resolutions.clear();
+            state.git_notice = None;
+            state.git_error = None;
+            if let Err(error) = save_sync_state(state) {
+                state.git_error = Some(format!("Git 同步状态保存失败: {}", crate::redact::redact_free_text(&error)));
+            }
+        }
+        _ => {
+            state.git_error = Some(format!("不支持的 Git 同步操作：{op}"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Serial transition
 // ---------------------------------------------------------------------------
 
@@ -5037,6 +5674,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::WorkerDone(base, result) => {
             merge_worker_result(&mut state, &base, &result);
         }
+        Intent::SyncOp(payload) => {
+            persist = false;
+            apply_sync_op(&mut state, &payload);
+        }
         Intent::LoadWorkspace => {
             persist = false;
             state.modal_fields.remove("tab.rename");
@@ -5047,6 +5688,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     state.snapshot = snapshot;
                     ensure_arrays(&mut state.snapshot);
                     state.load_error = None;
+                    state.loaded = true;
                     state.disk_base = Some(state.snapshot.clone());
                     state.theme = state.snapshot.get("theme").and_then(Value::as_str).unwrap_or("light").to_string();
                     let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
@@ -5054,6 +5696,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                         settings.get("splitRatio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
                     );
                     state.stacked = settings.get("splitStacked").and_then(Value::as_bool).unwrap_or(false);
+                    reset_sync_fields_from_snapshot(&mut state);
                     recompute_preview(&mut state);
                 }
                 Err(error) => {
@@ -5061,8 +5704,12 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     state.error = Some(message.clone());
                     state.load_error = Some(message);
                     state.split_ratio = 0.5;
+                    state.loaded = false;
+                    state.disk_base = None;
+                    state.external_epoch = 0;
                     state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
                     ensure_arrays(&mut state.snapshot);
+                    reset_sync_fields_from_snapshot(&mut state);
                 }
             }
             state.workspace_rev = if state.load_error.is_none() { baseline_rev } else { None };
@@ -5080,6 +5727,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             };
         }
         Intent::SaveSnapshot(snapshot) => {
+            if !state.loaded {
+                state.error = Some("工作区尚未成功加载，当前为只读浏览，已阻止覆盖保存".into());
+                toast(&mut state, "warn", "工作区尚未加载，已阻止写入磁盘");
+            } else {
             state.snapshot = *snapshot;
             ensure_arrays(&mut state.snapshot);
             if let Err(error) = crate::engine::save_workspace(&state.snapshot) {
@@ -5089,6 +5740,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 state.disk_base = Some(state.snapshot.clone());
                 state.workspace_rev = read_workspace_rev();
                 state_toast_and_log(&mut state, "ok", "工作区已保存");
+            }
             }
             persist = false;
         }
@@ -5184,6 +5836,11 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         }
         Intent::DismissLoadError => {
             state.load_error = None;
+            if !state.loaded {
+                state.error = Some("工作区加载失败；当前为只读浏览，编辑不会写入磁盘。请重试加载工作区。".into());
+                toast(&mut state, "warn", "工作区尚未加载，当前为只读浏览");
+            }
+            persist = false;
         }
         Intent::SaveRequest => {
             match save_active_request(&mut state) {
@@ -5258,6 +5915,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 );
                 state.modal = name;
             } else {
+                if name == "sync-mode" {
+                    state.modal_fields.insert("gitSyncDir".into(), state.git_dir.clone());
+                    refresh_git_status(&mut state);
+                }
                 state.modal = name;
             }
         }
@@ -5682,22 +6343,21 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.conflict = None;
             match choice.as_str() {
                 "local" => {
+                    if !state.loaded {
+                        state.error = Some("工作区尚未成功加载，当前为只读浏览，已阻止覆盖保存".into());
+                        toast(&mut state, "warn", "工作区尚未加载，已阻止覆盖保存");
+                        return state;
+                    }
                     let snapshot = state.snapshot.clone();
-                    let saved = crate::engine::backup_workspace("before-force-overwrite")
-                        .and_then(|_| {
-                            crate::engine::save_workspace_checked(
-                                &snapshot,
-                                state.workspace_rev,
-                                true,
-                            )
-                        });
+                    let saved = crate::engine::backup_and_force_save(&snapshot, state.workspace_rev);
                     match saved {
-                        Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
+                        Ok((reqora_lib::storage::SaveResult::Saved(rev), backup)) => {
                             state.workspace_rev = Some(rev.rev);
                             state.disk_base = Some(snapshot);
-                            state_toast_and_log(&mut state, "ok", "已保留本地草稿并覆盖外部写入");
+                            let backup = crate::redact::redact_free_text(&backup);
+                            state_toast_and_log(&mut state, "ok", format!("已保留本地草稿并覆盖外部写入（备份: {backup}）"));
                         }
-                        Ok(reqora_lib::storage::SaveResult::Conflict(_)) => {
+                        Ok((reqora_lib::storage::SaveResult::Conflict(_), _)) => {
                             let message = "工作区已被外部写入修改，强制保存未完成".to_string();
                             state.error = Some(message.clone());
                             toast(&mut state, "error", format!("保存失败: {message}"));
@@ -5715,6 +6375,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     Ok(snapshot) => {
                         state.snapshot = snapshot;
                         ensure_arrays(&mut state.snapshot);
+                        state.loaded = true;
                         state.disk_base = Some(state.snapshot.clone());
                         state.workspace_rev = baseline_rev;
                         recompute_preview(&mut state);
@@ -5903,19 +6564,14 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.modal_fields.remove("tab.rename");
         }
     }
-    if persist && state.snapshot != before && state.conflict.is_none() {
+    if persist && state.loaded && state.snapshot != before && state.conflict.is_none() {
         let snapshot = state.snapshot.clone();
         match crate::engine::save_workspace_checked(&snapshot, state.workspace_rev, false) {
             Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
                 state.workspace_rev = Some(rev.rev);
                 state.disk_base = Some(snapshot);
             }
-            Ok(reqora_lib::storage::SaveResult::Conflict(_)) => {
-                state.conflict = Some("检测到 MCP / CLI 写入了新数据，但本地还有未保存的编辑。点「刷新（保留外部改动）」加载最新用例，或「备份并覆盖」保留当前编辑。".into());
-                state.error = None;
-                push_log(&mut state, "检测到外部写入，自动保存已暂停；请在冲突合并中选择保留本地或采用外部版本");
-                toast(&mut state, "warn", "检测到外部写入（MCP / CLI），自动保存已暂停");
-            }
+            Ok(reqora_lib::storage::SaveResult::Conflict(_)) => enter_external_conflict(&mut state),
             Err(error) => {
                 let message = crate::redact::redact_free_text(&error);
                 state.error = Some(message.clone());
@@ -5923,6 +6579,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 toast(&mut state, "error", format!("工作区保存失败: {message}"));
             }
         }
+    }
+    if let Some(error) = state.error.take() {
+        state.error = Some(crate::redact::redact_free_text(&error));
     }
     state
 }
@@ -7238,6 +7897,105 @@ mod visual_p1_tests {
         assert!(crate::ui::response::response_retry_visible(Some(&json!({ "status": 0 }))));
         assert!(!crate::ui::response::response_retry_visible(Some(&json!({ "status": 200 }))));
         assert!(!crate::ui::response::response_retry_visible(None));
+    }
+
+    #[test]
+    fn failed_load_ignore_stays_read_only_and_blocks_persistence() {
+        let mut state = base();
+        state.load_error = Some("读取项目库失败".into());
+        state.loaded = false;
+        state.workspace_rev = None;
+        state = smol::block_on(apply(1, state, Intent::DismissLoadError));
+        assert!(state.load_error.is_none());
+        assert!(!state.loaded);
+        assert!(state.error.as_deref().is_some_and(|text| text.contains("只读")));
+        state = smol::block_on(apply(2, state, Intent::SaveSnapshot(Box::new(json!({
+            "version": 1, "collections": [], "environments": [], "settings": {}
+        })))));
+        assert!(!state.loaded);
+        assert!(state.workspace_rev.is_none());
+        assert!(state.error.as_deref().is_some_and(|text| text.contains("只读")));
+        let mut conflict_state = base();
+        conflict_state.conflict = Some("guard".into());
+        conflict_state = smol::block_on(apply(3, conflict_state, Intent::ResolveConflict("local".into())));
+        assert!(!conflict_state.loaded);
+        assert!(conflict_state.workspace_rev.is_none());
+        assert!(conflict_state.error.as_deref().is_some_and(|text| text.contains("只读")));
+    }
+
+    #[test]
+    fn external_reload_rebases_heavy_task_edits_per_row() {
+        let mut origin = base();
+        origin.loaded = true;
+        origin.external_epoch = 1;
+        origin.snapshot = json!({
+            "collections": [{ "id": "c1", "name": "C", "items": [
+                { "id": "r1", "name": "a" }, { "id": "r2", "name": "b" }
+            ]}],
+            "settings": {}
+        });
+        let mut result = origin.clone();
+        result.snapshot["collections"][0]["items"][1]["name"] = json!("task-b");
+        result.response = Some(json!({ "status": 200 }));
+        let mut current = origin.clone();
+        current.external_epoch = 2;
+        current.snapshot["collections"][0]["items"][0]["name"] = json!("external-a");
+        merge_worker_result(&mut current, &origin, &result);
+        assert_eq!(current.snapshot["collections"][0]["items"][0]["name"], json!("external-a"));
+        assert_eq!(current.snapshot["collections"][0]["items"][1]["name"], json!("task-b"));
+        assert_eq!(current.response, Some(json!({ "status": 200 })));
+    }
+
+    #[test]
+    fn project_load_failure_resets_old_snapshot_and_sync_state() {
+        let mut state = base();
+        state.loaded = true;
+        state.workspace_rev = Some(9);
+        state.disk_base = Some(json!({ "collections": [{ "id": "old" }] }));
+        state.snapshot = json!({ "collections": [{ "id": "old" }], "settings": {} });
+        state.tabs.push(OpenTab { id: "r1".into(), kind: "request".into(), name: "x".into(), method: "GET".into(), dirty: false, frozen: false });
+        reset_after_project_load_failure(&mut state, "读取新项目失败 token=secret-value");
+        assert!(!state.loaded);
+        assert!(state.workspace_rev.is_none());
+        assert!(state.disk_base.is_none());
+        assert!(state.tabs.is_empty());
+        assert!(state.active_tab.is_none());
+        assert!(state.snapshot["collections"].as_array().is_some_and(Vec::is_empty));
+        assert!(state.error.as_deref().is_some_and(|text| !text.contains("secret-value")));
+        assert!(state.load_error.is_some());
+    }
+
+    #[test]
+    fn http_version_setting_rejects_non_contract_values() {
+        let mut state = base();
+        state.snapshot = json!({ "settings": {} });
+        update_settings(&mut state, "set:httpVersion", "http1.1");
+        assert!(state.error.as_deref().is_some_and(|text| text.contains("HTTP 版本")));
+        assert!(state.snapshot["settings"].get("httpVersion").is_none());
+        update_settings(&mut state, "set:httpVersion", "http2");
+        assert_eq!(state.snapshot["settings"]["httpVersion"], json!("http2"));
+        update_settings(&mut state, "set:httpVersion", "http3");
+        assert_eq!(state.snapshot["settings"]["httpVersion"], json!("http3"));
+        update_settings(&mut state, "set:httpVersion", "auto");
+        assert_eq!(state.snapshot["settings"]["httpVersion"], json!("auto"));
+    }
+
+    #[test]
+    fn git_sync_channel_is_honest_about_cloud_and_requires_directory() {
+        let mut state = base();
+        state.loaded = true;
+        state.snapshot = json!({ "settings": {} });
+        apply_sync_op(&mut state, &json!({ "op": "set-mode", "mode": "cloud" }));
+        assert!(state.git_error.as_deref().is_some_and(|text| text.contains("云端")));
+        apply_sync_op(&mut state, &json!({ "op": "set-mode", "mode": "local" }));
+        assert_eq!(state.sync_mode, "local");
+        assert_eq!(state.snapshot["settings"]["syncMode"], json!("local"));
+        apply_sync_op(&mut state, &json!({ "op": "sync", "pull": false }));
+        assert!(state.git_error.as_deref().is_some_and(|text| text.contains("目录")));
+        assert!(!state.git_busy);
+        let state_value = sync_state_value(&state);
+        assert!(state_value.get("baseline").is_some());
+        assert!(state_value.get("resolutions").is_some());
     }
 }
 

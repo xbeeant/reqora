@@ -17,7 +17,7 @@ use super::Cx;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    button, chip, clickable, clickable_many, danger_button, field, label, mono, pill, section_title,
+    button, chip, clickable, clickable_many, danger_button, field, label, mono, pill, raw_label, raw_mono, section_title,
 };
 
 pub const SETTINGS_TABS: [(&str, &str); 11] = [
@@ -126,9 +126,17 @@ fn request_tab(cx: &Cx<'_>) -> Div {
         .child(toggle_setting(cx, "启用 Cookie 罐", "共享 CookieStore，按域隔离", "manageCookies", setting_bool(cx, "manageCookies", true)))
         .child(toggle_setting(cx, "SSE 合并输出", "按事件流解析并合并展示", "sseMerge", setting_bool(cx, "sseMerge", true)))
         .child(div().flex().items_center().gap(px(8.))
-            .child(div().w(px(160.)).child(label("HTTP 版本", 11., p.ink_soft)))
-            .children(["auto", "http1.1", "http2"].iter().map(|ver| {
-                let version = setting_str(cx, "httpVersion", "auto");
+            .child(div().w(px(160.)).flex().flex_col()
+                .child(label("HTTP 版本", 11., p.ink_soft))
+                .child(label("契约值：auto / http1 / http2 / http3", 9., p.ink_faint)))
+            .children(["auto", "http1", "http2", "http3"].iter().map(|ver| {
+                let raw = setting_str(cx, "httpVersion", "auto");
+                let version = match raw.as_str() {
+                    "http1.1" | "http1.0" => "http1",
+                    "http2" => "http2",
+                    "http3" => "http3",
+                    _ => "auto",
+                };
                 chip(cx, *ver, version == *ver, {
                     let ver = ver.to_string();
                     move || Intent::UpdateSettings("set:httpVersion".into(), ver.clone())
@@ -186,8 +194,8 @@ fn database_tab(cx: &Cx<'_>) -> Div {
         .child(div().px(px(10.)).py(px(8.)).rounded(px(7.)).bg(p.surface_muted).border_1().border_color(p.border)
             .flex().flex_col().gap(px(3.))
             .child(label("本地数据", 10.5, p.ink_soft))
-            .child(mono(format!("runtime: {}", runtime), 9.5, p.code_ink))
-            .child(mono(format!("history: {}", stats), 9.5, p.code_ink)))
+            .child(raw_mono(format!("runtime: {}", runtime), 9.5, p.code_ink))
+            .child(raw_mono(format!("history: {}", stats), 9.5, p.code_ink)))
 }
 
 fn projects_tab(cx: &Cx<'_>) -> Div {
@@ -207,8 +215,8 @@ fn projects_tab(cx: &Cx<'_>) -> Div {
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.))
             .bg(if active { p.brand[0] } else { p.surface_muted })
             .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
-            .child(label(name, 11., p.ink))
-            .child(mono(id, 9., p.ink_faint))
+            .child(raw_label(name, 11., p.ink))
+            .child(raw_mono(id, 9., p.ink_faint))
             .child(div().ml_auto().flex().items_center().gap(px(4.))
                 .when(!active, |el| el.child(button(cx, format!("settings-proj-switch-{switch_id}"), "切换", {
                     let sid = switch_id.clone();
@@ -243,10 +251,10 @@ fn runtime_tab(cx: &Cx<'_>) -> Div {
     div().flex().flex_col().gap(px(8.))
         .child(section_title("运行时配置（reqora-core::config::Config）", &p))
         .child(div().rounded(px(7.)).border_1().border_color(p.border).bg(p.code_bg).p(px(10.))
-            .child(mono(runtime.chars().take(1600).collect::<String>(), 10., p.code_ink)))
+            .child(raw_mono(runtime.chars().take(1600).collect::<String>(), 10., p.code_ink)))
         .child(section_title("当前项目", &p))
         .child(div().rounded(px(7.)).border_1().border_color(p.border).bg(p.code_bg).p(px(10.))
-            .child(mono(project.chars().take(800).collect::<String>(), 10., p.code_ink)))
+            .child(raw_mono(project.chars().take(800).collect::<String>(), 10., p.code_ink)))
         .child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "settings-update-check", "检查更新", || Intent::OpenModal("update-checker".into())))
             .child(button(cx, "settings-error-log", "错误日志", || Intent::OpenModal("error-log".into())))
@@ -257,7 +265,7 @@ fn collab_tab(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     div().flex().flex_col().gap(px(8.))
         .child(section_title("本机同步与协作", &p))
-        .child(setting_row(cx, "自动同步间隔 (分钟)", "autoSyncMinutes", "云端 / Git 自动同步间隔设置；当前无对应后端，仅保存配置；本机外部写入监听固定 2 秒 + 窗口聚焦", "0"))
+        .child(setting_row(cx, "自动同步间隔 (分钟)", "autoSyncMinutes", "仅保存配置；当前 GPUI 提供手动 Git 同步与外部写入监听（2 秒 + 聚焦），不伪造后台定时或云端同步", "0"))
         .child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "settings-sync-mode", "同步模式", || Intent::OpenModal("sync-mode".into())))
             .child(button(cx, "settings-conflict", "冲突合并", || Intent::OpenModal("conflict-merge".into()))))
@@ -272,8 +280,8 @@ fn org_tab(cx: &Cx<'_>) -> Div {
         .child(section_title("本地组织视图", &p))
         .child(div().flex().items_center().gap(px(6.))
             .child(label("当前项目", 11., p.ink_soft))
-            .child(label(project_name, 11., p.ink))
-            .child(mono(project_id, 9.5, p.ink_faint)))
+            .child(raw_label(project_name, 11., p.ink))
+            .child(raw_mono(project_id, 9.5, p.ink_faint)))
         .child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "settings-org-projects", "打开项目切换", || Intent::OpenModal("project-switcher".into())))
             .child(button(cx, "settings-org-cloud", "云端拉取", || Intent::OpenModal("cloud-pull".into()))))

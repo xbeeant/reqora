@@ -302,7 +302,7 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("mcp.name", "local"), ("mcp.url", ""), ("mcp.command", ""), ("mcp.tool", ""), ("mcp.args", "{}"),
     ("mcp.transport", "stdio"), ("mcp.argsText", ""), ("mcp.envText", ""),
     ("mcp.headersText", ""), ("mcp.callServer", ""),
-    ("confirmTab", ""),
+    ("confirmTab", ""), ("gitSyncDir", ""), ("gitCommitMessage", ""),
 ];
 
 const SETTING_INPUT_KEYS: &[&str] = &[
@@ -509,7 +509,7 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
                 .child(widgets::label("Reqora", 13., p.ink))
                 .child(widgets::label("本地优先 · 多协议 API 工作台", 9.5, p.ink_faint))))
         .child(div().pl(px(10.)).border_l_1().border_color(p.border).flex().items_center().gap(px(5.))
-            .child(widgets::label(project_name, 11., p.ink_soft))
+            .child(widgets::raw_label(project_name, 11., p.ink_soft))
             .child(widgets::label("/", 11., p.ink_faint))
             .child(widgets::label(cx.view.label(), 11., p.ink_soft))
             .child(widgets::clickable(cx,
@@ -575,8 +575,8 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
             div().w(px(132.)).child(widgets::input_box(cx, "tab.rename", "接口名称", 24.))
         } else {
             div().flex().items_center().gap(px(6.))
-                .child(widgets::label(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode)))
-                .child(widgets::label(tab.name.clone(), 11.5, if active { p.ink } else { p.ink_faint }))
+                .child(widgets::raw_label(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode)))
+                .child(widgets::raw_label(tab.name.clone(), 11.5, if active { p.ink } else { p.ink_faint }))
                 .when(tab.dirty, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(p.warn)))
                 .when(tab.frozen, |el| el.child(widgets::pill("只读", p.ink_faint, p.surface)))
         };
@@ -694,7 +694,7 @@ pub fn main_pane(cx: &Cx<'_>) -> Div {
     if let Some(error) = &cx.snap.error {
         col = col.child(div().px(px(12.)).py(px(6.)).border_b_1().border_color(p.border).bg(p.warn_soft)
             .flex().items_center().gap(px(8.))
-            .child(widgets::label(error.clone(), 10.5, p.warn))
+            .child(widgets::raw_label(error.clone(), 10.5, p.warn))
             .child(div().ml_auto().child(widgets::clickable(cx,
                 div().px(px(5.)).child(icon(IconName::X, 11., p.warn)),
                 || Intent::DismissError))));
@@ -723,7 +723,7 @@ pub fn console(cx: &Cx<'_>) -> Div {
     };
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().gap(px(2.));
     for line in visible {
-        col = col.child(widgets::mono(line.clone(), 10., p.ink_soft));
+        col = col.child(widgets::raw_mono(line.clone(), 10., p.ink_soft));
     }
     if filtered.is_empty() {
         col = col.child(widgets::label(if cx.snap.logs.is_empty() {
@@ -761,6 +761,60 @@ pub fn console(cx: &Cx<'_>) -> Div {
 
 pub const STATUS_SYNC_LABEL: &str = "同步 本机模式";
 
+/// Dynamic status-bar sync label: local channel keeps the fixed local label;
+/// Git channel reflects directory, busy/conflict/error and `git status`.
+pub fn status_sync_label(snap: &WorkspaceSnapshot) -> String {
+    if snap.sync_mode != "git" {
+        return STATUS_SYNC_LABEL.to_string();
+    }
+    let mut parts: Vec<String> = vec!["同步 Git".into()];
+    let dir = snap.git_dir.trim();
+    if dir.is_empty() {
+        parts.push("未配置目录".into());
+    }
+    if snap.git_busy {
+        parts.push("同步中".into());
+    }
+    if !snap.git_conflicts.is_empty() {
+        parts.push(format!("冲突 {}", snap.git_conflicts.len()));
+    }
+    if let Some(error) = snap.git_error.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        let redacted = crate::redact::redact_free_text(error);
+        let short: String = redacted.chars().take(36).collect();
+        parts.push(format!("错误: {short}"));
+    }
+    if let Some(status) = snap.git_status.as_ref() {
+        let available = status.get("available").and_then(Value::as_bool).unwrap_or(false);
+        let repo = status.get("repo").and_then(Value::as_bool).unwrap_or(false);
+        if !available {
+            parts.push(if status.get("error").is_some() { "Git 不可用".into() } else { "未检测到 git".into() });
+        } else if !repo {
+            parts.push("非 Git 仓库".into());
+        } else {
+            let branch = status.get("branch").and_then(Value::as_str).unwrap_or_default().trim();
+            if !branch.is_empty() {
+                parts.push(format!("分支 {branch}"));
+            }
+            let dirty = status.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+            parts.push(if dirty { "有未提交改动".into() } else { "工作区干净".into() });
+            let changed = status.get("changedFiles").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            if changed > 0 {
+                parts.push(format!("{} 文件", changed));
+            }
+        }
+    } else if !dir.is_empty() {
+        parts.push("状态未刷新".into());
+    }
+    if !dir.is_empty() {
+        let name = std::path::Path::new(dir)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(dir);
+        parts.push(name.to_string());
+    }
+    parts.join(" · ")
+}
+
 pub fn status_state_text(snap: &WorkspaceSnapshot) -> &'static str {
     if snap.is_sending { "发送中…" } else if snap.error.is_some() { "存在错误" } else { "本机就绪" }
 }
@@ -795,11 +849,15 @@ pub fn statusbar(cx: &Cx<'_>) -> Div {
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color))
         .child(widgets::label(status_text, 9.5, state_color))
         .when(cx.snap.is_sending, |el| el.child(widgets::send_pulse(&p)))
-        .child(widgets::label(protocol, 9.5, p.brand[6]))
-        .child(widgets::label(method.clone(), 9.5, crate::theme::method_color(&method, cx.mode)))
+        .child(widgets::raw_label(protocol, 9.5, p.brand[6]))
+        .child(widgets::raw_label(method.clone(), 9.5, crate::theme::method_color(&method, cx.mode)))
         .child(widgets::label(status_view_kind_label(cx.snap, cx.view), 9.5, p.ink_faint))
-        .child(widgets::label(format!("项目 {project}"), 9.5, p.ink_faint))
-        .child(widgets::label(STATUS_SYNC_LABEL, 9.5, p.ink_faint))
+        .child(widgets::label("项目", 9.5, p.ink_faint)).child(widgets::raw_label(project, 9.5, p.ink_faint))
+        .child(if cx.snap.sync_mode == "git" {
+            widgets::raw_label(status_sync_label(cx.snap), 9.5, p.ink_faint)
+        } else {
+            widgets::label(STATUS_SYNC_LABEL, 9.5, p.ink_faint)
+        })
         .child(widgets::label(format!("reqora-core v{version}"), 9.5, p.ink_faint))
         .child(widgets::label(format!("主题 {}", cx.mode.as_str()), 9.5, p.ink_faint))
         .child(div().ml_auto().child(widgets::label(shortcuts, 9.5, p.ink_faint)))
@@ -1548,7 +1606,7 @@ mod visual_view_tests {
                     key: "tenant".into(), insert: ":tenant".into(),
                     source: crate::variable_tools::VariableSource::Path,
                     value: None,
-                    detail: Some("URL 路径参数，值在 Params → 路径参数 中填写".into()),
+                    detail: Some("URL 路径参数，值在 Params 的路径参数中填写".into()),
                 },
                 VariableSuggestion {
                     key: "$timestamp".into(), insert: "{{$timestamp}}".into(),
@@ -1594,6 +1652,20 @@ mod visual_view_tests {
         with_tabs.active_tab = Some("missing".into());
         assert_eq!(status_view_kind_label(&with_tabs, SideView::Docs), "文档视图 · 接口");
         assert_eq!(STATUS_SYNC_LABEL, "同步 本机模式");
+        let mut git_snap = WorkspaceSnapshot {
+            sync_mode: "git".into(),
+            git_dir: "/tmp/reqora-sync".into(),
+            git_status: Some(json!({
+                "available": true, "repo": true, "branch": "main", "dirty": true,
+                "changedFiles": ["reqora.requests.yaml"]
+            })),
+            ..Default::default()
+        };
+        assert_eq!(status_sync_label(&git_snap), "同步 Git · 分支 main · 有未提交改动 · 1 文件 · reqora-sync");
+        git_snap.git_conflicts.push(json!({ "domain": "requests", "id": "r1" }));
+        assert!(status_sync_label(&git_snap).contains("冲突 1"));
+        git_snap.git_error = Some("token=secret-value".into());
+        assert!(!status_sync_label(&git_snap).contains("secret-value"));
     }
 
     #[test]

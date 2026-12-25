@@ -194,6 +194,111 @@ pub fn backup_workspace(reason: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Git-native sync directory status through the shared `reqora_lib` service.
+pub fn git_sync_status(dir: &str) -> Result<Value, String> {
+    let status = reqora_lib::service::git_sync::status(dir)
+        .map_err(|error| crate::redact::redact_free_text(&error.to_string()))?;
+    serde_json::to_value(status).map_err(|error| error.to_string())
+}
+
+/// Run one whitelisted git action (init/pull/push/commit) in the sync dir.
+pub fn git_sync_run(dir: &str, action: &str, message: Option<&str>) -> Result<Value, String> {
+    let mut result = reqora_lib::service::git_sync::run(dir, action, message)
+        .map_err(|error| crate::redact::redact_free_text(&error.to_string()))?;
+    result.stdout = crate::redact::redact_free_text(&result.stdout);
+    result.stderr = crate::redact::redact_free_text(&result.stderr);
+    serde_json::to_value(result).map_err(|error| error.to_string())
+}
+
+/// Read the allow-listed `reqora.*.yaml` / MANIFEST files from the sync dir.
+pub fn git_sync_read_files(dir: &str) -> Result<Value, String> {
+    let files = reqora_lib::service::git_sync::read_files(dir)
+        .map_err(|error| crate::redact::redact_free_text(&error.to_string()))?;
+    serde_json::to_value(files).map_err(|error| error.to_string())
+}
+
+/// Atomically write only allow-listed sync files; returns the written names.
+pub fn git_sync_write_files(dir: &str, files: &Value) -> Result<Value, String> {
+    let map = files.as_object().ok_or_else(|| "同步文件参数必须是对象".to_string())?;
+    let mut parsed = BTreeMap::new();
+    for (name, value) in map {
+        if !reqora_lib::service::git_sync::is_allowed_file(name) {
+            return Err(format!("不允许的同步文件名：{name}"));
+        }
+        let text = value.as_str().ok_or_else(|| format!("同步文件内容必须是字符串：{name}"))?;
+        parsed.insert(name.clone(), text.to_string());
+    }
+    let written = reqora_lib::service::git_sync::write_files(dir, &parsed)
+        .map_err(|error| crate::redact::redact_free_text(&error.to_string()))?;
+    serde_json::to_value(written).map_err(|error| error.to_string())
+}
+
+/// Native folder chooser for the Git sync directory (called from the worker).
+pub fn pick_directory() -> Option<String> {
+    rfd::FileDialog::new().pick_folder().map(|path| path.to_string_lossy().into_owned())
+}
+
+fn git_sync_state_path() -> Result<std::path::PathBuf, String> {
+    let dir = app_data_dir().map_err(|error| format!("数据目录不可用: {error}"))?;
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir.join("git-sync-state.json"))
+}
+
+/// Load the local Git-sync baseline source (redacted rows/files per project).
+pub fn git_sync_state_load(project_id: &str) -> Result<Value, String> {
+    let path = git_sync_state_path()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(error) => return Err(error.to_string()),
+    };
+    if text.len() > 16 * 1024 * 1024 {
+        return Err("Git 同步状态文件过大，已拒绝加载".into());
+    }
+    let root: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    Ok(root.get("projects").and_then(|projects| projects.get(project_id)).cloned().unwrap_or_else(|| json!({})))
+}
+
+/// Persist one project's Git-sync baseline under a single atomic write.
+pub fn git_sync_state_save(project_id: &str, state: &Value) -> Result<(), String> {
+    let path = git_sync_state_path()?;
+    let mut root: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let projects = root.as_object_mut().expect("object")
+        .entry("projects").or_insert_with(|| json!({}));
+    if !projects.is_object() {
+        *projects = json!({});
+    }
+    projects.as_object_mut().expect("object").insert(project_id.to_string(), state.clone());
+    let serialized = serde_json::to_vec(&root).map_err(|error| error.to_string())?;
+    if serialized.len() > 16 * 1024 * 1024 {
+        return Err("Git 同步状态过大，未写入".into());
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &serialized).map_err(|error| error.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|error| error.to_string())
+}
+
+/// Backup and force-save under one store write lock so a concurrent save
+/// cannot slip between the backup snapshot and the overwrite.
+pub fn backup_and_force_save(
+    snapshot: &Value,
+    expected_rev: Option<i64>,
+) -> Result<(reqora_lib::storage::SaveResult, String), String> {
+    let rt = runtime()?;
+    let store = rt.store.write().map_err(|_| "工作区存储锁不可用".to_string())?;
+    let backup = store
+        .backup("before-force-overwrite")
+        .map_err(|error| error.to_string())?;
+    let saved = store
+        .save_checked(snapshot, expected_rev, true)
+        .map_err(|error| error.to_string())?;
+    Ok((saved, backup.to_string_lossy().into_owned()))
+}
+
 /// Active project id from the registry (`default` on a fresh install).
 pub fn active_project_id() -> String {
     runtime()

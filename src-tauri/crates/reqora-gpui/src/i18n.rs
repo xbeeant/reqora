@@ -295,6 +295,11 @@ fn has_cjk(text: &str) -> bool {
     text.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
 }
 
+/// User/data text renderer: never translated, even if it matches a UI word.
+pub fn data_text(text: &str) -> String {
+    text.to_string()
+}
+
 /// Translate a source-language UI string into the current language.
 /// Unknown strings (user data, raw code, already translated output) pass through.
 pub fn localize_text(text: &str) -> String {
@@ -389,6 +394,19 @@ mod tests {
         assert_eq!(localize_text("支持 {{变量}} 补全"), "支持 {{变量}} 补全");
         set_lang(Lang::Zh);
         assert_eq!(localize_text("共 12 步"), "共 12 步");
+    }
+
+    #[test]
+    fn ui_copy_translates_but_user_data_text_never_does() {
+        set_lang(Lang::En);
+        assert_eq!(localize_text("登录"), "Sign In");
+        assert_eq!(localize_text("成功"), "Success");
+        assert_eq!(localize_text("取消"), "Cancel");
+        assert_eq!(data_text("登录"), "登录");
+        assert_eq!(data_text("成功"), "成功");
+        assert_eq!(data_text("取消"), "取消");
+        assert_eq!(data_text("响应体"), "响应体");
+        set_lang(Lang::Zh);
     }
 
     #[test]

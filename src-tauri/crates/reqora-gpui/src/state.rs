@@ -382,6 +382,7 @@ pub enum Intent {
     ModelOp(serde_json::Value),
     DocOp(serde_json::Value),
     RevisionOp(serde_json::Value),
+    SyncOp(serde_json::Value),
     TrashOp(serde_json::Value),
     MockOp(serde_json::Value),
     ProtocolOp(serde_json::Value),

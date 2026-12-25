@@ -12,7 +12,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::state::Intent;
-use crate::i18n::localize_text;
+use crate::i18n::{data_text, localize_text};
 use crate::theme::{Palette, ThemeMode, palette};
 
 use super::Cx;
@@ -148,34 +148,48 @@ pub fn styled_scroll(element: Div, axis: ScrollbarAxis) -> AnyElement {
 
 pub type ClickFn = std::sync::Arc<dyn Fn() + Send + Sync>;
 
-pub fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
-    let raw: SharedString = text.into();
-    let text = localize_text(&raw);
+/// User data / response text: never passed through the UI copy dictionary.
+pub fn raw_label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = data_text(&text.into()).into();
     div().child(
-        gpui_kit::component::label::Label::new(text)
+        gpui_kit::component::label::Label::new(raw)
             .text_size(px(size))
             .text_color(color),
     )
+}
+
+pub fn raw_mono(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = data_text(&text.into()).into();
+    div().font_family("Menlo").child(
+        gpui_kit::component::label::Label::new(raw)
+            .text_size(px(size))
+            .text_color(color),
+    )
+}
+
+pub fn raw_wrap(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = data_text(&text.into()).into();
+    div().child(
+        gpui_kit::component::label::Label::new(raw)
+            .text_size(px(size))
+            .text_color(color),
+    )
+}
+
+/// Static UI copy: translated by key/dictionary in English mode.
+pub fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = text.into();
+    raw_label(localize_text(&raw), size, color)
 }
 
 pub fn mono(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
     let raw: SharedString = text.into();
-    let text = localize_text(&raw);
-    div().font_family("Menlo").child(
-        gpui_kit::component::label::Label::new(text)
-            .text_size(px(size))
-            .text_color(color),
-    )
+    raw_mono(localize_text(&raw), size, color)
 }
 
 pub fn wrap(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
     let raw: SharedString = text.into();
-    let text = localize_text(&raw);
-    div().child(
-        gpui_kit::component::label::Label::new(text)
-            .text_size(px(size))
-            .text_color(color),
-    )
+    raw_wrap(localize_text(&raw), size, color)
 }
 
 pub fn hoverable(element: Div, p: &Palette) -> Div {
@@ -374,6 +388,11 @@ pub fn chip(cx: &Cx<'_>, text: impl Into<SharedString>, active: bool, make: impl
 pub fn pill(text: impl Into<SharedString>, color: gpui_kit::Rgba, bg: gpui_kit::Rgba) -> Div {
     div().px(px(6.)).py(px(1.5)).rounded(px(4.)).bg(bg)
         .child(label(text, 9.5, color))
+}
+
+pub fn raw_pill(text: impl Into<SharedString>, color: gpui_kit::Rgba, bg: gpui_kit::Rgba) -> Div {
+    div().px(px(6.)).py(px(1.5)).rounded(px(4.)).bg(bg)
+        .child(raw_label(text, 9.5, color))
 }
 
 pub fn status_pill(status: u64, mode: ThemeMode) -> Div {

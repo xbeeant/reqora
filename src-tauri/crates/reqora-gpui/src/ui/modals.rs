@@ -16,8 +16,8 @@ use super::settings;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    button, chip, clickable, clickable_many, copy_clickable, danger_button, empty_state, field, label, mono,
-    modal_field, pill, primary_button, result_box, section_title,
+    button, chip, clickable, clickable_many, copy_clickable, danger_button, empty_state, field, label,
+    modal_field, pill, primary_button, raw_label, raw_mono, raw_pill, result_box, section_title,
 };
 
 fn m(cx: &Cx<'_>, key: &str) -> String {
@@ -68,10 +68,10 @@ fn search_body(cx: &Cx<'_>) -> Div {
                 results = results.child(clickable(cx,
                     div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
                         .child(pill("接口", p.brand[6], p.brand[0]))
-                        .child(label(method.to_string(), 10., method_color(method, cx.mode)))
-                        .child(label(name.to_string(), 11.5, p.ink))
-                        .child(label(col_name.to_string(), 9.5, p.ink_faint))
-                        .child(mono(url.to_string(), 9.5, p.ink_faint)),
+                        .child(raw_label(method.to_string(), 10., method_color(method, cx.mode)))
+                        .child(raw_label(name.to_string(), 11.5, p.ink))
+                        .child(raw_label(col_name.to_string(), 9.5, p.ink_faint))
+                        .child(raw_mono(url.to_string(), 9.5, p.ink_faint)),
                     move || Intent::SelectRequest(id.clone())));
             }
         }
@@ -88,8 +88,8 @@ fn search_body(cx: &Cx<'_>) -> Div {
             results = results.child(clickable(cx,
                 div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
                     .child(pill("用例", p.ok, p.ok_soft))
-                    .child(label(name.to_string(), 11.5, p.ink))
-                    .child(label(group.to_string(), 9.5, p.ink_faint)),
+                    .child(raw_label(name.to_string(), 11.5, p.ink))
+                    .child(raw_label(group.to_string(), 9.5, p.ink_faint)),
                 move || Intent::CaseOp(json!({ "op": "open", "id": id.clone() }))));
         }
     }
@@ -104,7 +104,7 @@ fn search_body(cx: &Cx<'_>) -> Div {
             results = results.child(clickable(cx,
                 div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
                     .child(pill("场景", p.warn, p.warn_soft))
-                    .child(label(name.to_string(), 11.5, p.ink)),
+                    .child(raw_label(name.to_string(), 11.5, p.ink)),
                 move || Intent::ScenarioOp(json!({ "op": "select", "id": id.clone() }))));
         }
     }
@@ -119,7 +119,7 @@ fn search_body(cx: &Cx<'_>) -> Div {
             results = results.child(clickable_many(cx,
                 div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
                     .child(pill("文档", p.ink_soft, p.surface))
-                    .child(label(title.to_string(), 11.5, p.ink)),
+                    .child(raw_label(title.to_string(), 11.5, p.ink)),
                 move || vec![
                     Intent::DocOp(json!({ "op": "select", "id": id.clone(), "view": "docs" })),
                     Intent::SetView(SideView::Docs),
@@ -167,7 +167,7 @@ fn environment_body(cx: &Cx<'_>) -> Div {
             .bg(if active { p.brand[0] } else { p.surface_muted })
             .child(clickable(cx, div().flex().items_center().gap(px(6.))
                 .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
-                .child(label(name, 11., p.ink)), move || {
+                .child(raw_label(name, 11., p.ink)), move || {
                     let id = switch_id.clone();
                     Intent::EnvOp(json!({ "op": "select", "id": id }))
                 }))
@@ -190,9 +190,9 @@ fn environment_body(cx: &Cx<'_>) -> Div {
                 let env_del = env_id.clone();
                 let input_id = format!("env:{env_id}:{key}");
                 rows = rows.child(div().flex().items_center().gap(px(6.)).pl(px(12.)).py(px(2.))
-                    .child(div().w(px(120.)).child(mono(key, 10.5, p.code_ink)))
+                    .child(div().w(px(120.)).child(raw_mono(key, 10.5, p.code_ink)))
                     .child(div().flex_1().min_w(px(0.)).child(field(cx, &input_id, if secret { "输入新值更新私密变量" } else { "变量值" })))
-                    .child(label(display, 9.5, p.ink_faint))
+                    .child(raw_label(display, 9.5, p.ink_faint))
                     .child(clickable(cx, div().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(p.surface)
                         .child(label(if secret { "取消私密" } else { "设为私密" }, 9.5, p.ink_soft)), move || {
                             Intent::EnvOp(json!({ "op": "toggle-secret", "envId": env_toggle.clone(), "key": k_toggle.clone() }))
@@ -257,7 +257,7 @@ fn import_export_body(cx: &Cx<'_>) -> Div {
         .child(label(format!("导出预览 · {} 字符", export_for_save.chars().count()), 9.5, p.ink_faint))
         .child(div().h(px(180.)).scroll_y().rounded(px(6.)).border_1().border_color(p.border)
             .bg(p.code_bg).p(px(8.))
-            .child(mono(if export_for_save.is_empty() { "点击「导出工作区 JSON」生成脱敏快照".into() } else { export_for_save.chars().take(8000).collect::<String>() }, 10., p.code_ink)))
+            .child(if export_for_save.is_empty() { label("点击「导出工作区 JSON」生成脱敏快照", 10., p.code_ink) } else { raw_mono(export_for_save.chars().take(8000).collect::<String>(), 10., p.code_ink) }))
 }
 
 fn about_body(cx: &Cx<'_>) -> Div {
@@ -294,8 +294,8 @@ fn trash_body(cx: &Cx<'_>) -> Div {
         let r_id = id.clone();
         let d_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
-            .child(pill(kind, p.brand[6], p.brand[0]))
-            .child(div().flex_1().child(label(name, 11., p.ink)))
+            .child(raw_pill(kind, p.brand[6], p.brand[0]))
+            .child(div().flex_1().child(raw_label(name, 11., p.ink)))
             .child(button(cx, format!("trash-restore-{id}"), "还原", move || Intent::TrashOp(json!({
                 "op": "restore", "id": r_id.clone(),
             }))))
@@ -372,7 +372,7 @@ fn collection_actions_body(cx: &Cx<'_>) -> Div {
         Intent::OpenModal("collection-auth".into()),
     ];
     let action_btn = |text: &str| div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border)
-        .bg(p.surface_muted).child(label(text.to_string(), 10., p.ink_soft));
+        .bg(p.surface_muted).child(raw_label(text.to_string(), 10., p.ink_soft));
     div().flex().flex_col().gap(px(6.))
         .child(label(format!("集合：{name}"), 11., p.ink))
         .child(div().flex().items_center().gap(px(6.)).flex_wrap()
@@ -466,7 +466,7 @@ fn request_actions_body(cx: &Cx<'_>) -> Div {
         col_choices = col_choices.child(clickable(cx,
             div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(if cid == col { p.brand[3] } else { p.border })
                 .bg(if cid == col { p.brand[0] } else { p.surface_muted })
-                .child(label(cname, 9.5, p.ink_soft)),
+                .child(raw_label(cname, 9.5, p.ink_soft)),
             move || Intent::CollectionOp(json!({
                 "op": "move-request", "requestId": req_for_move.clone(), "collectionId": target.clone(),
             }))));
@@ -814,8 +814,8 @@ fn docs_page_body(cx: &Cx<'_>) -> Div {
         let select_id = id;
         col = col.child(clickable_many(cx,
             div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-                .child(label(title, 11., p.ink))
-                .child(mono(slug, 9.5, p.ink_faint)),
+                .child(raw_label(title, 11., p.ink))
+                .child(raw_mono(slug, 9.5, p.ink_faint)),
             move || vec![
                 Intent::DocOp(json!({ "op": "select", "id": select_id.clone() })),
                 Intent::SetView(SideView::Docs),
@@ -844,7 +844,7 @@ fn docs_site_body(cx: &Cx<'_>) -> Div {
                 .child(button(cx, "docs-site-regenerate", "重新生成", || Intent::DocOp(json!({ "op": "export-site" }))))))
         .child(div().h(px(300.)).scroll_y().rounded(px(6.)).border_1().border_color(p.border)
             .bg(p.code_bg).p(px(8.))
-            .child(mono(if html.is_empty() { "点击「重新生成」由本地工作区生成只读静态 HTML 文档站点".to_string() } else { html }, 9.5, p.code_ink)))
+            .child(if html.is_empty() { label("点击「重新生成」由本地工作区生成只读静态 HTML 文档站点", 9.5, p.code_ink) } else { raw_mono(html, 9.5, p.code_ink) }))
 }
 
 fn revision_diff_body(cx: &Cx<'_>) -> Div {
@@ -862,7 +862,7 @@ fn revision_diff_body(cx: &Cx<'_>) -> Div {
         for change in changes {
             let text = change.as_str().unwrap_or_default();
             if !text.is_empty() {
-                change_col = change_col.child(label(format!("• {text}"), 10., p.ink_soft));
+                change_col = change_col.child(raw_label(format!("• {text}"), 10., p.ink_soft));
             }
         }
     }
@@ -880,9 +880,9 @@ fn revision_diff_body(cx: &Cx<'_>) -> Div {
             other => serde_json::to_string(other).unwrap_or_default(),
         };
         rows = rows.child(div().flex().flex_col().gap(px(1.)).px(px(6.)).py(px(4.)).rounded(px(5.)).bg(p.surface_muted)
-            .child(label(key.to_string(), 10., p.ink_soft))
-            .child(mono(format!("- {old_text}"), 9.5, p.danger))
-            .child(mono(format!("+ {new_text}"), 9.5, p.ok)));
+            .child(raw_label(key.to_string(), 10., p.ink_soft))
+            .child(raw_mono(format!("- {old_text}"), 9.5, p.danger))
+            .child(raw_mono(format!("+ {new_text}"), 9.5, p.ok)));
     }
     let revision_id = diff.get("revisionId").and_then(Value::as_str).unwrap_or_default().to_string();
     let at = diff.get("at").and_then(Value::as_u64).unwrap_or(0);
@@ -896,7 +896,7 @@ fn revision_diff_body(cx: &Cx<'_>) -> Div {
                 .child(label("旧修订", 11., p.ink_soft))
                 .child(super::widgets::icon(IconName::ArrowRight, 10., p.ink_faint))
                 .child(label("当前保存版本", 11., p.ink_soft))
-                .child(label(lineage, 9., p.ink_faint)))
+                .child(raw_label(lineage, 9., p.ink_faint)))
         .child(label("变更摘要（对照 Web RevisionList）", 10.5, p.ink_soft))
         .child(div().rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted).p(px(6.)).child(change_col))
         .child(div().h(px(240.)).scroll_y().child(rows))
@@ -916,10 +916,10 @@ fn history_compare_body(cx: &Cx<'_>) -> Div {
     }
     col = col.child(div().flex().items_center().gap(px(8.)).flex_wrap()
         .child(pill("基线", p.brand[6], p.brand[0]))
-        .child(label(if baseline.is_empty() { "未选择".to_string() } else { baseline.chars().take(28).collect() }, 10., p.ink_soft))
-        .child(label("→", 10., p.ink_faint))
+        .child(if baseline.is_empty() { label("未选择", 10., p.ink_soft) } else { raw_label(baseline.chars().take(28).collect::<String>(), 10., p.ink_soft) })
+        .child(icon(IconName::ArrowRight, 10., p.ink_faint))
         .child(pill("目标", p.ok, p.ok_soft))
-        .child(label(if target.is_empty() { "未选择".to_string() } else { target.chars().take(28).collect() }, 10., p.ink_soft)));
+        .child(if target.is_empty() { label("未选择", 10., p.ink_soft) } else { raw_label(target.chars().take(28).collect::<String>(), 10., p.ink_soft) }));
     let mut list = div().flex().flex_col().gap(px(3.));
     for item in &items {
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -936,9 +936,9 @@ fn history_compare_body(cx: &Cx<'_>) -> Div {
         list = list.child(div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.))
             .border_1().border_color(if is_baseline || is_target { p.brand[3] } else { p.border })
             .bg(if is_baseline { p.brand[0] } else if is_target { p.ok_soft } else { p.surface_muted })
-            .child(pill(kind, p.brand[6], p.brand[0]))
-            .child(label(name, 10.5, p.ink))
-            .child(label(format!("#{} · {} · {}ms", fmt_time(at), if status > 0 { format!("{status}") } else { "ERR".into() }, time_ms), 9.5, p.ink_faint))
+            .child(raw_pill(kind, p.brand[6], p.brand[0]))
+            .child(raw_label(name, 10.5, p.ink))
+            .child(raw_label(format!("#{} · {} · {}ms", fmt_time(at), if status > 0 { format!("{status}") } else { "ERR".into() }, time_ms), 9.5, p.ink_faint))
             .child(div().ml_auto().flex().items_center().gap(px(4.))
                 .child(small_select_action(cx, "设为基线", is_baseline, "history.compare.baseline", base_id))
                 .child(small_select_action(cx, "设为目标", is_target, "history.compare.target", id))));
@@ -1010,7 +1010,7 @@ fn mock_rule_body(cx: &Cx<'_>) -> Div {
                 move || Intent::SetModalField("mock.rule.smart".into(), next.clone())
             }))))
         .child(field(cx, "modal:mock.rule.path", "匹配路径，如 /users/1"))
-        .when(preview.is_some(), |col| col.child(label(
+        .when(preview.is_some(), |col| col.child(raw_label(
             format!("Mock URL: {}", preview.unwrap_or_default()), 9.5, p.brand[6],
         )))
         .child(div().flex().items_center().gap(px(6.))
@@ -1049,7 +1049,7 @@ fn ai_generate_body(cx: &Cx<'_>) -> Div {
     let model = cx.snap.snapshot.get("settings").and_then(|s| s.get("aiModel")).and_then(Value::as_str).unwrap_or("未配置模型").to_string();
     let base = cx.snap.snapshot.get("settings").and_then(|s| s.get("aiBaseUrl")).and_then(Value::as_str).unwrap_or("未配置端点").to_string();
     let mut col = div().flex().flex_col().gap(px(6.))
-        .child(label(format!("模型: {model} · 端点: {base}"), 9.5, p.ink_faint))
+        .child(raw_label(format!("模型: {model} · 端点: {base}"), 9.5, p.ink_faint))
         .child(modal_field(cx, "ai.prompt", "描述你想要的请求", "例如：POST JSON 到 /users，字段 name 与 email", Some(90.)))
         .child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "ai-generate-run", "生成请求", move || Intent::AiGenerate(json!({ "prompt": prompt.clone() }))))
@@ -1060,7 +1060,7 @@ fn ai_generate_body(cx: &Cx<'_>) -> Div {
             col = col.child(label("生成结果", 10.5, p.ink_soft))
                 .child(div().max_h(px(150.)).scroll_y().rounded(px(6.))
                     .border_1().border_color(p.border).bg(p.code_bg).p(px(8.))
-                    .child(mono(text.to_string(), 9.5, p.code_ink)))
+                    .child(raw_mono(text.to_string(), 9.5, p.code_ink)))
                 .child(div().flex().items_center().gap(px(6.))
                     .child(primary_button(cx, "ai-apply", "应用到当前请求", move || {
                         Intent::AiGenerate(json!({ "applyText": apply_text.clone() }))
@@ -1068,7 +1068,7 @@ fn ai_generate_body(cx: &Cx<'_>) -> Div {
                     .child(label("应用前请确认方法、URL 与请求体", 9.5, p.ink_faint)));
         } else if let Some(error) = result.get("error").and_then(Value::as_str) {
             col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.danger_soft)
-                .child(label(error.to_string(), 10.5, p.danger)));
+                .child(raw_label(error.to_string(), 10.5, p.danger)));
         } else if result.get("loading").and_then(Value::as_bool).unwrap_or(false) {
             col = col.child(label("生成中…", 10.5, p.brand[6]));
         } else if result.get("applied").and_then(Value::as_bool).unwrap_or(false) {
@@ -1091,8 +1091,8 @@ fn project_switcher_body(cx: &Cx<'_>) -> Div {
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
             .bg(if active { p.brand[0] } else { p.surface_muted })
             .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
-            .child(div().flex_1().child(label(name, 11., p.ink)))
-            .child(mono(id, 9., p.ink_faint))
+            .child(div().flex_1().child(raw_label(name, 11., p.ink)))
+            .child(raw_mono(id, 9., p.ink_faint))
             .when(!active, |el| el.child(button(cx, format!("proj-switch-{switch_id}"), "切换", move || {
                 Intent::ProjectOp(json!({ "op": "switch", "id": switch_id.clone() }))
             }))));
@@ -1134,10 +1134,10 @@ fn update_checker_body(cx: &Cx<'_>) -> Div {
             col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.danger_soft)
                 .child(label(format!("检查失败: {err}"), 10.5, p.danger)));
         } else {
-            col = col.child(mono(serde_json::to_string_pretty(&parsed).unwrap_or_default(), 10., p.code_ink));
+            col = col.child(raw_mono(serde_json::to_string_pretty(&parsed).unwrap_or_default(), 10., p.code_ink));
         }
     } else {
-        col = col.child(mono(result, 10., p.code_ink));
+        col = col.child(raw_mono(result, 10., p.code_ink));
     }
     col.child(row_actions(cx, div().child(button(cx, "update-check-run", "检查更新", || {
         Intent::OpenModal("update-checker".into())
@@ -1151,7 +1151,7 @@ fn error_log_body(cx: &Cx<'_>) -> Div {
     if !log_text.is_empty() {
         col = col.child(div().h(px(240.)).scroll_y().rounded(px(6.))
             .border_1().border_color(p.border).bg(p.code_bg).p(px(8.))
-            .child(mono(log_text.clone(), 9.5, p.code_ink)));
+            .child(raw_mono(log_text.clone(), 9.5, p.code_ink)));
     }
     if cx.snap.logs.is_empty() && log_text.is_empty() {
         col = col.child(label("暂无日志", 10.5, p.ink_faint));
@@ -1159,7 +1159,7 @@ fn error_log_body(cx: &Cx<'_>) -> Div {
     if !cx.snap.logs.is_empty() {
         let mut logs = div().flex().flex_col().gap(px(2.));
         for line in cx.snap.logs.iter().rev().take(30) {
-            logs = logs.child(label(line.as_str(), 10., p.ink_soft));
+            logs = logs.child(raw_label(line.as_str(), 10., p.ink_soft));
         }
         col = col.child(div().h(px(120.)).scroll_y().child(logs));
     }
@@ -1167,17 +1167,117 @@ fn error_log_body(cx: &Cx<'_>) -> Div {
         .child(row_actions(cx, div()))
 }
 
+fn sync_op(op: &str) -> Intent {
+    Intent::SyncOp(json!({ "op": op }))
+}
+
+fn mode_op(mode: &str) -> Intent {
+    Intent::SyncOp(json!({ "op": "set-mode", "mode": mode }))
+}
+
+fn git_sync_op(op: &str, action: &str) -> Intent {
+    Intent::SyncOp(json!({ "op": op, "action": action }))
+}
+
 fn sync_mode_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let runtime = serde_json::to_string_pretty(&cx.snap.runtime).unwrap_or_default();
-    div().flex().flex_col().gap(px(6.))
-        .child(label("本机存储模式：每个项目使用独立本地目录（WorkspaceStore + 加密历史库）。", 10.5, p.ink_soft ))
-        .child(div().h(px(150.)).scroll_y().rounded(px(6.)).bg(p.code_bg)
-            .border_1().border_color(p.border).p(px(8.)).child(mono(runtime, 9.5, p.code_ink)))
-        .child(label("边界说明：Git 自动同步 / 云端双向同步仍需要独立的同步服务层，当前 reqora-lib 未提供该后端，因此本对话框不提供伪同步开关；本机工作区外部写入监听（workspace_rev + 增量合并，2 秒轮询与窗口聚焦检测）已启用。", 10., p.ink_faint))
+    let snap = cx.snap;
+    let is_git = snap.sync_mode == "git";
+    let mut col = div().flex().flex_col().gap(px(6.))
+        .child(label("本机存储模式：每个项目使用独立本地目录（WorkspaceStore + 加密历史库）。", 10.5, p.ink_soft))
         .child(div().flex().items_center().gap(px(6.))
-            .child(button(cx, "sync-open-export", "导出工作区迁移", || Intent::OpenModal("import-export".into())))
-            .child(button(cx, "sync-open-conflict", "冲突合并", || Intent::OpenModal("conflict-merge".into()))))
+            .child(label("同步通道", 10.5, p.ink_soft))
+            .child(chip(cx, "本机", !is_git, || mode_op("local")))
+            .child(chip(cx, "Git 目录", is_git, || mode_op("git")))
+            .child(label("云端通道依赖远端服务与签名配置，此处不提供伪操作", 9.5, p.ink_faint)));
+    if is_git {
+        let dir_value = m(cx, "gitSyncDir");
+        let auto_pull = snap.git_auto_pull;
+        let commit_message = m(cx, "gitCommitMessage");
+        col = col.child(div().flex().items_center().gap(px(6.))
+            .child(div().w(px(300.)).child(field(cx, "gitSyncDir", "Git 同步目录（reqora.*.yaml）")))
+            .child(button(cx, "sync-pick-dir", "选择目录", || sync_op("pick-dir")))
+            .child(button(cx, "sync-apply-dir", "应用目录", move || {
+                Intent::SyncOp(json!({ "op": "set-dir", "dir": dir_value.clone() }))
+            })));
+        col = col.child(div().flex().items_center().gap(px(6.))
+            .child(chip(cx, "拉取后自动合并", snap.git_auto_pull, || sync_op("set-auto-pull")))
+            .child(button(cx, "sync-refresh-status", "刷新状态", || sync_op("refresh-status")))
+            .child(button(cx, "sync-now", "同步", move || Intent::SyncOp(json!({
+                "op": "sync", "pull": auto_pull, "commit": false, "push": false
+            }))))
+            .child(button(cx, "sync-pull", "拉取", || git_sync_op("run-action", "pull")))
+            .child(button(cx, "sync-commit", "提交", move || {
+                Intent::SyncOp(json!({ "op": "run-action", "action": "commit", "message": if commit_message.trim().is_empty() { None } else { Some(commit_message.clone()) } }))
+            }))
+            .child(button(cx, "sync-push", "推送", || git_sync_op("run-action", "push")))
+            .child(button(cx, "sync-init", "初始化仓库", || git_sync_op("run-action", "init"))));
+        col = col.child(div().w(px(360.)).child(field(cx, "gitCommitMessage", "提交说明（可选）")));
+        if let Some(status) = snap.git_status.as_ref() {
+            let available = status.get("available").and_then(Value::as_bool).unwrap_or(false);
+            let repo = status.get("repo").and_then(Value::as_bool).unwrap_or(false);
+            let branch = status.get("branch").and_then(Value::as_str).unwrap_or_default();
+            let dirty = status.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+            let changed = status.get("changedFiles").and_then(Value::as_array).cloned().unwrap_or_default();
+            let summary = if !available {
+                if let Some(error) = status.get("error").and_then(Value::as_str) {
+                    format!("Git 不可用: {}", crate::redact::redact_free_text(error))
+                } else {
+                    "未检测到 git 可执行文件".into()
+                }
+            } else if !repo {
+                "目录不是 Git 仓库，可点「初始化仓库」".into()
+            } else {
+                format!("分支 {branch} · {} · {} 个变更文件", if dirty { "有未提交改动" } else { "工作区干净" }, changed.len())
+            };
+            col = col.child(raw_label(summary, 10., p.ink_soft));
+            if !changed.is_empty() {
+                col = col.child(raw_mono(changed.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "), 9.5, p.ink_faint));
+            }
+        }
+        if snap.git_last_sync_at > 0 {
+            col = col.child(label(format!("最近成功同步时间: {}", snap.git_last_sync_at), 9.5, p.ink_faint));
+        }
+        if snap.git_busy {
+            col = col.child(label("同步进行中…", 10., p.brand[6]));
+        }
+        if let Some(text) = snap.git_error.as_deref().map(crate::redact::redact_free_text) {
+            col = col.child(raw_label(text, 10., p.danger));
+        }
+        if let Some(text) = snap.git_notice.as_deref().map(crate::redact::redact_free_text) {
+            col = col.child(raw_label(text, 10., p.ok));
+        }
+        if !snap.git_conflicts.is_empty() {
+            col = col.child(label(format!("Git 同步冲突 · {} 项", snap.git_conflicts.len()), 10.5, p.warn));
+            let mut list = div().max_h(px(130.)).scroll_y().flex().flex_col().gap(px(3.));
+            for conflict in &snap.git_conflicts {
+                let domain = conflict.get("domain").and_then(Value::as_str).unwrap_or_default().to_string();
+                let id = conflict.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                let name = conflict.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+                let key = format!("{domain}:{id}");
+                let choice = snap.git_resolutions.get(&key).cloned().unwrap_or_default();
+                let (dom_local, id_local) = (domain.clone(), id.clone());
+                let (dom_git, id_git) = (domain.clone(), id.clone());
+                list = list.child(div().flex().items_center().gap(px(6.)).px(px(6.)).py(px(3.)).rounded(px(5.)).bg(p.surface_muted)
+                    .child(raw_label(format!("{domain} · {name} ({id})"), 9.5, p.ink_soft))
+                    .child(chip(cx, "用本地", choice == "local", move || {
+                        Intent::SyncOp(json!({ "op": "resolve", "domain": dom_local, "id": id_local, "choice": "local" }))
+                    }))
+                    .child(chip(cx, "用 Git", choice == "git", move || {
+                        Intent::SyncOp(json!({ "op": "resolve", "domain": dom_git, "id": id_git, "choice": "git" }))
+                    })));
+            }
+            col = col.child(list)
+                .child(div().flex().items_center().gap(px(6.))
+                    .child(primary_button(cx, "sync-apply-resolutions", "应用裁决并同步", || sync_op("apply-resolutions")))
+                    .child(button(cx, "sync-clear-conflicts", "清除冲突记录", || sync_op("clear-conflicts"))));
+        }
+        col = col.child(label("同步仅读写白名单 reqora.*.yaml 与 MANIFEST；凭据保持本地脱敏/还原，冲突未裁决时不写入快照或文件；无 CRDT 自动合并。", 9.5, p.ink_faint));
+    }
+    col.child(div().flex().items_center().gap(px(6.))
+        .child(button(cx, "sync-convert-git", "导出到 Git 并切换", || sync_op("convert-git")))
+        .child(button(cx, "sync-open-export", "导出工作区迁移", || Intent::OpenModal("import-export".into())))
+        .child(button(cx, "sync-open-conflict", "外部写入冲突合并", || Intent::OpenModal("conflict-merge".into()))))
         .child(row_actions(cx, div()))
 }
 
@@ -1209,10 +1309,10 @@ fn org_body(cx: &Cx<'_>) -> Div {
 
 fn conflict_merge_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let detail = cx.snap.conflict.clone().unwrap_or_else(|| "检测到工作区被外部修改，请选择保留本地或采用外部版本。".into());
-    let has_conflict = cx.snap.conflict.is_some();
+    let detail = cx.snap.conflict.clone();
+    let has_conflict = detail.is_some();
     let mut col = div().flex().flex_col().gap(px(6.))
-        .child(label(detail, 11., p.ink_soft));
+        .child(if let Some(detail) = detail { raw_label(detail, 11., p.ink_soft) } else { label("检测到工作区被外部修改，请选择保留本地或采用外部版本。", 11., p.ink_soft) });
     if has_conflict {
         col = col.child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "conflict-learned-remote", "刷新（保留外部改动）", || Intent::ResolveConflict("remote".into())))
@@ -1234,7 +1334,7 @@ fn bulk_edit_body(cx: &Cx<'_>) -> Div {
         .child(if selected.is_empty() {
             div().child(label("请先在侧边栏勾选要批量编辑的接口。", 10.5, p.ink_faint))
         } else {
-            mono(selected.join(", "), 9.5, p.ink_faint)
+            raw_mono(selected.join(", "), 9.5, p.ink_faint)
         })
         .child(div().flex().items_center().gap(px(6.)).child(label("统一方法", 10.5, p.ink_soft)).child(chips))
         .child(label("应用后将批量修改选中接口的 HTTP 方法；变更会随快照持久化。", 9.5, p.ink_faint))
@@ -1458,7 +1558,7 @@ pub fn load_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
             .child(div().flex().items_center().gap(px(8.))
                 .child(super::widgets::icon(IconName::TriangleAlert, 18., p.warn))
                 .child(label("加载工作区失败", 13., p.ink)))
-            .child(div().max_w(px(420.)).child(label(error, 10.5, p.warn)))
+            .child(div().max_w(px(420.)).child(raw_label(error, 10.5, p.warn)))
             .child(div().flex().items_center().gap(px(6.))
                 .child(super::widgets::clickable_many(cx,
                     div().px(px(10.)).py(px(4.)).rounded(px(6.)).bg(p.brand[5])
