@@ -14,8 +14,8 @@ use super::Cx;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    area_box, button, chip, clickable, clickable_many, danger_button, field, label, mono,
-    pill, primary_button, result_box, section_title,
+    area_box, button, chip, clickable, clickable_many, danger_button, field, label,
+    pill, primary_button, raw_label, raw_mono, raw_pill, result_box, section_title,
 };
 
 fn tab(cx: &Cx<'_>, key: &str, text: &str, active: &str) -> Div {
@@ -199,8 +199,8 @@ fn event_log(cx: &Cx<'_>) -> Div {
             .or_else(|| event.get("type").and_then(Value::as_str)).unwrap_or("event");
         let text = serde_json::to_string(event).unwrap_or_default();
         col = col.child(div().flex().items_center().gap(px(5.))
-            .child(pill(kind, p.brand[6], p.brand[0]))
-            .child(mono(text.chars().take(120).collect::<String>(), 9.5, p.code_ink)));
+            .child(raw_pill(kind, p.brand[6], p.brand[0]))
+            .child(raw_mono(text.chars().take(120).collect::<String>(), 9.5, p.code_ink)));
     }
     col
 }
@@ -213,7 +213,7 @@ fn ws_panel(cx: &Cx<'_>) -> Div {
     let mut col = div().flex().flex_col().gap(px(6.));
     col = col.child(div().flex().items_center().gap(px(6.))
         .child(label("WebSocket 会话", 11., p.ink_soft))
-        .child(mono(if url.is_empty() { "(使用上方 URL)".to_string() } else { url.clone() }, 10., p.code_ink))
+        .child(if url.is_empty() { label("(使用上方 URL)", 10., p.code_ink) } else { raw_mono(url.clone(), 10., p.code_ink) })
         .child(div().ml_auto().flex().items_center().gap(px(5.))
             .child(button(cx, "proto-ws-connect", "连接", {
                 let headers = headers;
@@ -357,7 +357,7 @@ fn tcp_panel(cx: &Cx<'_>) -> Div {
     col = col.child(div().flex().items_center().gap(px(6.)).flex_wrap()
         .child(label("TCP", 11., p.ink_soft))
         .child(div().w(px(200.)).child(field(cx, "modal:proto.tcp.address", "host:port 或 tls://host:port")))
-        .child(mono(if address.is_empty() { "—".to_string() } else { address }, 9.5, p.ink_faint))
+        .child(raw_mono(if address.is_empty() { "—".to_string() } else { address }, 9.5, p.ink_faint))
         .child(div().ml_auto().flex().items_center().gap(px(5.))
             .when(result.is_some(), |row| row.child(button(cx, "proto-tcp-clear", "清除", || {
                 Intent::ProtocolOp(json!({ "op": "clear-result", "target": "tcp" }))
@@ -390,7 +390,7 @@ fn tcp_panel(cx: &Cx<'_>) -> Div {
         10., p.ink_soft,
     ));
     col = col.child(area_box(cx, "modal:proto.tcp.payload", 70.));
-    col = col.child(label("仅连接目标地址做一次测试读写（连接 → 发送 → 静默/EOF → 关闭）；不执行本地命令。", 9.5, p.ink_faint));
+    col = col.child(label("仅连接目标地址做一次测试读写（连接、发送、静默/EOF、关闭）；不执行本地命令。", 9.5, p.ink_faint));
     if let Some(error) = result
         .as_ref()
         .filter(|value| value.get("ok").and_then(Value::as_bool) == Some(false))
@@ -398,7 +398,7 @@ fn tcp_panel(cx: &Cx<'_>) -> Div {
         .and_then(Value::as_str)
     {
         col = col.child(div().px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.danger_soft)
-            .child(label(error.to_string(), 10., p.danger)));
+            .child(raw_label(error.to_string(), 10., p.danger)));
     }
     if let Some(data) = ok_result {
         let sent = data.get("sentBytes").and_then(Value::as_u64).unwrap_or(0);
@@ -425,14 +425,14 @@ fn tcp_panel(cx: &Cx<'_>) -> Div {
         }
         col = col.child(summary);
         for warning in warnings {
-            col = col.child(label(format!("注意：{warning}"), 9.5, p.warn));
+            col = col.child(div().flex().items_start().gap(px(2.)).child(label("注意：", 9.5, p.warn)).child(raw_label(warning, 9.5, p.warn)));
         }
         col = col.child(div().flex().gap(px(8.)).items_start()
             .child(div().flex_1().min_w(px(0.)).flex().flex_col().gap(px(3.))
                 .child(label("响应文本（有损 UTF-8）", 10., p.ink_soft))
                 .child(div().max_h(px(110.)).scroll_y().p(px(6.)).rounded(px(6.))
                     .border_1().border_color(p.border).bg(p.code_bg)
-                    .child(mono(
+                    .child(raw_mono(
                         if data_text.is_empty() { "(空)".to_string() } else { data_text },
                         10., p.code_ink,
                     ))))
@@ -440,7 +440,7 @@ fn tcp_panel(cx: &Cx<'_>) -> Div {
                 .child(label("Hex Dump · 16 字节/行", 10., p.ink_soft))
                 .child(div().max_h(px(110.)).scroll_y().p(px(6.)).rounded(px(6.))
                     .border_1().border_color(p.border).bg(p.code_bg)
-                    .child(mono(
+                    .child(raw_mono(
                         if data_hex.is_empty() { "(空)".to_string() } else { hex_dump(&data_hex) },
                         10., p.code_ink,
                     )))));
@@ -643,7 +643,7 @@ pub fn grpc_panel(cx: &Cx<'_>) -> Div {
             let methods = svc.get("methods").and_then(Value::as_array).cloned().unwrap_or_default();
             let mut block = div().flex().flex_col().gap(px(3.)).p(px(6.)).rounded(px(6.)).bg(p.surface_muted)
                 .child(div().flex().items_center().gap(px(6.))
-                    .child(mono(svc_name.clone(), 10., p.ink))
+                    .child(raw_mono(svc_name.clone(), 10., p.ink))
                     .child(label(format!("{} 个方法", methods.len()), 9.5, p.ink_faint)));
             for item in methods {
                 if shown >= 200 {
@@ -664,13 +664,13 @@ pub fn grpc_panel(cx: &Cx<'_>) -> Div {
                     div().flex().items_center().gap(px(5.)).px(px(6.)).py(px(3.)).rounded(px(5.))
                         .border_1().border_color(if active { p.brand[3] } else { p.border })
                         .bg(if active { p.brand[0] } else { p.surface })
-                        .child(mono(path, 9.5, p.code_ink))
+                        .child(raw_mono(path, 9.5, p.code_ink))
                         .child(pill(
                             grpc_flow_label(client_streaming, server_streaming),
                             if client_streaming || server_streaming { p.warn } else { p.ink_soft },
                             if client_streaming || server_streaming { p.warn_soft } else { p.surface_muted },
                         ))
-                        .child(label(format!("{input} → {output}"), 9., p.ink_faint)),
+                        .child(div().flex().items_center().gap(px(3.)).child(raw_label(input, 9., p.ink_faint)).child(label("转", 9., p.ink_faint)).child(raw_label(output, 9., p.ink_faint))),
                     move || vec![
                         Intent::SetModalField("grpc.service".into(), pick_service.clone()),
                         Intent::SetModalField("grpc.method".into(), pick_method.clone()),
@@ -702,9 +702,9 @@ fn grpc_stream_timeline(cx: &Cx<'_>) -> Div {
         .border_1().border_color(p.border).bg(p.code_bg)
         .child(div().flex().items_center().gap(px(5.)).flex_wrap()
             .child(label("流式时间线", 10., p.ink_soft))
-            .child(pill(status, status_fg, status_bg))
-            .child(mono(session_id, 9.5, p.ink_faint))
-            .when(!method_path.is_empty(), |row| row.child(mono(method_path, 9.5, p.code_ink)))
+            .child(raw_pill(status, status_fg, status_bg))
+            .child(raw_mono(session_id, 9.5, p.ink_faint))
+            .when(!method_path.is_empty(), |row| row.child(raw_mono(method_path, 9.5, p.code_ink)))
             .when(stream.get("clientStreaming").and_then(Value::as_bool) == Some(true), |row| {
                 row.child(pill("client-stream", p.warn, p.warn_soft))
             })
@@ -715,11 +715,11 @@ fn grpc_stream_timeline(cx: &Cx<'_>) -> Div {
                 row.child(pill("已半关闭", p.ink_soft, p.surface_muted))
             }));
     if let Some(error) = stream.get("error").and_then(Value::as_str) {
-        col = col.child(label(format!("错误：{error}"), 9.5, p.danger));
+        col = col.child(div().flex().items_start().gap(px(2.)).child(label("错误：", 9.5, p.danger)).child(raw_label(error, 9.5, p.danger)));
     }
     if let Some(code) = stream.get("statusCode").and_then(Value::as_i64) {
         let message = stream.get("message").and_then(Value::as_str).unwrap_or_default();
-        col = col.child(label(format!("结束状态 {code} · {message}"), 9.5, p.ink_soft));
+        col = col.child(div().flex().items_center().gap(px(4.)).child(label("结束状态", 9.5, p.ink_soft)).child(raw_label(format!("{code} · {message}"), 9.5, p.ink_soft)));
     }
     let messages = stream.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
     if messages.is_empty() {
@@ -730,13 +730,15 @@ fn grpc_stream_timeline(cx: &Cx<'_>) -> Div {
         let at = message.get("atMs").and_then(Value::as_u64).unwrap_or(0);
         let json_text = serde_json::to_string(message.get("json").unwrap_or(&Value::Null)).unwrap_or_default();
         col = col.child(div().flex().items_center().gap(px(5.))
+            .child(icon(if direction == "out" { IconName::ArrowRight } else { IconName::ArrowLeft }, 11.,
+                if direction == "out" { p.brand[6] } else { p.ok }))
             .child(pill(
-                if direction == "out" { "→ out" } else { "← in" },
+                if direction == "out" { "out" } else { "in" },
                 if direction == "out" { p.brand[6] } else { p.ok },
                 if direction == "out" { p.brand[0] } else { p.ok_soft },
             ))
             .child(label(format!("{at}ms"), 9., p.ink_faint))
-            .child(mono(json_text.chars().take(220).collect::<String>(), 9.5, p.code_ink)));
+            .child(raw_mono(json_text.chars().take(220).collect::<String>(), 9.5, p.code_ink)));
     }
     col
 }
@@ -861,10 +863,10 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
         let edit_server = server.clone();
         col = col.child(div().flex().items_center().gap(px(6.)).flex_wrap()
             .px(px(7.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
-            .child(label(name.clone(), 10.5, p.ink))
-            .child(pill(transport.to_uppercase(), p.brand[6], p.brand[0]))
+            .child(raw_label(name.clone(), 10.5, p.ink))
+            .child(raw_pill(transport.to_uppercase(), p.brand[6], p.brand[0]))
             .when(connected, |row| row.child(pill("已连接", p.ok, p.ok_soft)))
-            .child(mono(summary.chars().take(60).collect::<String>(), 9., p.ink_faint))
+            .child(raw_mono(summary.chars().take(60).collect::<String>(), 9., p.ink_faint))
             .child(div().ml_auto().flex().items_center().gap(px(4.))
                 .child(if connected {
                     button(cx, format!("proto-mcp-disconnect-{name}"), "断开", move || {
@@ -910,7 +912,7 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
             let prompts = catalog.get("prompts").and_then(Value::as_array).cloned().unwrap_or_default();
             let mut block = div().flex().flex_col().gap(px(3.)).p(px(7.)).rounded(px(6.)).bg(p.code_bg)
                 .child(div().flex().items_center().gap(px(5.))
-                    .child(pill(format!("serverInfo: {server_info}"), p.ink_soft, p.surface_muted))
+                    .child(raw_pill(format!("serverInfo: {server_info}"), p.ink_soft, p.surface_muted))
                     .child(label(format!("工具 {} · 资源 {} · Prompt {}", tools.len(), resources.len(), prompts.len()), 9.5, p.ink_faint))
                     .child(div().ml_auto().child(label("点击工具名可填入下方调用参数", 9., p.ink_faint))));
             if tools.is_empty() && resources.is_empty() && prompts.is_empty() {
@@ -925,9 +927,9 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
                 block = block.child(clickable_many(cx,
                     div().flex().items_center().gap(px(5.)).px(px(5.)).py(px(2.)).rounded(px(4.)).bg(p.surface)
                         .child(pill("工具", p.brand[6], p.brand[0]))
-                        .child(mono(tool_name, 9.5, p.code_ink))
-                        .when(!desc.is_empty(), |row| row.child(label(desc.chars().take(60).collect::<String>(), 9., p.ink_faint)))
-                        .child(mono(schema_text.chars().take(140).collect::<String>(), 8.5, p.ink_faint)),
+                        .child(raw_mono(tool_name, 9.5, p.code_ink))
+                        .when(!desc.is_empty(), |row| row.child(raw_label(desc.chars().take(60).collect::<String>(), 9., p.ink_faint)))
+                        .child(raw_mono(schema_text.chars().take(140).collect::<String>(), 8.5, p.ink_faint)),
                     move || vec![
                         Intent::SetModalField("mcp.callServer".into(), pick_server.clone()),
                         Intent::SetModalField("mcp.tool".into(), pick_tool.clone()),
@@ -941,10 +943,10 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
                 let desc = resource.get("description").and_then(Value::as_str).unwrap_or_default();
                 block = block.child(div().flex().items_center().gap(px(5.)).px(px(5.)).py(px(2.)).rounded(px(4.)).bg(p.surface)
                     .child(pill("资源", p.ok, p.ok_soft))
-                    .child(mono(uri.to_string(), 9.5, p.code_ink))
-                    .child(label(res_name.to_string(), 9., p.ink_soft))
-                    .when(!mime.is_empty(), |row| row.child(label(mime.to_string(), 8.5, p.ink_faint)))
-                    .when(!desc.is_empty(), |row| row.child(label(desc.chars().take(60).collect::<String>(), 9., p.ink_faint))));
+                    .child(raw_mono(uri.to_string(), 9.5, p.code_ink))
+                    .child(raw_label(res_name.to_string(), 9., p.ink_soft))
+                    .when(!mime.is_empty(), |row| row.child(raw_label(mime.to_string(), 8.5, p.ink_faint)))
+                    .when(!desc.is_empty(), |row| row.child(raw_label(desc.chars().take(60).collect::<String>(), 9., p.ink_faint))));
             }
             for prompt in &prompts {
                 let prompt_name = prompt.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -966,9 +968,9 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
                     .unwrap_or_default();
                 block = block.child(div().flex().items_center().gap(px(5.)).px(px(5.)).py(px(2.)).rounded(px(4.)).bg(p.surface)
                     .child(pill("Prompt", p.warn, p.warn_soft))
-                    .child(mono(prompt_name.to_string(), 9.5, p.code_ink))
-                    .when(!arguments.is_empty(), |row| row.child(label(format!("参数: {arguments}"), 9., p.ink_soft)))
-                    .when(!desc.is_empty(), |row| row.child(label(desc.chars().take(60).collect::<String>(), 9., p.ink_faint))));
+                    .child(raw_mono(prompt_name.to_string(), 9.5, p.code_ink))
+                    .when(!arguments.is_empty(), |row| row.child(div().flex().items_center().gap(px(3.)).child(label("参数:", 9., p.ink_soft)).child(raw_label(arguments, 9., p.ink_soft))))
+                    .when(!desc.is_empty(), |row| row.child(raw_label(desc.chars().take(60).collect::<String>(), 9., p.ink_faint))));
             }
             col = col.child(block);
         }

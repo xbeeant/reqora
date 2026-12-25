@@ -445,11 +445,11 @@ pub fn revision_diff(current: &Value, previous: &Value) -> Vec<String> {
     let field = |value: &Value, key: &str| value.get(key).cloned().unwrap_or(Value::Null);
     let protocol = |value: &Value| value.get("protocol").and_then(Value::as_str).unwrap_or("http").to_string();
     if protocol(current) != protocol(previous) {
-        changes.push(format!("协议 {} → {}", protocol(previous), protocol(current)));
+        changes.push(format!("协议 {} -> {}", protocol(previous), protocol(current)));
     }
     let method = |value: &Value| value.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
     if method(current) != method(previous) {
-        changes.push(format!("方法 {} → {}", method(previous), method(current)));
+        changes.push(format!("方法 {} -> {}", method(previous), method(current)));
     }
     let url = |value: &Value| value.get("url").and_then(Value::as_str).unwrap_or("").to_string();
     if url(current) != url(previous) {
@@ -459,11 +459,11 @@ pub fn revision_diff(current: &Value, previous: &Value) -> Vec<String> {
         let a = enabled_rows(previous, key);
         let b = enabled_rows(current, key);
         if a != b {
-            changes.push(format!("{label} {} → {} 条", a.len(), b.len()));
+            changes.push(format!("{label} {} -> {} 条", a.len(), b.len()));
         }
     }
     if field(current, "body") != field(previous, "body") {
-        changes.push(format!("请求体已修改（{} → {}）", body_kind_label(previous), body_kind_label(current)));
+        changes.push(format!("请求体已修改（{} -> {}）", body_kind_label(previous), body_kind_label(current)));
     }
     if field(current, "auth") != field(previous, "auth") {
         changes.push("鉴权配置已修改".into());
@@ -477,7 +477,7 @@ pub fn revision_diff(current: &Value, previous: &Value) -> Vec<String> {
     }
     let assertions = |value: &Value| value.get("assertions").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
     if field(current, "assertions") != field(previous, "assertions") {
-        changes.push(format!("断言 {} → {} 条", assertions(previous), assertions(current)));
+        changes.push(format!("断言 {} -> {} 条", assertions(previous), assertions(current)));
     }
     let stream = |value: &Value| value.get("stream").and_then(Value::as_str).unwrap_or("auto").to_string();
     if stream(current) != stream(previous) {
@@ -589,9 +589,9 @@ mod tests {
             "preScript": "a", "postScript": "b", "assertions": [{"expression": "status == 200"}], "stream": "sse",
         });
         let changes = revision_diff(&new, &old);
-        for expected in ["协议 http → ws", "方法 GET → POST", "URL 已修改", "请求头 1 → 1 条",
-            "Query 参数 0 → 1 条", "请求体已修改（无 → JSON）", "鉴权配置已修改", "前置脚本已修改",
-            "后置脚本已修改", "断言 0 → 1 条", "流式模式已修改"] {
+        for expected in ["协议 http -> ws", "方法 GET -> POST", "URL 已修改", "请求头 1 -> 1 条",
+            "Query 参数 0 -> 1 条", "请求体已修改（无 -> JSON）", "鉴权配置已修改", "前置脚本已修改",
+            "后置脚本已修改", "断言 0 -> 1 条", "流式模式已修改"] {
             assert!(changes.iter().any(|row| row == expected), "missing {expected} in {changes:?}");
         }
         assert!(revision_diff(&new, &new).is_empty());

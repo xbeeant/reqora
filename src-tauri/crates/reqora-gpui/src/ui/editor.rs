@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
     area_box, button, chip, clickable, clickable_many, danger_button, field, input_box, label,
-    mono, primary_button, section_title, status_pill,
+    primary_button, raw_label, raw_mono, section_title, status_pill,
 };
 use super::Cx;
 
@@ -57,16 +57,16 @@ pub(super) fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
         let dispatch = dispatch.clone();
         let mut row = div().px(px(10.)).py(px(5.)).flex().items_center().gap(px(8.))
             .bg(if active { p.brand[0] } else { p.surface })
-            .child(mono(item.insert.clone(), 10.5, if active { p.brand[7] } else { p.ink }))
+            .child(raw_mono(item.insert.clone(), 10.5, if active { p.brand[7] } else { p.ink }))
             .child(div().px(px(5.)).py(px(1.)).rounded(px(4.)).bg(p.surface_muted)
                 .child(label(item.source.label(), 9., p.ink_soft)));
         if let Some(value) = &item.value
             && !value.is_empty()
         {
-            row = row.child(label(preview_text(value, 40), 9.5, p.ink_faint));
+            row = row.child(raw_label(preview_text(value, 40), 9.5, p.ink_faint));
         }
         if let Some(detail) = &item.detail {
-            row = row.child(label(preview_text(detail, 64), 9.5, p.ink_faint));
+            row = row.child(raw_label(preview_text(detail, 64), 9.5, p.ink_faint));
         }
         row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
             let Some(entity) = entity.clone() else { return };
@@ -86,8 +86,8 @@ pub(super) fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
     }
     let header = div().px(px(10.)).py(px(6.)).flex().items_center().justify_between().gap(px(8.))
         .border_b_1().border_color(p.border).bg(p.surface_muted)
-        .child(mono(format!("{{{{{}", menu.query), 10., p.ink_soft))
-        .child(label("↑↓ 选择 · Enter/Tab 应用 · Esc 关闭", 9., p.ink_faint));
+        .child(raw_mono(format!("{{{{{}", menu.query), 10., p.ink_soft))
+        .child(label("上下方向键选择 · Enter/Tab 应用 · Esc 关闭", 9., p.ink_faint));
     div().absolute().top(px(40.)).left(px(0.)).w_full().min_w(px(320.)).max_w(px(520.))
         .rounded(px(8.)).border_1().border_color(p.border).bg(p.surface)
         .child(header)
@@ -227,7 +227,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                 div().px(px(7.)).py(px(2.)).rounded(px(5.))
                     .border_1().border_color(if active { p.brand[3] } else { p.border })
                     .bg(if active { p.brand[0] } else { p.surface_muted })
-                    .child(label(name, 9.5, if active { p.brand[6] } else { p.ink_soft })),
+                    .child(raw_label(name, 9.5, if active { p.brand[6] } else { p.ink_soft })),
                 move || Intent::ChangeEnvironment(id.clone())));
         }
     }
@@ -239,12 +239,12 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
     let mut resolved_bar = div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(5.))
         .border_b_1().border_color(p.border).bg(p.surface_muted)
         .child(label("URL", 9.5, p.ink_faint))
-        .child(div().flex_1().min_w(px(0.)).child(mono(if resolved.is_empty() { "输入请求 URL 后在此预览变量替换结果" } else { resolved.as_str() }, 10., p.ink_soft)))
+        .child(div().flex_1().min_w(px(0.)).child(if resolved.is_empty() { label("输入请求 URL 后在此预览变量替换结果", 10., p.ink_soft) } else { raw_mono(resolved.as_str(), 10., p.ink_soft) }))
         .child(env_bar);
     if !cx.snap.missing_variables.is_empty() {
         resolved_bar = resolved_bar.child(
             div().px(px(7.)).py(px(2.)).rounded(px(5.)).bg(p.warn_soft).border_1().border_color(p.warn)
-                .child(label(format!("缺少变量: {}", cx.snap.missing_variables.join(", ")), 9.5, p.warn)),
+                .child(div().flex().items_center().gap(px(3.)).child(label("缺少变量:", 9.5, p.warn)).child(raw_label(cx.snap.missing_variables.join(", "), 9.5, p.warn))),
         );
     }
     resolved_bar = resolved_bar.child(clickable(cx,

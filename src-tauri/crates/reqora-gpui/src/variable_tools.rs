@@ -300,7 +300,7 @@ pub fn collect_variable_suggestions(
             insert: format!(":{key}"),
             source: VariableSource::Path,
             value: None,
-            detail: Some("URL 路径参数，值在 Params → 路径参数 中填写".into()),
+            detail: Some("URL 路径参数，值在 Params -> 路径参数 中填写".into()),
         });
     }
     for (key, description, group) in DYNAMIC_CATALOG {

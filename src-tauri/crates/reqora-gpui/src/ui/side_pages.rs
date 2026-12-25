@@ -15,7 +15,7 @@ use super::detail;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    area_box, button, clickable_many, empty_state, field, label, mono, pill, section_title, status_pill,
+    area_box, button, clickable_many, empty_state, field, label, mono, pill, raw_label, raw_mono, raw_pill, section_title, status_pill,
     wrap,
 };
 
@@ -70,8 +70,8 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
     let step_method = cx_method(&cx.snap.draft);
     body = body.child(
         div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(9.)).border_b_1().border_color(p.border)
-            .child(label(name, 13., p.ink))
-            .child(label(if desc.is_empty() { "（无描述）".to_string() } else { desc }, 10.5, p.ink_faint))
+            .child(raw_label(name, 13., p.ink))
+            .child(if desc.is_empty() { label("（无描述）", 10.5, p.ink_faint) } else { raw_label(desc, 10.5, p.ink_faint) })
             .child(div().ml_auto().flex().items_center().gap(px(6.))
                 .child(clickable_many(cx,
                     div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
@@ -262,23 +262,23 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
             .flex().flex_col().gap(px(6.))
             .child(div().flex().items_center().gap(px(8.))
                 .child(label(format!("#{}", index + 1), 10., p.ink_faint))
-                .child(label(step_name, 11.5, p.ink))
-                .child(pill(kind, p.brand[6], p.brand[0]))
+                .child(raw_label(step_name, 11.5, p.ink))
+                .child(raw_pill(kind, p.brand[6], p.brand[0]))
                 .when(!enabled, |el| el.child(pill("已停用", p.ink_faint, p.surface)))
                 .when(continue_on_failure, |el| el.child(pill("失败继续", p.warn, p.warn_soft)))
-                .when(repeat_label.is_some(), |el| el.child(pill(repeat_label.unwrap_or_default(), p.brand[6], p.brand[0])))
-                .when(condition_label.is_some(), |el| el.child(pill(condition_label.unwrap_or_default(), p.warn, p.warn_soft)))
+                .when(repeat_label.is_some(), |el| el.child(raw_pill(repeat_label.unwrap_or_default(), p.brand[6], p.brand[0])))
+                .when(condition_label.is_some(), |el| el.child(raw_pill(condition_label.unwrap_or_default(), p.warn, p.warn_soft)))
                 .child(div().ml_auto().flex().items_center().gap(px(4.))
                     .child(clickable_many(cx,
                         div().px(px(6.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
-                            .child(label("↑", 9.5, p.ink_soft)),
+                            .child(icon(IconName::ArrowUp, 11., p.ink_soft)),
                         move || vec![Intent::ScenarioOp(json!({
                             "op": "move-step", "scenarioId": move_up_scenario.clone(),
                             "stepId": move_up_step.clone(), "direction": "up",
                         }))]))
                     .child(clickable_many(cx,
                         div().px(px(6.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
-                            .child(label("↓", 9.5, p.ink_soft)),
+                            .child(icon(IconName::ArrowDown, 11., p.ink_soft)),
                         move || vec![Intent::ScenarioOp(json!({
                             "op": "move-step", "scenarioId": move_down_scenario.clone(),
                             "stepId": move_down_step.clone(), "direction": "down",
@@ -324,7 +324,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                             "op": "remove-step", "scenarioId": remove_scenario.clone(), "stepId": remove_step.clone(),
                         }))]))))
             .child(div().flex().items_center().gap(px(6.))
-                .child(mono(source_desc, 10.5, p.code_ink))
+                .child(raw_mono(source_desc, 10.5, p.code_ink))
                 .child(div().ml_auto().child(clickable_many(cx,
                     div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
                         .child(label("+ 提取变量", 9.5, p.brand[6])),
@@ -344,11 +344,11 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
             let r_scenario = scenario_id.clone();
             let r_step = step_id.clone();
             card = card.child(div().flex().items_center().gap(px(6.)).pl(px(10.))
-                .child(label("↳", 10., p.ink_faint))
+                .child(icon(IconName::CornerDownRight, 11., p.ink_faint))
                 .child(div().flex().items_center().gap(px(4.))
-                    .child(label(var, 10., p.code_ink))
+                    .child(raw_label(var, 10., p.code_ink))
                     .child(icon(IconName::ArrowLeft, 9., p.ink_faint))
-                    .child(mono(format!("{source}:{path}"), 10., p.code_ink)))
+                    .child(raw_mono(format!("{source}:{path}"), 10., p.code_ink)))
                 .child(div().ml_auto().child(clickable_many(cx,
                     div().px(px(5.)).child(icon(IconName::X, 11., p.ink_faint)),
                     move || vec![Intent::ScenarioOp(json!({
@@ -380,11 +380,11 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
             }
             if let Some(note) = report.get("note").and_then(Value::as_str)
                 && !note.is_empty() {
-                    line = line.child(label(note.to_string(), 9.5, p.ink_faint));
+                    line = line.child(raw_label(note.to_string(), 9.5, p.ink_faint));
                 }
             if let Some(error) = report.get("error").and_then(Value::as_str)
                 && !error.is_empty() {
-                    line = line.child(label(error.to_string(), 9.5, p.danger));
+                    line = line.child(raw_label(error.to_string(), 9.5, p.danger));
                 }
             card = card.child(line);
             if let Some(extracted) = report.get("extracted").filter(|value| value.as_object().is_some_and(|object| !object.is_empty())) {
@@ -396,7 +396,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
             if let Some(body) = report.get("body").and_then(Value::as_str).filter(|b| !b.is_empty()) {
                 let truncated = report.get("bodyTruncated").and_then(Value::as_bool).unwrap_or(false);
                 let preview: String = body.chars().take(300).collect();
-                card = card.child(mono(if truncated { format!("{preview}…（响应体已截断）") } else { preview }, 9.5, p.ink_soft));
+                card = card.child(raw_mono(if truncated { format!("{preview}…（响应体已截断）") } else { preview }, 9.5, p.ink_soft));
             }
         }
         list = list.child(card);
@@ -459,8 +459,8 @@ fn suites_page(cx: &Cx<'_>) -> Div {
     let mut body = div().flex_1().min_h(px(0.)).flex().flex_col();
     body = body.child(
         div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(9.)).border_b_1().border_color(p.border)
-            .child(label(name, 13., p.ink))
-            .child(label(if desc.is_empty() { "（无描述）".to_string() } else { desc }, 10.5, p.ink_faint))
+            .child(raw_label(name, 13., p.ink))
+            .child(if desc.is_empty() { label("（无描述）", 10.5, p.ink_faint) } else { raw_label(desc, 10.5, p.ink_faint) })
             .child(div().ml_auto().flex().items_center().gap(px(6.))
                 .child(clickable_many(cx,
                     div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
@@ -489,7 +489,7 @@ fn suites_page(cx: &Cx<'_>) -> Div {
         let rid = case_id;
         add_case_row = add_case_row.child(clickable_many(cx,
             div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
-                .child(label(format!("+ {case_name}"), 9.5, p.ink_soft)),
+                .child(raw_label(format!("+ {case_name}"), 9.5, p.ink_soft)),
             move || vec![Intent::SuiteOp(json!({
                 "op": "add-item", "suiteId": sid.clone(), "kind": "case", "refId": rid.clone(),
             }))]));
@@ -502,7 +502,7 @@ fn suites_page(cx: &Cx<'_>) -> Div {
         let rid = scenario_id;
         add_scenario_row = add_scenario_row.child(clickable_many(cx,
             div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
-                .child(label(format!("+ {scenario_name}"), 9.5, p.ink_soft)),
+                .child(raw_label(format!("+ {scenario_name}"), 9.5, p.ink_soft)),
             move || vec![Intent::SuiteOp(json!({
                 "op": "add-item", "suiteId": sid.clone(), "kind": "scenario", "refId": rid.clone(),
             }))]));
@@ -533,8 +533,8 @@ fn suites_page(cx: &Cx<'_>) -> Div {
         let sid = suite_id.clone();
         let remove_id = item_id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-            .child(pill(kind, p.brand[6], p.brand[0]))
-            .child(label(name, 11., p.ink))
+            .child(raw_pill(kind, p.brand[6], p.brand[0]))
+            .child(raw_label(name, 11., p.ink))
             .child(mono(ref_id, 9., p.ink_faint))
             .when(last.is_some(), |el| {
                 let last = last.cloned().unwrap_or(Value::Null);
@@ -547,7 +547,7 @@ fn suites_page(cx: &Cx<'_>) -> Div {
                     .child(label(format!("{} ms", last.get("timeMs").and_then(Value::as_u64).unwrap_or(0)), 9.5, p.ink_faint))
                     .when(passed_asserts > 0 || failed_asserts > 0, |el| el.child(
                         label(format!("断言 {passed_asserts}✓ {failed_asserts}✗"), 9.5, p.ink_soft)))
-                    .when(!error.is_empty(), |el| el.child(label(error.to_string(), 9.5, p.danger)))
+                    .when(!error.is_empty(), |el| el.child(raw_label(error.to_string(), 9.5, p.danger)))
             })
             .child(div().ml_auto().child(clickable_many(cx,
                 div().px(px(6.)).child(icon(IconName::X, 12., p.ink_faint)),
@@ -606,7 +606,7 @@ fn models_page(cx: &Cx<'_>) -> Div {
     let del_id = id;
     let mut body = div().flex_1().min_h(px(0.)).flex().flex_col().gap(px(8.)).p(px(16.));
     body = body.child(div().flex().items_center().gap(px(8.))
-        .child(label(name, 13., p.ink))
+        .child(raw_label(name, 13., p.ink))
         .child(if schema_valid { pill("Schema 合法", p.ok, p.ok_soft) } else { pill("Schema JSON 非法", p.danger, p.danger_soft) })
         .child(div().ml_auto().flex().items_center().gap(px(6.))
             .child(clickable_many(cx,
@@ -661,7 +661,7 @@ fn docs_page(cx: &Cx<'_>) -> Div {
     let del_id = id;
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(16.)).gap(px(8.));
     col = col.child(div().flex().items_center().gap(px(8.))
-        .child(label(title, 13., p.ink))
+        .child(raw_label(title, 13., p.ink))
         .child(div().ml_auto().flex().items_center().gap(px(6.))
             .child(button(cx, "doc-code-template", "代码模板", || Intent::OpenModal("code-template".into())))
             .child(clickable_many(cx,
@@ -701,17 +701,17 @@ fn render_markdown(text: &str, mode: crate::theme::ThemeMode) -> Div {
             continue;
         }
         if in_code {
-            col = col.child(mono(line.to_string(), 10.5, p.code_ink));
+            col = col.child(raw_mono(line.to_string(), 10.5, p.code_ink));
         } else if let Some(rest) = trimmed.strip_prefix("# ") {
-            col = col.child(label(rest.to_string(), 16., p.ink));
+            col = col.child(raw_label(rest.to_string(), 16., p.ink));
         } else if let Some(rest) = trimmed.strip_prefix("## ") {
-            col = col.child(label(rest.to_string(), 13., p.ink));
+            col = col.child(raw_label(rest.to_string(), 13., p.ink));
         } else if let Some(rest) = trimmed.strip_prefix("- ") {
-            col = col.child(div().pl(px(8.)).child(label(format!("• {rest}"), 11., p.ink_soft)));
+            col = col.child(div().pl(px(8.)).child(raw_label(format!("• {rest}"), 11., p.ink_soft)));
         } else if trimmed.is_empty() {
             col = col.child(div().h(px(4.)));
         } else {
-            col = col.child(label(line.to_string(), 11., p.ink_soft));
+            col = col.child(raw_label(line.to_string(), 11., p.ink_soft));
         }
     }
     col

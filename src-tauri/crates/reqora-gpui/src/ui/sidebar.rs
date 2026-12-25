@@ -14,7 +14,7 @@ use super::widgets::ScrollExt;
 use super::Cx;
 use gpui_kit::assets::IconName;
 use super::widgets::{
-    icon, button, clickable, clickable_many, clickable_tip, empty_state, hoverable, label, pill, section_title, wrap};
+    icon, button, clickable, clickable_many, clickable_tip, empty_state, hoverable, label, pill, raw_label, section_title, wrap};
 
 pub fn rail(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
@@ -76,7 +76,7 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
             div().px(px(12.)).py(px(8.)).border_t_1().border_color(p.border)
                 .flex().items_center().gap(px(8.))
                 .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(if cx.snap.error.is_some() { p.warn } else { p.ok }))
-                .child(label(cx.snap.project.get("name").and_then(Value::as_str).unwrap_or("默认项目"), 10., p.ink_soft))
+                .child(if let Some(name) = cx.snap.project.get("name").and_then(Value::as_str) { raw_label(name, 10., p.ink_soft) } else { label("默认项目", 10., p.ink_soft) })
                 .child(div().ml_auto().child(clickable(cx, div().child(label("切换", 9.5, p.brand[6])), || Intent::OpenModal("project-switcher".into()))))
                 .child(clickable(cx, div().child(label("同步", 9.5, p.ink_faint)), || Intent::OpenModal("sync-mode".into()))),
         )
@@ -120,10 +120,10 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let mut head = div().flex().items_center().gap(px(5.)).px(px(6.)).py(px(6.)).rounded(px(6.))
             .child(icon(IconName::EllipsisVertical, 9., p.ink_faint))
             .child(icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }, 9.5, p.ink_faint))
-            .child(div().flex_1().min_w(px(0.)).child(label(name.clone(), 11.5, p.ink_soft)))
+            .child(div().flex_1().min_w(px(0.)).child(raw_label(name.clone(), 11.5, p.ink_soft)))
             .child(label(format!("{}", items.len()), 9.5, p.ink_faint));
         if has_auth {
-            head = head.child(label("🔐", 9.5, p.ink_faint));
+            head = head.child(icon(IconName::KeyRound, 9.5, p.ink_faint));
         }
         // Hover-free compact action buttons (always visible for discoverability).
         let create_c = col_id.clone();
@@ -146,12 +146,12 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             Intent::SetModalField("collection.auth.value".into(), auth_fields("value")),
             Intent::OpenModal("collection-auth".into()),
         ];
-        head = head.child(clickable_many(cx, div().px(px(3.)).child(label("钥", 9., p.ink_faint)), move || {
+        head = head.child(clickable_many(cx, div().px(px(3.)).child(icon(IconName::Lock, 10., p.ink_faint)), move || {
             auth_prefill.clone()
         }));
         let rename_c = col_id.clone();
         let rename_name = name.clone();
-        head = head.child(clickable_many(cx, div().px(px(3.)).child(label("✎", 9.5, p.ink_faint)), move || {
+        head = head.child(clickable_many(cx, div().px(px(3.)).child(icon(IconName::Pencil, 10., p.ink_faint)), move || {
             vec![
                 Intent::SetModalField("collection.rename.id".into(), rename_c.clone()),
                 Intent::SetModalField("collection.rename.name".into(), rename_name.clone()),
@@ -212,7 +212,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                         move || Intent::ToggleSelectRequest(id.clone())
                     }))
                 .child(div().w(px(38.)).child(label(method.as_str(), 9., method_color(&method, cx.mode))))
-                .child(div().flex_1().min_w(px(0.)).child(label(req_name.as_str(), 11., if active { p.ink } else { p.ink_soft })))
+                .child(div().flex_1().min_w(px(0.)).child(raw_label(req_name.as_str(), 11., if active { p.ink } else { p.ink_soft })))
                 .child(icon(IconName::EllipsisVertical, 8.5, p.ink_faint));
             let mut row = hoverable(row, &p);
             let down = cx.dispatch.clone();
@@ -259,8 +259,8 @@ fn action_row(cx: &Cx<'_>, name: &str, sub: &str, active: bool, make: impl Fn() 
     clickable(cx,
         div().flex().flex_col().gap(px(2.)).px(px(8.)).py(px(6.)).rounded(px(6.))
             .when(active, |el| el.bg(p.brand[0]))
-            .child(label(name.to_string(), 11.5, if active { p.ink } else { p.ink_soft }))
-            .child(label(sub.to_string(), 9.5, p.ink_faint)),
+            .child(raw_label(name.to_string(), 11.5, if active { p.ink } else { p.ink_soft }))
+            .child(raw_label(sub.to_string(), 9.5, p.ink_faint)),
         make)
 }
 
@@ -268,7 +268,7 @@ fn list_scroll(cx: &Cx<'_>, mut body: Div) -> Div {
     let p = palette(cx.mode);
     if cx.snap.error.is_some() {
         body = body.child(div().mx(px(8.)).my(px(4.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.danger_soft)
-            .child(label(cx.snap.error.clone().unwrap_or_default(), 10., p.danger)));
+            .child(raw_label(cx.snap.error.clone().unwrap_or_default(), 10., p.danger)));
     }
     div().flex_1().min_h(px(0.)).scroll_y().px(px(6.)).child(body)
 }
