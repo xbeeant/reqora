@@ -3952,7 +3952,15 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
         return;
     }
     if key == "lang" {
-        state.lang = if value == "en" { "en".into() } else { "zh".into() };
+        let next = if value == "en" { "en" } else { "zh" };
+        state.lang = next.to_string();
+        let settings = state.snapshot.as_object_mut()
+            .map(|obj| obj.entry("settings").or_insert_with(|| json!({})))
+            .expect("snapshot object");
+        if !settings.is_object() {
+            *settings = json!({});
+        }
+        settings["language"] = json!(next);
         return;
     }
     let (absolute, key) = match key.strip_prefix("set:") {
@@ -4688,9 +4696,11 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             if state.snapshot.get("mockRules").and_then(Value::as_array).is_none() {
                 state.snapshot["mockRules"] = json!([]);
             }
-            if state.snapshot.get("settings").and_then(|s| s.get("language")).and_then(Value::as_str) == Some("en") {
-                state.lang = "en".into();
-            }
+            state.lang = if state.snapshot.get("settings").and_then(|s| s.get("language")).and_then(Value::as_str) == Some("en") {
+                "en".into()
+            } else {
+                "zh".into()
+            };
         }
         Intent::SaveSnapshot(snapshot) => {
             state.snapshot = *snapshot;
@@ -6361,6 +6371,21 @@ mod p0_tests {
         assert_eq!(state.draft["soap"]["wsSecurity"], true);
         state = smol::block_on(apply(9, state, Intent::SetDraftField("mqtt.retain".into(), "false".into())));
         assert_eq!(state.draft["mqtt"]["retain"], false);
+    }
+
+    #[test]
+    fn language_update_persists_settings_and_flips_state() {
+        let mut state = base();
+        assert_eq!(state.lang, "zh");
+        state = smol::block_on(apply(1, state, Intent::UpdateSettings("lang".into(), "en".into())));
+        assert_eq!(state.lang, "en");
+        assert_eq!(state.snapshot["settings"]["language"], "en");
+        state = smol::block_on(apply(2, state, Intent::UpdateSettings("lang".into(), "zh".into())));
+        assert_eq!(state.lang, "zh");
+        assert_eq!(state.snapshot["settings"]["language"], "zh");
+        state = smol::block_on(apply(3, state, Intent::UpdateSettings("lang".into(), "fr".into())));
+        assert_eq!(state.lang, "zh");
+        assert_eq!(state.snapshot["settings"]["language"], "zh");
     }
 
     #[test]

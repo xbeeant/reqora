@@ -12,6 +12,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::state::Intent;
+use crate::i18n::localize_text;
 use crate::theme::{Palette, ThemeMode, palette};
 
 use super::Cx;
@@ -148,6 +149,8 @@ pub fn styled_scroll(element: Div, axis: ScrollbarAxis) -> AnyElement {
 pub type ClickFn = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 pub fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = text.into();
+    let text = localize_text(&raw);
     div().child(
         gpui_kit::component::label::Label::new(text)
             .text_size(px(size))
@@ -156,6 +159,8 @@ pub fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) ->
 }
 
 pub fn mono(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = text.into();
+    let text = localize_text(&raw);
     div().font_family("Menlo").child(
         gpui_kit::component::label::Label::new(text)
             .text_size(px(size))
@@ -164,6 +169,8 @@ pub fn mono(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> 
 }
 
 pub fn wrap(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+    let raw: SharedString = text.into();
+    let text = localize_text(&raw);
     div().child(
         gpui_kit::component::label::Label::new(text)
             .text_size(px(size))
@@ -254,7 +261,8 @@ pub fn clickable_tip(
 ) -> impl gpui_kit::IntoElement {
     let p = palette(cx.mode);
     let handler = on_intent(cx, make);
-    let tip: SharedString = tip.into();
+    let raw_tip: SharedString = tip.into();
+    let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
     let ring = p.brand[4];
     element
@@ -317,7 +325,8 @@ pub fn save_clickable(file: String, content: String, element: Div, p: &Palette, 
 }
 
 pub fn button(cx: &Cx<'_>, id: impl Into<ElementId>, text: impl Into<SharedString>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Button {
-    let mut b = Button::new(id).label(text).secondary();
+    let raw: SharedString = text.into();
+    let mut b = Button::new(id).label(localize_text(&raw)).secondary();
     if let Some(h) = on_intent(cx, make) {
         b = b.on_click(move |_, _, _| h());
     }
@@ -330,7 +339,8 @@ pub fn primary_button(
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
 ) -> Button {
-    let mut b = Button::new(id).label(text).primary();
+    let raw: SharedString = text.into();
+    let mut b = Button::new(id).label(localize_text(&raw)).primary();
     if let Some(h) = on_intent(cx, make) {
         b = b.on_click(move |_, _, _| h());
     }
@@ -343,7 +353,8 @@ pub fn danger_button(
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
 ) -> Button {
-    let mut b = Button::new(id).label(text).danger();
+    let raw: SharedString = text.into();
+    let mut b = Button::new(id).label(localize_text(&raw)).danger();
     if let Some(h) = on_intent(cx, make) {
         b = b.on_click(move |_, _, _| h());
     }

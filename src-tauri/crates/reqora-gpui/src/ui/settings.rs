@@ -8,6 +8,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::px;
 use serde_json::{Value, json};
 
+use crate::i18n::Lang;
 use crate::state::Intent;
 use crate::theme::palette;
 
@@ -133,6 +134,13 @@ fn request_tab(cx: &Cx<'_>) -> Div {
                     move || Intent::UpdateSettings("set:httpVersion".into(), ver.clone())
                 })
             })))
+        .child(div().flex().items_center().gap(px(8.))
+            .child(div().w(px(160.)).flex().flex_col()
+                .child(label("界面语言", 11., p.ink_soft))
+                .child(label("即时切换全部界面中英文文案", 9., p.ink_faint)))
+            .child(div().flex().items_center().gap(px(4.))
+                .child(chip(cx, "中文", cx.lang() == Lang::Zh, || Intent::UpdateSettings("lang".into(), "zh".into())))
+                .child(chip(cx, "English", cx.lang() == Lang::En, || Intent::UpdateSettings("lang".into(), "en".into())))))
         .child(label("每个请求可在「请求设置」覆盖超时、重定向、TLS、Cookie 与 HTTP 版本。", 10., p.ink_faint))
 }
 

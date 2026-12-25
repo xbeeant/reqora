@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::{Context, Div, MouseButton, Window, actions, div, px};
 use serde_json::{Value, json};
 
+use crate::i18n::{Lang, localize_text};
 use crate::state::{DetailTab, EditorTab, Intent, ResponseTab, SideView};
 use crate::theme::{ThemeMode, palette};
 use crate::variable_tools::{
@@ -47,7 +48,8 @@ actions!(
         CloseTabAction,
         ProtocolDockAction,
         SettingsAction,
-        EscapeAction
+        EscapeAction,
+        LangAction
     ]
 );
 
@@ -57,6 +59,16 @@ pub struct VarMenu {
     pub trigger: CompletionTrigger,
     pub suggestions: Vec<VariableSuggestion>,
     pub highlight: usize,
+}
+
+impl<'a> Cx<'a> {
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.snap.lang)
+    }
+
+    pub fn t(&self, key: &str) -> String {
+        crate::i18n::t_for(self.lang(), key)
+    }
 }
 
 pub struct Cx<'a> {
@@ -465,10 +477,11 @@ fn top_button(cx: &Cx<'_>, text: impl Into<gpui_kit::SharedString>, make: impl F
 fn top_icon_button(cx: &Cx<'_>, id: &'static str, name: IconName, tip: &'static str, make: impl Fn() -> Intent + Send + Sync + 'static) -> impl gpui_kit::IntoElement {
     let p = palette(cx.mode);
     let handler = widgets::on_intent(cx, make);
+    let tip: gpui_kit::SharedString = localize_text(tip).into();
     div().id(id).h(px(28.)).w(px(30.)).flex().items_center().justify_center().rounded(px(6.))
         .border_1().border_color(p.border).bg(p.surface)
         .hover(|s| s.bg(p.surface_muted).border_color(p.brand[4]))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
             if let Some(h) = &handler { h(); }
         })
@@ -521,6 +534,16 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
             .child(top_button(cx, "回收站", || Intent::OpenModal("trash".into())))
             .child(top_button(cx, "设置", || Intent::OpenModal("settings".into())))
             .child(top_icon_button(cx, "reqora-theme-toggle", if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, if cx.mode == ThemeMode::Dark { "切换浅色模式" } else { "切换深色模式" }, || Intent::ToggleTheme))
+            .child({
+                let next_lang = cx.lang().toggle().code().to_string();
+                widgets::clickable_tip(cx,
+                    div().h(px(28.)).px(px(8.)).flex().items_center().gap(px(4.)).rounded(px(6.))
+                        .border_1().border_color(p.border).bg(p.surface)
+                        .child(widgets::label(cx.lang().code().to_uppercase(), 10.5, p.ink_soft)),
+                    "reqora-lang-toggle",
+                    cx.t("core.lang.title"),
+                    move || Intent::UpdateSettings("lang".into(), next_lang.clone()))
+            })
             .child(widgets::label(format!("v{version}"), 9.5, p.ink_faint)))
 }
 
@@ -799,6 +822,7 @@ pub struct AppView {
     split_h: gpui_kit::Entity<ResizableState>,
     split_v: gpui_kit::Entity<ResizableState>,
     focus_handle: gpui_kit::FocusHandle,
+    applied_lang: Option<Lang>,
     var_highlight: usize,
     var_signature: String,
     var_dismissed: bool,
@@ -811,7 +835,7 @@ pub struct AppView {
 fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
     let draft_id = snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
     format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}",
         snap.active_tab.as_deref().unwrap_or_default(),
         draft_id,
         snap.modal,
@@ -820,6 +844,7 @@ fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
         snap.detail_tab,
         snap.editor_tab,
         snap.renaming_tab.as_deref().unwrap_or_default(),
+        snap.lang,
     )
 }
 
@@ -864,6 +889,7 @@ impl AppView {
             split_h,
             split_v,
             focus_handle,
+            applied_lang: None,
             var_highlight: 0,
             var_signature: String::new(),
             var_dismissed: false,
@@ -976,6 +1002,12 @@ impl AppView {
             if spec.multiline {
                 multiline_ids.insert(spec_id.clone());
                 if let Some(entity) = self.textareas.get(&spec_id).cloned() {
+                    if context_changed && !spec.placeholder.is_empty() {
+                        let placeholder = localize_text(&spec.placeholder);
+                        entity.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
                     let focused = entity.read(cx).focus_handle(cx).is_focused(window);
                     if should_sync_input(spec.sync, focused, context_changed) {
                         let current = entity.read(cx).value().to_string();
@@ -990,7 +1022,7 @@ impl AppView {
                     }
                 } else {
                     let initial = spec.value.clone();
-                    let placeholder = spec.placeholder.clone();
+                    let placeholder = localize_text(&spec.placeholder);
                     let state = cx.new(|cx| {
                         let mut state = TextareaState::new(window, cx);
                         if !initial.is_empty() { state = state.default_value(initial.clone()); }
@@ -1010,6 +1042,12 @@ impl AppView {
             } else {
                 single_ids.insert(spec_id.clone());
                 if let Some(entity) = self.inputs.get(&spec_id).cloned() {
+                    if context_changed && !spec.placeholder.is_empty() {
+                        let placeholder = localize_text(&spec.placeholder);
+                        entity.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
                     let focused = entity.read(cx).focus_handle(cx).is_focused(window);
                     if should_sync_input(spec.sync, focused, context_changed) {
                         let current = entity.read(cx).value().to_string();
@@ -1021,7 +1059,7 @@ impl AppView {
                     }
                 } else {
                     let initial = spec.value.clone();
-                    let placeholder = spec.placeholder.clone();
+                    let placeholder = localize_text(&spec.placeholder);
                     let state = cx.new(|cx| {
                         let mut state = InputState::new(window, cx);
                         if !initial.is_empty() { state = state.default_value(initial.clone()); }
@@ -1063,7 +1101,13 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.workspace.snapshot();
+        let lang = Lang::from_code(&snap.lang);
+        crate::i18n::set_lang(lang);
         self.sync_inputs(window, cx, &snap);
+        if self.applied_lang != Some(lang) {
+            self.applied_lang = Some(lang);
+            install_menus(cx);
+        }
         let mode = ThemeMode::from_mode_name(&snap.theme);
         if self.applied_mode != Some(mode) {
             widgets::apply_scrollbar_theme(cx, mode);
@@ -1178,6 +1222,11 @@ impl Render for AppView {
                 this.workspace.dispatch(Intent::OpenModal("settings".into()));
                 cx.notify();
             }))
+            .on_action(cx.listener(|this: &mut AppView, _: &LangAction, _: &mut Window, cx: &mut Context<Self>| {
+                let next = Lang::from_code(&this.workspace.snapshot().lang).toggle().code().to_string();
+                this.workspace.dispatch(Intent::UpdateSettings("lang".into(), next));
+                cx.notify();
+            }))
             .on_action(cx.listener(|this: &mut AppView, _: &EscapeAction, _: &mut Window, cx: &mut Context<Self>| {
                 let snap = this.workspace.snapshot();
                 if snap.renaming_tab.is_some() {
@@ -1206,6 +1255,38 @@ impl Render for AppView {
             .child(widgets::toast_bar(&render_cx))
             .child(modals::modal_overlay(&render_cx))
     }
+}
+
+/// Native menu bar labels follow the active UI language. Re-installed by
+/// `AppView::render` whenever the workspace language changes.
+pub fn install_menus(cx: &mut gpui_kit::App) {
+    use gpui_kit::{Menu, MenuItem};
+    let tr = |text: &str| localize_text(text);
+    cx.set_menus([
+        Menu::new(tr("Reqora")).items([
+            MenuItem::action(tr("设置…"), SettingsAction),
+            MenuItem::separator(),
+            MenuItem::action(tr("切换主题"), ThemeAction),
+            MenuItem::action(tr("切换界面语言"), LangAction),
+        ]),
+        Menu::new(tr("文件")).items([
+            MenuItem::action(tr("新建标签页"), NewTabAction),
+            MenuItem::action(tr("保存请求"), SaveAction),
+            MenuItem::separator(),
+            MenuItem::action(tr("关闭标签页"), CloseTabAction),
+        ]),
+        Menu::new(tr("请求")).items([
+            MenuItem::action(tr("发送请求"), SendAction),
+            MenuItem::action(tr("取消发送"), CancelAction),
+            MenuItem::separator(),
+            MenuItem::action(tr("协议面板"), ProtocolDockAction),
+        ]),
+        Menu::new(tr("视图")).items([
+            MenuItem::action(tr("搜索"), SearchAction),
+            MenuItem::action(tr("控制台"), ConsoleAction),
+            MenuItem::action(tr("协议面板"), ProtocolDockAction),
+        ]),
+    ]);
 }
 
 #[cfg(test)]
@@ -1389,6 +1470,7 @@ mod visual_view_tests {
         let mut owned = snap.clone();
         owned.settings_tab = settings_tab.to_string();
         let snap = &owned;
+        crate::i18n::set_lang(Lang::from_code(&snap.lang));
         let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
         let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
         let cx = Cx {
@@ -1555,6 +1637,32 @@ mod visual_view_tests {
         let mut stacked = rich_snapshot();
         stacked.stacked = true;
         smoke(&stacked, ThemeMode::Dark, SideView::Apis, DetailTab::Edit, EditorTab::Params, ResponseTab::Body, "request");
+    }
+
+    #[test]
+    fn english_language_snapshot_constructs_all_views_and_uses_translated_labels() {
+        let mut snap = rich_snapshot();
+        snap.lang = "en".into();
+        snap.snapshot["settings"]["language"] = json!("en");
+        crate::i18n::set_lang(Lang::En);
+        assert_eq!(crate::i18n::localize_text("本地优先 · 多协议 API 工作台"), "Local-first · multi-protocol API workbench");
+        smoke(&snap, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, "request");
+        smoke(&snap, ThemeMode::Dark, SideView::Scenarios, DetailTab::History, EditorTab::Settings, ResponseTab::Validate, "request");
+        smoke(&snap, ThemeMode::Dark, SideView::Suites, DetailTab::Revisions, EditorTab::Headers, ResponseTab::Curl, "request");
+        smoke(&snap, ThemeMode::Light, SideView::Docs, DetailTab::Docs, EditorTab::Body, ResponseTab::Timing, "request");
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let cx = Cx {
+            snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab: DetailTab::Debug,
+            editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+            show_console: false, stacked: false, dispatch: None,
+            inputs: &inputs, textareas: &textareas, var_menu: None,
+            window_width: 1280., window_height: 820., split_h: None, split_v: None,
+        };
+        assert_eq!(cx.lang(), Lang::En);
+        assert_eq!(cx.t("core.lang.title"), "Switch UI language");
+        assert_eq!(crate::i18n::localize_text("设置…"), "Settings…");
+        crate::i18n::set_lang(Lang::Zh);
     }
 
     #[test]
