@@ -5,8 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, div, px, rgb};
 
-use crate::state::{DetailTab, SideView};
-use crate::state::Intent;
+use crate::state::{DetailTab, Intent, SideView};
 use crate::theme::{ThemeMode, method_color, palette};
 
 use super::{Cx, action_chip, label, on_intent};
@@ -175,10 +174,21 @@ impl Modal {
     }
 }
 
-pub fn modal_overlay(cx: &Cx<'_>, modal: Modal) -> Div {
-    if modal == Modal::None { return div(); }
+pub fn modal_overlay(cx: &Cx<'_>) -> Div {
+    let modal = match cx.snap.modal.as_str() {
+        "search" => Modal::Search,
+        "environment" => Modal::Environment,
+        "settings" => Modal::Settings,
+        "import-export" => Modal::ImportExport,
+        "about" => Modal::About,
+        "trash" => Modal::Trash,
+        "mcp" => Modal::Mcp,
+        "grpc" => Modal::Grpc,
+        "error-log" => Modal::ErrorLog,
+        _ => return div(),
+    };
     let p = palette(cx.mode);
-    let close = on_intent(cx, || Intent::DismissError);
+    let close = on_intent(cx, || Intent::CloseModal);
     let mut btn = Button::new("modal-close").label("关闭").secondary();
     if let Some(h) = close { btn = btn.on_click(move |_, _, _| h()); }
     div().absolute().inset_0().flex().items_center().justify_center()
@@ -190,7 +200,7 @@ pub fn modal_overlay(cx: &Cx<'_>, modal: Modal) -> Div {
                 .child(label(modal.title(), 14., p.ink))
                 .child(label(modal.hint(), 11., p.ink_soft))
                 .child(div().h(px(1.)).bg(p.border))
-                .child(label("使用原生 GPUI 表单与列表进行编辑", 10.5, p.ink_faint))
+                .child(super::editor_tab_body_for_modal(modal, cx))
                 .child(div().mt_auto().flex().justify_end().child(btn)),
         )
 }

@@ -18,6 +18,13 @@ pub enum SideView {
 }
 
 impl SideView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Apis => "apis", Self::Cases => "cases", Self::Scenarios => "scenarios",
+            Self::Models => "models", Self::Docs => "docs", Self::History => "history",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Apis => "接口",
@@ -49,6 +56,14 @@ impl DetailTab {
     ];
     pub const READONLY: [Self; 4] = [Self::Debug, Self::History, Self::Revisions, Self::Benchmark];
 
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Docs => "docs", Self::Edit => "edit", Self::Debug => "debug",
+            Self::History => "history", Self::Revisions => "revisions",
+            Self::Benchmark => "benchmark", Self::Cases => "cases", Self::Mock => "mock",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Docs => "文档",
@@ -74,7 +89,14 @@ pub enum EditorTab {
     Settings,
 }
 
-impl EditorTab {
+impl EditorTab {    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Params => "params", Self::Headers => "headers", Self::Body => "body",
+            Self::Auth => "auth", Self::Scripts => "scripts", Self::Assertions => "assertions",
+            Self::Settings => "settings",
+        }
+    }
+
     pub const ALL: [Self; 7] = [
         Self::Params, Self::Headers, Self::Body, Self::Auth,
         Self::Scripts, Self::Assertions, Self::Settings,
@@ -108,6 +130,15 @@ pub enum ResponseTab {
 }
 
 impl ResponseTab {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Body => "body", Self::Sse => "sse", Self::Timing => "timing",
+            Self::Raw => "raw", Self::Headers => "headers", Self::Cookies => "cookies",
+            Self::Tests => "tests", Self::Logs => "logs", Self::Assertions => "assertions",
+            Self::Validate => "validate", Self::Curl => "curl",
+        }
+    }
+
     pub const ALL: [Self; 11] = [
         Self::Body, Self::Sse, Self::Timing, Self::Raw, Self::Headers,
         Self::Cookies, Self::Tests, Self::Logs, Self::Assertions, Self::Validate, Self::Curl,
@@ -284,4 +315,52 @@ pub enum Intent {
     LoadHistory,
     ChangeProject(String),
     DismissError,
+    OpenModal(String),
+    CloseModal,
+    SetSearchQuery(String),
+    SetMethod(String),
+    SetUrl(String),
+    SetDraftName(String),
+}
+
+impl From<&str> for SideView {
+    fn from(value: &str) -> Self {
+        match value {
+            "cases" => Self::Cases, "scenarios" => Self::Scenarios,
+            "models" => Self::Models, "docs" => Self::Docs,
+            "history" => Self::History, _ => Self::Apis,
+        }
+    }
+}
+
+impl From<&str> for DetailTab {
+    fn from(value: &str) -> Self {
+        match value {
+            "docs" => Self::Docs, "edit" => Self::Edit, "history" => Self::History,
+            "revisions" => Self::Revisions, "benchmark" => Self::Benchmark,
+            "cases" => Self::Cases, "mock" => Self::Mock, _ => Self::Debug,
+        }
+    }
+}
+
+impl From<&str> for EditorTab {
+    fn from(value: &str) -> Self {
+        match value {
+            "headers" => Self::Headers, "body" => Self::Body, "auth" => Self::Auth,
+            "scripts" => Self::Scripts, "assertions" => Self::Assertions,
+            "settings" => Self::Settings, _ => Self::Params,
+        }
+    }
+}
+
+impl From<&str> for ResponseTab {
+    fn from(value: &str) -> Self {
+        match value {
+            "sse" => Self::Sse, "timing" => Self::Timing, "raw" => Self::Raw,
+            "headers" => Self::Headers, "cookies" => Self::Cookies,
+            "tests" => Self::Tests, "logs" => Self::Logs,
+            "assertions" => Self::Assertions, "validate" => Self::Validate,
+            "curl" => Self::Curl, _ => Self::Body,
+        }
+    }
 }

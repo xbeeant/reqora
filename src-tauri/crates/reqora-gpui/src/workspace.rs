@@ -43,6 +43,15 @@ pub struct WorkspaceSnapshot {
     pub is_sending: bool,
     pub error: Option<String>,
     pub theme: String,
+    pub view: String,
+    pub detail_tab: String,
+    pub editor_tab: String,
+    pub response_tab: String,
+    pub show_console: bool,
+    pub stacked: bool,
+    pub modal: String,
+    pub search_query: String,
+    pub logs: Vec<String>,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -57,6 +66,10 @@ impl Default for WorkspaceSnapshot {
             is_sending: false,
             error: None,
             theme: "light".into(),
+            view: "apis".into(), detail_tab: "debug".into(),
+            editor_tab: "params".into(), response_tab: "body".into(),
+            show_console: false, stacked: false, modal: String::new(),
+            search_query: String::new(), logs: Vec::new(),
         }
     }
 }
@@ -98,7 +111,7 @@ impl Workspace {
             .enable_all().build().expect("tokio runtime");
         let worker = std::thread::spawn(move || {
             let _guard = rt.enter();
-            smol::block_on(run_worker(&worker_shared));
+            smol::block_on(run_worker(worker_shared));
         });
         Self { shared, worker: Some(worker) }
     }
@@ -164,29 +177,28 @@ impl Drop for Workspace {
     }
 }
 
-async fn run_worker(shared: &Arc<(Mutex<Shared>, Condvar)>) {
+async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
     loop {
-        let task = {
-            let (lock, condvar) = &**shared;
+        let shared_ref = shared.clone();
+        let queued = smol::unblock(move || -> Option<(Task, Option<WorkspaceSnapshot>)> {
+            let (lock, condvar) = &*shared_ref;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             while state.queue.is_empty() && !state.closed {
                 state = condvar.wait(state).unwrap_or_else(|e| e.into_inner());
             }
             if state.closed {
-                return;
+                return None;
             }
-            state.queue.pop_front()
-        };
-        let Some(task) = task else { continue };
-        let (lock, _) = &**shared;
-        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        // Generation gate: never publish a result older than the latest one.
-        if task.generation < state.published {
-            continue;
-        }
-        let previous = state.snapshot.clone();
-        drop(state);
+            let task = state.queue.pop_front().unwrap();
+            // Generation gate: never publish a result older than the latest one.
+            if task.generation < state.published {
+                return Some((task, None));
+            }
+            Some((task, Some(state.snapshot.clone())))
+        }).await;
+        let Some((task, Some(previous))) = queued else { continue };
         let next = apply(task.generation, previous, task.intent).await;
+        let (lock, _) = &*shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.snapshot = next.clone();
         state.published = task.generation;
@@ -202,8 +214,13 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
     state.error = None;
     match intent {
         Intent::LoadWorkspace => {
-            state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
-            state.error = crate::engine::load_workspace().err();
+            match crate::engine::load_workspace() {
+                Ok(snapshot) => state.snapshot = snapshot,
+                Err(error) => {
+                    state.error = Some(error);
+                    state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
+                }
+            }
         }
         Intent::SaveSnapshot(snapshot) => {
             state.snapshot = *snapshot;
@@ -224,17 +241,49 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 "headers": [], "url": url, "method": method,
             })));
             state.is_sending = false;
+            if let Some(resp) = &state.response {
+                let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
+                let time = resp.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+                state.logs.push(format!("{method} {url} → {status} ({time} ms)"));
+            }
+            if state.logs.len() > 100 { state.logs.drain(..state.logs.len() - 100); }
         }
         Intent::CancelSend(_) => { state.is_sending = false; }
         Intent::ToggleTheme => {
             state.theme = if state.theme == "dark" { "light".into() } else { "dark".into() };
         }
-        Intent::ToggleConsole | Intent::SaveRequest | Intent::Search | Intent::NewTab
-        | Intent::CloseActiveTab | Intent::ToggleSplitLayout => {}
+        Intent::ToggleConsole => { state.show_console = !state.show_console; }
+        Intent::ToggleSplitLayout => { state.stacked = !state.stacked; }
+        Intent::SaveRequest => {
+            let snapshot = state.snapshot.clone();
+            if let Err(error) = crate::engine::save_workspace(&snapshot) {
+                state.error = Some(error);
+            } else {
+                state.logs.push("工作区已保存".into());
+            }
+        }
+        Intent::Search | Intent::NewTab | Intent::CloseActiveTab => {}
         Intent::SetTheme(theme) => { state.theme = theme; }
-        Intent::SetView(_) | Intent::SetDetailTab(_) | Intent::SetEditorTab(_)
-        | Intent::SetResponseTab(_) => {}
+        Intent::SetView(view) => { state.view = view.as_str().into(); state.modal.clear(); }
+        Intent::SetDetailTab(tab) => { state.detail_tab = tab.as_str().into(); }
+        Intent::SetEditorTab(tab) => { state.editor_tab = tab.as_str().into(); }
+        Intent::SetResponseTab(tab) => { state.response_tab = tab.as_str().into(); }
+        Intent::OpenModal(name) => { state.modal = name; }
+        Intent::CloseModal => { state.modal.clear(); }
+        Intent::SetSearchQuery(query) => { state.search_query = query; }
+        Intent::SetMethod(method) => { state.draft["method"] = Value::String(method); }
+        Intent::SetUrl(url) => { state.draft["url"] = Value::String(url); }
+        Intent::SetDraftName(name) => { state.draft["name"] = Value::String(name); }
         Intent::SelectRequest(id) => {
+            if let Some(request) = find_request(&state.snapshot, &id) {
+                state.draft = request.clone();
+                let name = request.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+                let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.name = name;
+                    tab.method = method;
+                }
+            }
             state.active_tab = Some(id.clone());
             if !state.tabs.iter().any(|tab| tab.id == id) {
                 state.tabs.push(OpenTab {
@@ -258,7 +307,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             }
         }
         Intent::SetDraftField(key, value) => {
-            state.draft[key] = Value::String(value);
+            set_draft_path(&mut state.draft, &key, value);
         }
         Intent::LoadHistory => {}
         Intent::ChangeProject(id) => {
@@ -267,6 +316,55 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::DismissError => { state.error = None; }
     }
     state
+}
+
+fn set_draft_path(draft: &mut Value, path: &str, value: String) {
+    let parts: Vec<&str> = path.split('.').collect();
+    let mut current: &mut Value = draft;
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        if !current.is_object() {
+            *current = json!({});
+        }
+        current = current.as_object_mut()
+            .map(|obj| obj.entry(*part).or_insert_with(|| json!({})))
+            .expect("object");
+    }
+    if let Some(last) = parts.last() {
+        if *last == "__add_row" {
+            let key = if value == "headers" { "headers" } else { "query" };
+            let arr = draft.as_object_mut()
+                .map(|obj| obj.entry(key).or_insert_with(|| json!([])))
+                .expect("object");
+            if let Some(rows) = arr.as_array_mut() {
+                rows.push(json!({ "id": format!("row-{}", rows.len()), "key": "", "value": "", "enabled": true }));
+            }
+            return;
+        }
+        if !current.is_object() {
+            *current = json!({});
+        }
+        if let Some(obj) = current.as_object_mut() {
+            obj.insert((*last).to_string(), match value.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => Value::String(value),
+            });
+        }
+    }
+}
+
+fn find_request<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
+    let collections = snapshot.get("collections")?.as_array()?;
+    for collection in collections {
+        if let Some(items) = collection.get("items").and_then(Value::as_array) {
+            for item in items {
+                if item.get("id").and_then(Value::as_str) == Some(id) {
+                    return Some(item);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -292,6 +390,16 @@ mod tests {
         assert_eq!(last.draft["url"], "https://example.test");
         assert_eq!(last.active_tab.as_deref(), Some("req-1"));
         assert_eq!(last.tabs.len(), 2);
+    }
+
+    #[test]
+    fn set_draft_path_updates_nested_body_and_rows() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "json".into())));
+        state = smol::block_on(apply(2, state, Intent::SetDraftField("__add_row".into(), "headers".into())));
+        assert_eq!(state.draft["body"]["type"], "json");
+        assert_eq!(state.draft["headers"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state.draft["headers"][0]["enabled"], true);
     }
 
     #[test]
