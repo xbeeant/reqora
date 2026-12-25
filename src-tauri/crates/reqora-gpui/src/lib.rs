@@ -1,5 +1,6 @@
 pub mod diff;
 pub mod mock_tools;
+pub mod scenario_tools;
 pub mod state;
 pub mod ui;
 pub mod theme;

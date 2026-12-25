@@ -449,6 +449,7 @@ pub fn is_textarea_key(key: &str) -> bool {
         "import.text" | "env.import.text" | "curl.text" | "bulk.text" | "ai.prompt"
         | "mock.rule.body" | "mock.rule.conditionsText" | "mock.rule.headersText"
         | "model.gen.sample" | "doc.create.body" | "step.dbSql"
+        | "step.dbExtracts" | "step.dbAsserts" | "dataset.csv"
         | "proto.tcp.payload" | "grpc.message" | "grpc.files" | "grpc.headers"
         | "grpc.caPem" | "grpc.streamMessage" | "mcp.argsText" | "mcp.envText"
         | "mcp.headersText" | "mcp.args"

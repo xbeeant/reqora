@@ -5,6 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Div, div, px};
 use serde_json::{Value, json};
 
+use crate::scenario_tools::{dataset_to_csv, format_db_asserts_text, format_db_extracts_text};
 use crate::state::{Intent, SideView};
 use crate::theme::{method_color, palette};
 
@@ -95,24 +96,86 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                         Intent::SetModalField("step.caseId".into(), "".into()),
                         Intent::SetModalField("step.dbUrl".into(), "".into()),
                         Intent::SetModalField("step.dbSql".into(), "select 1".into()),
+                        Intent::SetModalField("step.dbMode".into(), "query".into()),
+                        Intent::SetModalField("step.dbMaxRows".into(), "100".into()),
+                        Intent::SetModalField("step.dbExtracts".into(), "".into()),
+                        Intent::SetModalField("step.dbAsserts".into(), "".into()),
+                        Intent::SetModalField("step.repeatCount".into(), "".into()),
+                        Intent::SetModalField("step.repeatOver".into(), "".into()),
+                        Intent::SetModalField("step.repeatItemVar".into(), "".into()),
+                        Intent::SetModalField("step.repeatIndexVar".into(), "".into()),
+                        Intent::SetModalField("step.conditionVar".into(), "".into()),
+                        Intent::SetModalField("step.conditionOp".into(), "eq".into()),
+                        Intent::SetModalField("step.conditionValue".into(), "".into()),
                         Intent::OpenModal("step-edit".into()),
                     ]))
                 .child(button(cx, "scenario-run", "运行场景", move || Intent::ScenarioOp(json!({
                     "op": "run", "id": run_scenario.clone(),
                 }))))));
+    let data_set = scenario.get("dataSet").filter(|value| value.is_object()).cloned();
+    let edit_dataset_id = scenario_id.clone();
+    let clear_dataset_id = scenario_id.clone();
+    let mut dataset_bar = div().flex().items_center().gap(px(6.)).px(px(16.)).py(px(6.))
+        .border_b_1().border_color(p.border)
+        .child(label("数据集", 10., p.ink_faint));
+    if let Some(data_set) = &data_set {
+        let rows = data_set.get("rows").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        let columns = data_set.get("columns").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        let csv = scenario_dataset_csv(data_set);
+        dataset_bar = dataset_bar
+            .child(pill(format!("{rows} 行 × {columns} 列 · 每行一轮"), p.brand[6], p.brand[0]))
+            .child(clickable_many(cx,
+                div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface_muted)
+                    .child(label("编辑数据集", 9.5, p.ink_soft)),
+                move || vec![
+                    Intent::SetModalField("dataset.scenarioId".into(), edit_dataset_id.clone()),
+                    Intent::SetModalField("dataset.csv".into(), csv.clone()),
+                    Intent::OpenModal("dataset-edit".into()),
+                ]))
+            .child(clickable_many(cx,
+                div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface_muted)
+                    .child(label("停用数据集", 9.5, p.danger)),
+                move || vec![Intent::ScenarioOp(json!({
+                    "op": "clear-dataset", "scenarioId": clear_dataset_id.clone(),
+                }))]))
+            .child(label("可用 {{列名}} 引用当前行，步骤提取结果会覆盖同名变量", 9., p.ink_faint));
+    } else {
+        let add_dataset_id = scenario_id.clone();
+        dataset_bar = dataset_bar
+            .child(clickable_many(cx,
+                div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface_muted)
+                    .child(label("+ 添加数据集", 9.5, p.ink_soft)),
+                move || vec![
+                    Intent::SetModalField("dataset.scenarioId".into(), add_dataset_id.clone()),
+                    Intent::SetModalField("dataset.csv".into(), "userId,name\n1,Ada\n2,Bob".into()),
+                    Intent::OpenModal("dataset-edit".into()),
+                ]))
+            .child(label("数据驱动测试：CSV 每行一轮执行，最多 200 行", 9., p.ink_faint));
+    }
+    body = body.child(dataset_bar);
     if let Some(report) = scenario.get("lastRun").cloned() {
+        let at = report.get("at").and_then(Value::as_u64).unwrap_or(0);
+        let total = report.get("total").and_then(Value::as_u64).unwrap_or(0);
         let passed = report.get("passed").and_then(Value::as_u64).unwrap_or(0);
         let failed = report.get("failed").and_then(Value::as_u64).unwrap_or(0);
         let skipped = report.get("skipped").and_then(Value::as_u64).unwrap_or(0);
         let time_ms = report.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+        let clear_id = scenario_id.clone();
         body = body.child(
             div().px(px(16.)).py(px(8.)).border_b_1().border_color(p.border).bg(p.surface_muted)
                 .flex().items_center().gap(px(8.))
-                .child(label("最近运行", 10.5, p.ink_soft))
+                .child(label(format!("最近运行 · {}", fmt_time(at)), 10.5, p.ink_soft))
+                .child(label(format!("共 {total} 步"), 10., p.ink_faint))
                 .child(pill(format!("通过 {passed}"), p.ok, p.ok_soft))
                 .child(pill(format!("失败 {failed}"), p.danger, p.danger_soft))
                 .child(pill(format!("跳过 {skipped}"), p.ink_faint, p.surface))
-                .child(label(format!("总耗时 {time_ms} ms"), 10., p.ink_faint)),
+                .child(label(format!("总耗时 {time_ms} ms"), 10., p.ink_faint))
+                .child(div().ml_auto().child(clickable_many(cx,
+                    div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
+                        .child(label("清除报告", 9.5, p.ink_soft)),
+                    move || vec![Intent::ScenarioOp(json!({
+                        "op": "clear-run", "scenarioId": clear_id.clone(),
+                    }))]))),
         );
     }
     body = body.child(div().px(px(16.)).py(px(8.)).child(label(format!("步骤 · {}", steps.len()), 11., p.ink_soft)));
@@ -131,25 +194,66 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
         let source_desc = match kind.as_str() {
             "wait" => format!("等待 {} ms", source.get("ms").and_then(Value::as_u64).unwrap_or(0)),
             "case" => format!("引用用例 {}", source.get("caseId").and_then(Value::as_str).unwrap_or("")),
-            "db" => format!("数据库 {} · {}", source.get("db").and_then(|d| d.get("url")).and_then(Value::as_str).unwrap_or(""), source.get("db").and_then(|d| d.get("sql")).and_then(Value::as_str).unwrap_or("")),
+            "db" => {
+                let db = source.get("db").cloned().unwrap_or(Value::Null);
+                let mode = db.get("mode").and_then(Value::as_str).unwrap_or("query");
+                format!("数据库 {mode} · {} · {}", db.get("url").and_then(Value::as_str).unwrap_or(""), db.get("sql").and_then(Value::as_str).unwrap_or(""))
+            }
             _ => {
                 let req = source.get("request").cloned().unwrap_or(Value::Null);
                 format!("{} {}", req.get("method").and_then(Value::as_str).unwrap_or("GET"), req.get("url").and_then(Value::as_str).unwrap_or(""))
             }
         };
         let extracts = step.get("extracts").and_then(Value::as_array).cloned().unwrap_or_default();
+        let repeat_config = step.get("repeat").filter(|value| value.is_object()).cloned().unwrap_or(Value::Null);
+        let repeat_label = if repeat_config.is_object() {
+            let over = repeat_config.get("over").and_then(Value::as_str).unwrap_or_default().trim();
+            let count = repeat_config.get("count").and_then(Value::as_u64);
+            if !over.is_empty() {
+                Some(format!("遍历 {over}"))
+            } else {
+                count.map(|value| format!("循环 {value} 次"))
+            }
+        } else {
+            None
+        };
+        let condition_config = step.get("condition").filter(|value| value.is_object()).cloned().unwrap_or(Value::Null);
+        let condition_label = condition_config.as_object().map(|_| {
+            format!(
+                "条件 {} {} {}",
+                condition_config.get("varName").and_then(Value::as_str).unwrap_or_default(),
+                condition_config.get("op").and_then(Value::as_str).unwrap_or("eq"),
+                condition_config.get("value").and_then(Value::as_str).unwrap_or_default(),
+            )
+        });
+        let db_config = source.get("db").cloned().unwrap_or(Value::Null);
         let edit_step = step_id.clone();
         let toggle_step = step_id.clone();
         let remove_step = step_id.clone();
+        let move_up_step = step_id.clone();
+        let move_down_step = step_id.clone();
         let remove_scenario = scenario_id.clone();
         let extract_scenario = scenario_id.clone();
         let extract_step = step_id.clone();
+        let move_up_scenario = scenario_id.clone();
+        let move_down_scenario = scenario_id.clone();
         let edit_name = step_name.clone();
         let edit_kind = kind.clone();
         let edit_case_id = source.get("caseId").and_then(Value::as_str).unwrap_or("").to_string();
         let edit_wait = source.get("ms").and_then(Value::as_u64).unwrap_or(1000).to_string();
-        let edit_db_url = source.get("db").and_then(|d| d.get("url")).and_then(Value::as_str).unwrap_or("").to_string();
-        let edit_db_sql = source.get("db").and_then(|d| d.get("sql")).and_then(Value::as_str).unwrap_or("select 1").to_string();
+        let edit_db_url = db_config.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+        let edit_db_sql = db_config.get("sql").and_then(Value::as_str).unwrap_or("select 1").to_string();
+        let edit_db_mode = db_config.get("mode").and_then(Value::as_str).unwrap_or("query").to_string();
+        let edit_db_max_rows = db_config.get("maxRows").and_then(Value::as_u64).unwrap_or(100).to_string();
+        let edit_db_extracts = format_db_extracts_text(&db_config);
+        let edit_db_asserts = format_db_asserts_text(&db_config);
+        let edit_repeat_count = repeat_config.get("count").and_then(Value::as_u64).map(|value| value.to_string()).unwrap_or_default();
+        let edit_repeat_over = repeat_config.get("over").and_then(Value::as_str).unwrap_or("").to_string();
+        let edit_repeat_item_var = repeat_config.get("itemVar").and_then(Value::as_str).unwrap_or("").to_string();
+        let edit_repeat_index_var = repeat_config.get("indexVar").and_then(Value::as_str).unwrap_or("").to_string();
+        let edit_condition_var = condition_config.get("varName").and_then(Value::as_str).unwrap_or("").to_string();
+        let edit_condition_op = condition_config.get("op").and_then(Value::as_str).unwrap_or("eq").to_string();
+        let edit_condition_value = condition_config.get("value").and_then(Value::as_str).unwrap_or("").to_string();
         let inline_req = source.get("request").cloned().unwrap_or(Value::Null);
         let edit_url = inline_req.get("url").and_then(Value::as_str).unwrap_or("").to_string();
         let edit_method = inline_req.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
@@ -162,7 +266,23 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                 .child(pill(kind, p.brand[6], p.brand[0]))
                 .when(!enabled, |el| el.child(pill("已停用", p.ink_faint, p.surface)))
                 .when(continue_on_failure, |el| el.child(pill("失败继续", p.warn, p.warn_soft)))
+                .when(repeat_label.is_some(), |el| el.child(pill(repeat_label.unwrap_or_default(), p.brand[6], p.brand[0])))
+                .when(condition_label.is_some(), |el| el.child(pill(condition_label.unwrap_or_default(), p.warn, p.warn_soft)))
                 .child(div().ml_auto().flex().items_center().gap(px(4.))
+                    .child(clickable_many(cx,
+                        div().px(px(6.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
+                            .child(label("↑", 9.5, p.ink_soft)),
+                        move || vec![Intent::ScenarioOp(json!({
+                            "op": "move-step", "scenarioId": move_up_scenario.clone(),
+                            "stepId": move_up_step.clone(), "direction": "up",
+                        }))]))
+                    .child(clickable_many(cx,
+                        div().px(px(6.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
+                            .child(label("↓", 9.5, p.ink_soft)),
+                        move || vec![Intent::ScenarioOp(json!({
+                            "op": "move-step", "scenarioId": move_down_scenario.clone(),
+                            "stepId": move_down_step.clone(), "direction": "down",
+                        }))]))
                     .child(clickable_many(cx,
                         div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
                             .child(label(if enabled { "停用" } else { "启用" }, 9.5, p.ink_soft)),
@@ -182,6 +302,17 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                             Intent::SetModalField("step.waitMs".into(), edit_wait.clone()),
                             Intent::SetModalField("step.dbUrl".into(), edit_db_url.clone()),
                             Intent::SetModalField("step.dbSql".into(), edit_db_sql.clone()),
+                            Intent::SetModalField("step.dbMode".into(), edit_db_mode.clone()),
+                            Intent::SetModalField("step.dbMaxRows".into(), edit_db_max_rows.clone()),
+                            Intent::SetModalField("step.dbExtracts".into(), edit_db_extracts.clone()),
+                            Intent::SetModalField("step.dbAsserts".into(), edit_db_asserts.clone()),
+                            Intent::SetModalField("step.repeatCount".into(), edit_repeat_count.clone()),
+                            Intent::SetModalField("step.repeatOver".into(), edit_repeat_over.clone()),
+                            Intent::SetModalField("step.repeatItemVar".into(), edit_repeat_item_var.clone()),
+                            Intent::SetModalField("step.repeatIndexVar".into(), edit_repeat_index_var.clone()),
+                            Intent::SetModalField("step.conditionVar".into(), edit_condition_var.clone()),
+                            Intent::SetModalField("step.conditionOp".into(), edit_condition_op.clone()),
+                            Intent::SetModalField("step.conditionValue".into(), edit_condition_value.clone()),
                             Intent::SetModalField("step.url".into(), edit_url.clone()),
                             Intent::SetModalField("step.method".into(), edit_method.clone()),
                             Intent::OpenModal("step-edit".into()),
@@ -225,18 +356,28 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                         "stepId": r_step.clone(), "extractId": extract_id.clone(),
                     }))]))));
         }
-        if let Some(report) = last_steps.iter().find(|r| r.get("stepId").and_then(Value::as_str) == Some(step_id.as_str())) {
+        let report_rows = last_steps.iter()
+            .filter(|report| report.get("stepId").and_then(Value::as_str) == Some(step_id.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        for (report_index, report) in report_rows.into_iter().enumerate() {
             let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
             let skipped = report.get("skipped").and_then(Value::as_bool).unwrap_or(false);
             let time = report.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
             let status = report.get("status").and_then(Value::as_u64);
-            let mut line = div().flex().items_center().gap(px(6.)).pt(px(4.)).border_t_1().border_color(p.border)
+            let passed_asserts = report.get("passed").and_then(Value::as_u64).unwrap_or(0);
+            let failed_asserts = report.get("failed").and_then(Value::as_u64).unwrap_or(0);
+            let mut line = div().flex().items_center().gap(px(6.)).flex_wrap()
+                .when(report_index == 0, |el| el.pt(px(4.)).border_t_1().border_color(p.border))
                 .child(if skipped { pill("跳过", p.ink_faint, p.surface) } else if ok { pill("通过", p.ok, p.ok_soft) } else { pill("失败", p.danger, p.danger_soft) });
             if let Some(status) = status
                 && status > 0 {
                     line = line.child(status_pill(status, cx.mode));
                 }
             line = line.child(label(format!("{time} ms"), 9.5, p.ink_faint));
+            if passed_asserts > 0 || failed_asserts > 0 {
+                line = line.child(label(format!("断言 {passed_asserts}✓ {failed_asserts}✗"), 9.5, p.ink_soft));
+            }
             if let Some(note) = report.get("note").and_then(Value::as_str)
                 && !note.is_empty() {
                     line = line.child(label(note.to_string(), 9.5, p.ink_faint));
@@ -246,8 +387,16 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                     line = line.child(label(error.to_string(), 9.5, p.danger));
                 }
             card = card.child(line);
+            if let Some(extracted) = report.get("extracted").filter(|value| value.as_object().is_some_and(|object| !object.is_empty())) {
+                let summary = extracted_summary(extracted);
+                if !summary.is_empty() {
+                    card = card.child(label(format!("提取 · {summary}"), 9.5, p.code_ink));
+                }
+            }
             if let Some(body) = report.get("body").and_then(Value::as_str).filter(|b| !b.is_empty()) {
-                card = card.child(mono(body.chars().take(300).collect::<String>(), 9.5, p.ink_soft));
+                let truncated = report.get("bodyTruncated").and_then(Value::as_bool).unwrap_or(false);
+                let preview: String = body.chars().take(300).collect();
+                card = card.child(mono(if truncated { format!("{preview}…（响应体已截断）") } else { preview }, 9.5, p.ink_soft));
             }
         }
         list = list.child(card);
@@ -261,6 +410,28 @@ fn cx_url(draft: &Value) -> String {
 
 fn cx_method(draft: &Value) -> String {
     draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string()
+}
+
+fn fmt_time(ms: u64) -> String {
+    if ms == 0 {
+        return "-".into();
+    }
+    let total_seconds = ms / 1000;
+    format!("{:02}:{:02}:{:02}", (total_seconds / 3600) % 24, (total_seconds / 60) % 60, total_seconds % 60)
+}
+
+fn scenario_dataset_csv(data_set: &Value) -> String {
+    let columns = data_set.get("columns").and_then(Value::as_array)
+        .map(|columns| columns.iter().map(|column| column.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let rows = data_set.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
+    dataset_to_csv(&columns, &rows)
+}
+
+fn extracted_summary(extracted: &Value) -> String {
+    extracted.as_object().map(|object| {
+        object.iter().map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or_default())).collect::<Vec<_>>().join(" · ")
+    }).unwrap_or_default()
 }
 
 fn suites_page(cx: &Cx<'_>) -> Div {
@@ -369,8 +540,14 @@ fn suites_page(cx: &Cx<'_>) -> Div {
                 let last = last.cloned().unwrap_or(Value::Null);
                 let ok = last.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 let skipped = last.get("skipped").and_then(Value::as_bool).unwrap_or(false);
+                let passed_asserts = last.get("passed").and_then(Value::as_u64).unwrap_or(0);
+                let failed_asserts = last.get("failed").and_then(Value::as_u64).unwrap_or(0);
+                let error = last.get("error").and_then(Value::as_str).unwrap_or_default();
                 el.child(if skipped { pill("跳过", p.ink_faint, p.surface) } else if ok { pill("通过", p.ok, p.ok_soft) } else { pill("失败", p.danger, p.danger_soft) })
                     .child(label(format!("{} ms", last.get("timeMs").and_then(Value::as_u64).unwrap_or(0)), 9.5, p.ink_faint))
+                    .when(passed_asserts > 0 || failed_asserts > 0, |el| el.child(
+                        label(format!("断言 {passed_asserts}✓ {failed_asserts}✗"), 9.5, p.ink_soft)))
+                    .when(!error.is_empty(), |el| el.child(label(error.to_string(), 9.5, p.danger)))
             })
             .child(div().ml_auto().child(clickable_many(cx,
                 div().px(px(6.)).child(icon(IconName::X, 12., p.ink_faint)),
@@ -385,14 +562,22 @@ fn suites_page(cx: &Cx<'_>) -> Div {
         let failed = report.get("failed").and_then(Value::as_u64).unwrap_or(0);
         let skipped = report.get("skipped").and_then(Value::as_u64).unwrap_or(0);
         let time_ms = report.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+        let at = report.get("at").and_then(Value::as_u64).unwrap_or(0);
+        let clear_id = suite_id;
         body = body.child(div().px(px(16.)).py(px(9.)).border_t_1().border_color(p.border).bg(p.surface_muted)
             .flex().items_center().gap(px(8.))
-            .child(label("套件报告", 11., p.ink_soft))
+            .child(label(format!("套件报告 · {}", fmt_time(at)), 11., p.ink_soft))
             .child(label(format!("共 {total} 项"), 10., p.ink_faint))
             .child(pill(format!("通过 {passed}"), p.ok, p.ok_soft))
             .child(pill(format!("失败 {failed}"), p.danger, p.danger_soft))
             .child(pill(format!("跳过 {skipped}"), p.ink_faint, p.surface))
-            .child(label(format!("总耗时 {time_ms} ms"), 10., p.ink_faint)));
+            .child(label(format!("总耗时 {time_ms} ms"), 10., p.ink_faint))
+            .child(div().ml_auto().child(clickable_many(cx,
+                div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
+                    .child(label("清除报告", 9.5, p.ink_soft)),
+                move || vec![Intent::SuiteOp(json!({
+                    "op": "clear-run", "id": clear_id.clone(),
+                }))]))));
     }
     body
 }

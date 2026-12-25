@@ -3,6 +3,11 @@
 //! the published snapshot, so stale results from older generations are never
 //! rendered and no shared state is written concurrently.
 
+use crate::scenario_tools::{
+    compute_repeat_iterations, evaluate_db_step, evaluate_step_condition, parse_csv_dataset,
+    parse_db_asserts_text, parse_db_extracts_text, parse_condition_fields, parse_repeat_fields,
+    substitute_variables, MAX_DATASET_ROWS,
+};
 use crate::state::{DesktopSnapshot, Intent, OpenTab, SideView, Snapshot};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -2071,27 +2076,322 @@ async fn run_case(state: &mut WorkspaceSnapshot, case_id: &str) -> Option<Value>
     Some(result)
 }
 
-fn extract_value(response: &Value, source: &str, path: &str) -> Option<String> {
+fn extract_value(response: &Value, source: &str, path: &str) -> Result<String, String> {
     match source {
-        "status" => Some(response.get("status").and_then(Value::as_u64).unwrap_or(0).to_string()),
-        "header" => response.get("headers").and_then(Value::as_array).and_then(|headers| {
-            headers.iter().find_map(|header| {
-                let name = header.get("name").and_then(Value::as_str).unwrap_or_default();
-                name.eq_ignore_ascii_case(path)
-                    .then(|| header.get("value").and_then(Value::as_str).unwrap_or_default().to_string())
-            })
-        }),
+        "status" => Ok(response.get("status").and_then(Value::as_u64).unwrap_or(0).to_string()),
+        "header" => {
+            let wanted = path.trim();
+            response.get("headers").and_then(Value::as_array).and_then(|headers| {
+                headers.iter().find_map(|header| {
+                    let name = header.get("name").and_then(Value::as_str).unwrap_or_default();
+                    name.trim().eq_ignore_ascii_case(wanted)
+                        .then(|| header.get("value").and_then(Value::as_str).unwrap_or_default().to_string())
+                })
+            }).ok_or_else(|| format!("找不到 header:{path}"))
+        }
         "json" => {
             let body = response.get("body").and_then(Value::as_str).unwrap_or_default();
-            let parsed: Value = serde_json::from_str(body).ok()?;
-            let value = json_path_get(&parsed, path)?;
-            Some(match value {
+            let parsed: Value = serde_json::from_str(body).map_err(|_| "响应体不是合法 JSON".to_string())?;
+            let value = json_path_get(&parsed, path)
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| format!("找不到 json:{path}"))?;
+            Ok(match value {
                 Value::String(text) => text,
                 other => other.to_string(),
             })
         }
-        _ => None,
+        other => Err(format!("未知提取来源 {other}")),
     }
+}
+
+fn scenario_vars_with(
+    base: &BTreeMap<String, String>,
+    scenario: &BTreeMap<String, String>,
+    bindings: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    let mut vars = base.clone();
+    vars.extend(scenario.iter().map(|(key, value)| (key.clone(), value.clone())));
+    if let Some(bindings) = bindings {
+        vars.extend(bindings.iter().map(|(key, value)| (key.clone(), value.clone())));
+    }
+    vars
+}
+
+fn empty_step_result(step: &Value) -> Value {
+    json!({
+        "stepId": step.get("id").and_then(Value::as_str).unwrap_or_default(),
+        "name": step.get("name").and_then(Value::as_str).unwrap_or("步骤"),
+        "status": Value::Null,
+        "ok": true,
+        "skipped": false,
+        "timeMs": 0,
+        "passed": 0,
+        "failed": 0,
+        "extracted": {},
+    })
+}
+
+fn skipped_step_result(step: &Value, ok: bool, note: &str) -> Value {
+    let mut result = empty_step_result(step);
+    result["ok"] = json!(ok);
+    result["skipped"] = json!(true);
+    result["skipReason"] = json!(note);
+    result["note"] = json!(note);
+    result
+}
+
+fn looping_repeat(step: &Value) -> bool {
+    let Some(repeat) = step.get("repeat").filter(|value| value.is_object()) else {
+        return false;
+    };
+    let over = repeat.get("over").and_then(Value::as_str).unwrap_or_default().trim();
+    let count = repeat.get("count").and_then(Value::as_u64).unwrap_or(1);
+    !over.is_empty() || count > 1
+}
+
+fn resolve_db_url(state: &WorkspaceSnapshot, config: &Value) -> String {
+    let direct = config.get("url").and_then(Value::as_str).unwrap_or_default();
+    if let Some(connection_id) = config.get("connectionId").and_then(Value::as_str).filter(|id| !id.trim().is_empty())
+        && let Some(url) = state.snapshot.get("dbConnections").and_then(Value::as_array).and_then(|list| {
+            list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(connection_id))
+                .and_then(|item| item.get("url")).and_then(Value::as_str)
+        }) {
+            return url.to_string();
+        }
+    direct.to_string()
+}
+
+async fn run_scenario_iteration(
+    state: &mut WorkspaceSnapshot,
+    step: &Value,
+    base_vars: &BTreeMap<String, String>,
+    scenario_vars: &BTreeMap<String, String>,
+    bindings: Option<&BTreeMap<String, String>>,
+) -> Value {
+    let vars = scenario_vars_with(base_vars, scenario_vars, bindings);
+    let source = step.get("source").cloned().unwrap_or_else(|| json!({ "kind": "inline", "request": {} }));
+    let source_kind = source.get("kind").and_then(Value::as_str).unwrap_or("inline");
+    if source_kind == "wait" {
+        let ms = source.get("ms").and_then(Value::as_u64).unwrap_or(0).min(60_000);
+        if ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        let mut result = empty_step_result(step);
+        result["timeMs"] = json!(ms);
+        result["note"] = json!(format!("等待 {ms}ms"));
+        return result;
+    }
+    if source_kind == "db" {
+        let config = source.get("db").cloned().unwrap_or_else(|| json!({}));
+        let started = std::time::Instant::now();
+        let url = substitute_variables(&resolve_db_url(state, &config), &vars);
+        let sql = substitute_variables(config.get("sql").and_then(Value::as_str).unwrap_or_default(), &vars);
+        let mode = if config.get("mode").and_then(Value::as_str) == Some("execute") { "execute" } else { "query" };
+        let mut spec = json!({ "url": url, "sql": sql, "mode": mode });
+        if let Some(max_rows) = config.get("maxRows").and_then(Value::as_u64) {
+            spec["maxRows"] = json!(max_rows);
+        }
+        let query = crate::engine::db_query(&spec).await;
+        let elapsed = query.as_ref().ok()
+            .and_then(|value| value.get("elapsedMs")).and_then(Value::as_u64)
+            .unwrap_or_else(|| started.elapsed().as_millis() as u64);
+        let failure = query.as_ref().err().cloned();
+        let evaluation = evaluate_db_step(&config, query.as_ref().ok(), failure.as_deref());
+        let extracted = evaluation.extracted.iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect::<serde_json::Map<String, Value>>();
+        let mut result = empty_step_result(step);
+        result["ok"] = json!(evaluation.failed == 0 && evaluation.error.is_none());
+        result["timeMs"] = json!(elapsed);
+        result["passed"] = json!(evaluation.passed);
+        result["failed"] = json!(evaluation.failed);
+        result["extracted"] = Value::Object(extracted);
+        if let Some(error) = evaluation.error {
+            result["error"] = json!(error);
+        }
+        return result;
+    }
+    let request = if source_kind == "case" {
+        let case_id = source.get("caseId").and_then(Value::as_str).unwrap_or_default();
+        state.snapshot.get("cases").and_then(Value::as_array)
+            .and_then(|cases| cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(case_id)))
+            .and_then(|case| case.get("request")).cloned()
+    } else {
+        source.get("request").cloned()
+    };
+    let Some(mut draft) = request else {
+        let mut result = empty_step_result(step);
+        result["ok"] = json!(false);
+        result["failed"] = json!(1);
+        result["error"] = json!("找不到步骤引用的用例（可能已被删除）");
+        return result;
+    };
+    draft["variables"] = json!(vars);
+    let response = send_http_draft(state, draft, None).await;
+    let tests = response.get("tests").and_then(Value::as_array).cloned().unwrap_or_default();
+    let script_failed = tests.iter().filter(|test| !test.get("ok").and_then(Value::as_bool).unwrap_or(false)).count() as u64;
+    let passed = tests.len() as u64 - script_failed;
+    let mut extracted = serde_json::Map::new();
+    let mut extract_error = None;
+    for extract in step.get("extracts").and_then(Value::as_array).into_iter().flatten() {
+        let var = extract.get("varName").and_then(Value::as_str).unwrap_or_default().trim();
+        if var.is_empty() {
+            continue;
+        }
+        let extract_source = extract.get("source").and_then(Value::as_str).unwrap_or("json");
+        let path = extract.get("path").and_then(Value::as_str).unwrap_or_default();
+        match extract_value(&response, extract_source, path) {
+            Ok(value) => {
+                extracted.insert(var.to_string(), Value::String(value));
+            }
+            Err(detail) => {
+                extract_error = Some(format!("提取「{var}」失败：{detail}"));
+                break;
+            }
+        }
+    }
+    let transport_error = response.get("errorMessage").and_then(Value::as_str)
+        .filter(|message| !message.is_empty()).map(str::to_string);
+    let error = transport_error.or(extract_error);
+    let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+    let time_ms = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    let body_text = response.get("body").and_then(Value::as_str).unwrap_or_default();
+    let body_chars = body_text.chars().count();
+    let body: String = body_text.chars().take(16_384).collect();
+    let response_ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let mut result = empty_step_result(step);
+    result["status"] = if status == 0 { Value::Null } else { json!(status) };
+    result["ok"] = json!(response_ok && script_failed == 0 && error.is_none());
+    result["timeMs"] = json!(time_ms);
+    result["passed"] = json!(passed);
+    result["failed"] = json!(script_failed + u64::from(error.is_some()));
+    if let Some(error) = error {
+        result["error"] = json!(error);
+    }
+    result["extracted"] = Value::Object(extracted);
+    if !body.is_empty() {
+        result["body"] = json!(body);
+        if body_chars > 16_384 {
+            result["bodyTruncated"] = json!(true);
+        }
+    }
+    result["method"] = response.get("method").cloned().unwrap_or(Value::Null);
+    result["url"] = safe_url(response.get("url").and_then(Value::as_str).unwrap_or_default());
+    result
+}
+
+async fn run_scenario_round(
+    state: &mut WorkspaceSnapshot,
+    steps: &[Value],
+    base_vars: &BTreeMap<String, String>,
+    dataset_row: &BTreeMap<String, String>,
+) -> (Vec<Value>, BTreeMap<String, String>) {
+    let mut base = base_vars.clone();
+    base.extend(dataset_row.iter().map(|(key, value)| (key.clone(), value.clone())));
+    let mut scenario_vars = dataset_row.clone();
+    let mut results = Vec::new();
+    let mut stop_chain = false;
+    for step in steps {
+        if !step.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            results.push(skipped_step_result(step, false, "步骤已停用"));
+            continue;
+        }
+        if stop_chain {
+            break;
+        }
+        let condition = scenario_vars_with(&base, &scenario_vars, None);
+        if let Some(condition_config) = step.get("condition").filter(|value| value.is_object()) {
+            let (met, actual) = evaluate_step_condition(Some(condition_config), &condition);
+            if !met {
+                let var = condition_config.get("varName").and_then(Value::as_str).unwrap_or_default();
+                let op = condition_config.get("op").and_then(Value::as_str).unwrap_or("eq");
+                let expected = condition_config.get("value").and_then(Value::as_str).unwrap_or_default();
+                let actual_text = actual.unwrap_or_else(|| "未定义".to_string());
+                let note = format!("条件未满足：{{{{{var}}}}} {op} {expected}（实际 {actual_text}），已跳过");
+                results.push(skipped_step_result(step, true, &note));
+                continue;
+            }
+        }
+        let source_kind = step.get("source").and_then(|source| source.get("kind")).and_then(Value::as_str).unwrap_or("inline");
+        if source_kind == "wait" {
+            let result = run_scenario_iteration(state, step, &base, &scenario_vars, None).await;
+            results.push(result);
+            continue;
+        }
+        let iterations = match compute_repeat_iterations(step.get("repeat"), &condition) {
+            Ok(iterations) => iterations,
+            Err(error) => {
+                let mut result = empty_step_result(step);
+                result["ok"] = json!(false);
+                result["failed"] = json!(1);
+                result["error"] = json!(error);
+                results.push(result);
+                if !step.get("continueOnFailure").and_then(Value::as_bool).unwrap_or(false) {
+                    stop_chain = true;
+                }
+                continue;
+            }
+        };
+        let looping = looping_repeat(step);
+        let mut aggregated = empty_step_result(step);
+        if looping {
+            aggregated["note"] = json!(format!("循环执行 {} 次", iterations.len()));
+        }
+        let continue_on_failure = step.get("continueOnFailure").and_then(Value::as_bool).unwrap_or(false);
+        for iteration in &iterations {
+            let outcome = run_scenario_iteration(state, step, &base, &scenario_vars, Some(&iteration.bindings)).await;
+            if let Some(extracted) = outcome.get("extracted").and_then(Value::as_object) {
+                for (key, value) in extracted {
+                    if let Some(text) = value.as_str() {
+                        scenario_vars.insert(key.clone(), text.to_string());
+                    }
+                }
+                if let Some(target) = aggregated.get_mut("extracted").and_then(Value::as_object_mut) {
+                    for (key, value) in extracted {
+                        target.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            if let Some(status) = outcome.get("status").filter(|value| !value.is_null()) {
+                aggregated["status"] = status.clone();
+            }
+            if let Some(body) = outcome.get("body") {
+                aggregated["body"] = body.clone();
+            }
+            if let Some(truncated) = outcome.get("bodyTruncated") {
+                aggregated["bodyTruncated"] = truncated.clone();
+            }
+            if let Some(method) = outcome.get("method").filter(|value| !value.is_null()) {
+                aggregated["method"] = method.clone();
+            }
+            if let Some(url) = outcome.get("url").filter(|value| !value.is_null()) {
+                aggregated["url"] = url.clone();
+            }
+            let add = |target: &mut Value, key: &str, source: &Value| {
+                let total = target.get(key).and_then(Value::as_u64).unwrap_or(0)
+                    + source.get(key).and_then(Value::as_u64).unwrap_or(0);
+                target[key] = json!(total);
+            };
+            add(&mut aggregated, "timeMs", &outcome);
+            add(&mut aggregated, "passed", &outcome);
+            add(&mut aggregated, "failed", &outcome);
+            if let Some(error) = outcome.get("error").and_then(Value::as_str)
+                && aggregated.get("error").is_none_or(Value::is_null) {
+                    let message = if iteration.label.is_empty() { error.to_string() } else { format!("[{}] {error}", iteration.label) };
+                    aggregated["error"] = json!(message);
+                }
+            let ok = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if !ok {
+                aggregated["ok"] = json!(false);
+                if !continue_on_failure {
+                    stop_chain = true;
+                    break;
+                }
+            }
+        }
+        results.push(aggregated);
+    }
+    (results, scenario_vars)
 }
 
 async fn run_scenario(state: &mut WorkspaceSnapshot, scenario_id: &str) -> Option<Value> {
@@ -2102,126 +2402,58 @@ async fn run_scenario(state: &mut WorkspaceSnapshot, scenario_id: &str) -> Optio
         .and_then(|list| list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id)))
         .cloned()?;
     let steps = scenario.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut vars: BTreeMap<String, String> = env_variables(state);
+    let base_vars = env_variables(state);
+    let mut rounds: Vec<BTreeMap<String, String>> = scenario.get("dataSet").and_then(|data| data.get("rows"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter().take(MAX_DATASET_ROWS).map(|row| {
+                row.as_object().map(|object| {
+                    object.iter().map(|(key, value)| {
+                        let text = match value {
+                            Value::String(text) => text.clone(),
+                            Value::Null => String::new(),
+                            other => other.to_string(),
+                        };
+                        (key.clone(), text)
+                    }).collect()
+                }).unwrap_or_default()
+            }).collect()
+        })
+        .unwrap_or_default();
+    if rounds.is_empty() {
+        rounds.push(BTreeMap::new());
+    }
+    let round_count = rounds.len();
     let started = std::time::Instant::now();
     let mut results = Vec::new();
-    let mut passed = 0u64;
-    let mut failed = 0u64;
-    let mut skipped = 0u64;
-    let mut failed_before = false;
-    for step in &steps {
-        let step_id = step.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-        let step_name = step.get("name").and_then(Value::as_str).unwrap_or("步骤").to_string();
-        if failed_before {
-            skipped += 1;
-            results.push(json!({
-                "stepId": step_id, "name": step_name, "status": Value::Null, "ok": false,
-                "skipped": true, "timeMs": 0, "passed": 0, "failed": 0,
-                "skipReason": "前序步骤失败", "note": "前序步骤失败", "extracted": {},
-            }));
-            continue;
-        }
-        if !step.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
-            skipped += 1;
-            results.push(json!({
-                "stepId": step_id, "name": step_name, "status": Value::Null, "ok": true,
-                "skipped": true, "timeMs": 0, "passed": 0, "failed": 0,
-                "skipReason": "步骤已停用", "note": "步骤已停用", "extracted": {},
-            }));
-            continue;
-        }
-        let source = step.get("source").cloned().unwrap_or_else(|| json!({ "kind": "inline", "request": {} }));
-        let source_kind = source.get("kind").and_then(Value::as_str).unwrap_or("inline");
-        let step_started = std::time::Instant::now();
-        let response: Option<Value> = match source_kind {
-            "wait" => {
-                let ms = source.get("ms").and_then(Value::as_u64).unwrap_or(0).min(60_000);
-                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                Some(json!({ "status": 200, "ok": true, "timeMs": ms, "body": "", "headers": [], "tests": [] }))
-            }
-            "case" => {
-                let case_id = source.get("caseId").and_then(Value::as_str).unwrap_or_default().to_string();
-                let request = state
-                    .snapshot
-                    .get("cases").and_then(Value::as_array)
-                    .and_then(|cases| cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(case_id.as_str())))
-                    .and_then(|case| case.get("request")).cloned();
-                match request {
-                    Some(mut draft) => {
-                        draft["variables"] = json!(vars);
-                        Some(send_http_draft(state, draft, None).await)
-                    }
-                    None => Some(crate::engine::error_response("GET", "", "case_missing", "场景引用的用例不存在")),
-                }
-            }
-            "db" => {
-                let db = source.get("db").cloned().unwrap_or_else(|| json!({}));
-                match crate::engine::db_query(&db).await {
-                    Ok(value) => Some(json!({
-                        "status": 0, "ok": true, "timeMs": value.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0),
-                        "body": serde_json::to_string(&value.get("rows").cloned().unwrap_or_else(|| json!([]))).unwrap_or_default(),
-                        "headers": [], "tests": [],
-                    })),
-                    Err(error) => Some(crate::engine::error_response("SQL", db.get("url").and_then(Value::as_str).unwrap_or_default(), "db_error", &error)),
-                }
-            }
-            _ => {
-                let mut draft = source.get("request").cloned().unwrap_or_else(|| default_draft("", "", "GET"));
-                draft["variables"] = json!(vars);
-                let response = send_http_draft(state, draft, None).await;
-                Some(response)
-            }
-        };
-        let response = response.unwrap_or_else(|| crate::engine::error_response("", "", "error", "无响应"));
-        let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
-        let tests = response.get("tests").and_then(Value::as_array).cloned().unwrap_or_default();
-        let step_passed = tests.iter().filter(|test| test.get("ok").and_then(Value::as_bool).unwrap_or(false)).count() as u64;
-        let step_failed = tests.len() as u64 - step_passed;
-        let mut extracted = serde_json::Map::new();
-        for extract in step.get("extracts").and_then(Value::as_array).into_iter().flatten() {
-            let var = extract.get("varName").and_then(Value::as_str).unwrap_or_default();
-            let source_kind = extract.get("source").and_then(Value::as_str).unwrap_or("json");
-            let path = extract.get("path").and_then(Value::as_str).unwrap_or_default();
-            if !var.is_empty() && let Some(value) = extract_value(&response, source_kind, path) {
-                vars.insert(var.to_string(), value.clone());
-                extracted.insert(var.to_string(), Value::String(value));
+    for (index, row) in rounds.iter().enumerate() {
+        let (mut round_results, _) = run_scenario_round(state, &steps, &base_vars, row).await;
+        if round_count > 1 {
+            let label = format!("第 {}/{} 轮", index + 1, round_count);
+            for result in &mut round_results {
+                let note = result.get("note").and_then(Value::as_str).filter(|note| !note.is_empty()).map(str::to_string);
+                result["note"] = json!(match note {
+                    Some(note) => format!("{label} · {note}"),
+                    None => label.clone(),
+                });
             }
         }
-        let ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false) && step_failed == 0;
-        let error = response.get("errorMessage").and_then(Value::as_str).map(str::to_string);
-        let body = response.get("body").and_then(Value::as_str).map(|text| text.chars().take(4000).collect::<String>());
-        let result = json!({
-            "stepId": step_id,
-            "name": step_name,
-            "status": if status == 0 { Value::Null } else { json!(status) },
-            "ok": ok,
-            "skipped": response.get("errorCode").and_then(Value::as_str) == Some("case_missing"),
-            "timeMs": step_started.elapsed().as_millis() as u64,
-            "passed": step_passed,
-            "failed": step_failed,
-            "error": error,
-            "extracted": extracted,
-            "body": body,
-            "note": if source_kind == "wait" { Some("等待步骤") } else { None },
-            "method": response.get("method").and_then(Value::as_str),
-            "url": safe_url(response.get("url").and_then(Value::as_str).unwrap_or_default()),
-        });
-        if ok {
-            passed += 1;
-        } else {
-            failed += 1;
-            if !step.get("continueOnFailure").and_then(Value::as_bool).unwrap_or(false) {
-                failed_before = true;
-            }
-        }
-        results.push(result);
+        results.extend(round_results);
     }
+    let total = steps.len() * round_count;
+    let skipped_in_results = results.iter().filter(|item| item.get("skipped").and_then(Value::as_bool).unwrap_or(false)).count();
+    let not_run = total.saturating_sub(results.len());
+    let passed = results.iter().filter(|item| item.get("ok").and_then(Value::as_bool).unwrap_or(false)).count() as u64;
+    let failed = results.iter().filter(|item| {
+        !item.get("ok").and_then(Value::as_bool).unwrap_or(false)
+            && !item.get("skipped").and_then(Value::as_bool).unwrap_or(false)
+    }).count() as u64;
     let summary = json!({
         "at": now_ms(),
-        "total": steps.len(),
+        "total": total,
         "passed": passed,
         "failed": failed,
-        "skipped": skipped,
+        "skipped": (skipped_in_results + not_run) as u64,
         "timeMs": started.elapsed().as_millis() as u64,
         "steps": results,
     });
@@ -3149,6 +3381,100 @@ async fn apply_case_run_batch(state: &mut WorkspaceSnapshot, payload: &Value) {
     toast(state, if failed == 0 { "ok" } else { "warn" }, format!("批量运行完成：{passed} 通过 / {failed} 失败"));
 }
 
+fn payload_has_any(payload: &Value, keys: &[&str]) -> bool {
+    keys.iter().any(|key| payload.get(*key).is_some())
+}
+
+fn parse_step_repeat_update(payload: &Value) -> Result<Option<Option<Value>>, String> {
+    if !payload_has_any(payload, &["repeatCount", "repeatOver", "repeatItemVar", "repeatIndexVar"]) {
+        return Ok(None);
+    }
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+    Ok(Some(parse_repeat_fields(
+        text("repeatCount"), text("repeatOver"), text("repeatItemVar"), text("repeatIndexVar"),
+    )?))
+}
+
+fn parse_step_condition_update(payload: &Value) -> Result<Option<Option<Value>>, String> {
+    if !payload_has_any(payload, &["conditionVar", "conditionOp", "conditionValue"]) {
+        return Ok(None);
+    }
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+    Ok(Some(parse_condition_fields(
+        text("conditionVar"), text("conditionOp"), text("conditionValue"),
+    )?))
+}
+
+fn apply_step_meta(step: &mut Value, repeat: Option<Option<Value>>, condition: Option<Option<Value>>) {
+    if let Some(value) = repeat {
+        match value {
+            Some(value) => step["repeat"] = value,
+            None => { if let Some(object) = step.as_object_mut() { object.remove("repeat"); } }
+        }
+    }
+    if let Some(value) = condition {
+        match value {
+            Some(value) => step["condition"] = value,
+            None => { if let Some(object) = step.as_object_mut() { object.remove("condition"); } }
+        }
+    }
+}
+
+fn parse_db_step_config(existing: Option<&Value>, payload: &Value) -> Result<Value, String> {
+    let text = |key: &str| payload.get(key).and_then(Value::as_str);
+    let existing_text = |key: &str| existing.and_then(|db| db.get(key)).and_then(Value::as_str);
+    let existing_array = |key: &str| existing.and_then(|db| db.get(key)).and_then(Value::as_array)
+        .map(|rows| rows.iter().map(|row| json!(row)).collect::<Vec<_>>());
+    let url = match text("dbUrl") {
+        Some(url) => url.to_string(),
+        None => existing_text("url").unwrap_or_default().to_string(),
+    };
+    let sql = match text("dbSql").or_else(|| text("sql")) {
+        Some(sql) => sql.to_string(),
+        None => existing_text("sql").unwrap_or_default().to_string(),
+    };
+    let mode = match text("dbMode").map(str::trim).filter(|mode| !mode.is_empty()) {
+        Some("query") => "query",
+        Some("execute") => "execute",
+        Some(other) => return Err(format!("数据库步骤模式无效：{other}")),
+        None => existing_text("mode").unwrap_or("query"),
+    };
+    let existing_rows = existing.and_then(|db| db.get("maxRows")).and_then(Value::as_u64).unwrap_or(100);
+    let max_rows = match text("dbMaxRows").map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => {
+            let parsed = raw.parse::<u64>().map_err(|_| format!("数据库最大行数无效：{raw}"))?;
+            if !(1..=100_000).contains(&parsed) {
+                return Err("数据库最大行数必须在 1-100000 之间".into());
+            }
+            parsed
+        }
+        None => existing_rows,
+    };
+    let extracts = match text("dbExtracts") {
+        Some(raw) => parse_db_extracts_text(raw)?,
+        None => existing_array("extracts").unwrap_or_default(),
+    };
+    let asserts = match text("dbAsserts") {
+        Some(raw) => parse_db_asserts_text(raw)?,
+        None => existing_array("asserts").unwrap_or_default(),
+    };
+    let mut config = serde_json::Map::new();
+    config.insert("url".into(), json!(url));
+    config.insert("sql".into(), json!(sql));
+    config.insert("mode".into(), json!(mode));
+    config.insert("maxRows".into(), json!(max_rows));
+    config.insert("extracts".into(), json!(extracts));
+    config.insert("asserts".into(), json!(asserts));
+    let connection_id = match text("dbConnectionId") {
+        Some(id) => id.trim().to_string(),
+        None => existing_text("connectionId").unwrap_or_default().trim().to_string(),
+    };
+    if !connection_id.is_empty() {
+        config.insert("connectionId".into(), json!(connection_id));
+    }
+    Ok(Value::Object(config))
+}
+
 fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     ensure_arrays(&mut state.snapshot);
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
@@ -3197,12 +3523,24 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let scenario_id = str_at("scenarioId");
             let kind = if str_at("kind").is_empty() { "inline".to_string() } else { str_at("kind") };
             let step_id = format!("step-{}", state.generation);
+            let repeat_update = match parse_step_repeat_update(payload) {
+                Ok(value) => value,
+                Err(error) => { state.error = Some(error); return; }
+            };
+            let condition_update = match parse_step_condition_update(payload) {
+                Ok(value) => value,
+                Err(error) => { state.error = Some(error); return; }
+            };
             let source = match kind.as_str() {
                 "wait" => json!({ "kind": "wait", "ms": str_at("waitMs").parse::<u64>().unwrap_or(1000) }),
                 "case" => json!({ "kind": "case", "caseId": str_at("caseId") }),
-                "db" => json!({ "kind": "db", "db": {
-                    "url": str_at("dbUrl"), "sql": str_at("dbSql"), "mode": "query", "maxRows": 100,
-                } }),
+                "db" => {
+                    let db = match parse_db_step_config(None, payload) {
+                        Ok(value) => value,
+                        Err(error) => { state.error = Some(error); return; }
+                    };
+                    json!({ "kind": "db", "db": db })
+                }
                 _ => {
                     let mut request = state.draft.clone();
                     if !str_at("url").is_empty() { request["url"] = json!(str_at("url")); }
@@ -3211,14 +3549,16 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     json!({ "kind": "inline", "request": request })
                 }
             };
+            let mut step = json!({
+                "id": step_id,
+                "name": if str_at("name").is_empty() { "新步骤".to_string() } else { str_at("name") },
+                "enabled": true, "source": source, "extracts": [], "continueOnFailure": false,
+            });
+            apply_step_meta(&mut step, repeat_update, condition_update);
             if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
                 && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())) {
                     if let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut) {
-                        steps.push(json!({
-                            "id": step_id,
-                            "name": if str_at("name").is_empty() { "新步骤".to_string() } else { str_at("name") },
-                            "enabled": true, "source": source, "extracts": [], "continueOnFailure": false,
-                        }));
+                        steps.push(step);
                     }
                     scenario["updatedAt"] = json!(now_ms());
                 }
@@ -3227,6 +3567,39 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         "update-step" => {
             let scenario_id = str_at("scenarioId");
             let step_id = str_at("stepId");
+            let kind = str_at("kind");
+            let existing_step = state.snapshot.get("scenarios").and_then(Value::as_array)
+                .and_then(|list| list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())))
+                .and_then(|scenario| scenario.get("steps")).and_then(Value::as_array)
+                .and_then(|steps| steps.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(step_id.as_str())))
+                .cloned();
+            let repeat_update = match parse_step_repeat_update(payload) {
+                Ok(value) => value,
+                Err(error) => { state.error = Some(error); return; }
+            };
+            let condition_update = match parse_step_condition_update(payload) {
+                Ok(value) => value,
+                Err(error) => { state.error = Some(error); return; }
+            };
+            let db_update = if kind == "db" {
+                let existing_db = existing_step.as_ref().and_then(|step| step.get("source")).and_then(|source| source.get("db"));
+                match parse_db_step_config(existing_db, payload) {
+                    Ok(value) => Some(value),
+                    Err(error) => { state.error = Some(error); return; }
+                }
+            } else {
+                None
+            };
+            let inline_request = if kind == "inline" {
+                let mut request = existing_step.as_ref().and_then(|step| step.get("source"))
+                    .and_then(|source| source.get("request")).cloned()
+                    .unwrap_or_else(|| default_draft("", "步骤请求", "GET"));
+                if !str_at("url").is_empty() { request["url"] = json!(str_at("url")); }
+                if !str_at("method").is_empty() { request["method"] = json!(str_at("method")); }
+                Some(request)
+            } else {
+                None
+            };
             if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
                 && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())) {
                     if let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut)
@@ -3238,28 +3611,75 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                             if let Some(flag) = payload.get("continueOnFailure").and_then(Value::as_bool) {
                                 step["continueOnFailure"] = json!(flag);
                             }
-                            let kind = str_at("kind");
                             if !kind.is_empty() {
                                 let source = match kind.as_str() {
                                     "wait" => json!({ "kind": "wait", "ms": str_at("waitMs").parse::<u64>().unwrap_or(1000) }),
                                     "case" => json!({ "kind": "case", "caseId": str_at("caseId") }),
-                                    "db" => {
-                                        let sql = if str_at("dbSql").is_empty() { str_at("sql") } else { str_at("dbSql") };
-                                        json!({ "kind": "db", "db": { "url": str_at("dbUrl"), "sql": sql, "mode": "query", "maxRows": 100 } })
-                                    }
-                                    _ => {
-                                        let mut request = step.get("source").and_then(|s| s.get("request")).cloned()
-                                            .unwrap_or_else(|| default_draft("", "步骤请求", "GET"));
-                                        if !str_at("url").is_empty() { request["url"] = json!(str_at("url")); }
-                                        if !str_at("method").is_empty() { request["method"] = json!(str_at("method")); }
-                                        json!({ "kind": "inline", "request": request })
-                                    }
+                                    "db" => json!({ "kind": "db", "db": db_update.unwrap_or_else(|| json!({})) }),
+                                    _ => json!({ "kind": "inline", "request": inline_request.unwrap_or_else(|| default_draft("", "步骤请求", "GET")) }),
                                 };
                                 step["source"] = source;
                             }
+                            apply_step_meta(step, repeat_update, condition_update);
                         }
                     scenario["updatedAt"] = json!(now_ms());
                 }
+            state.modal.clear();
+        }
+        "move-step" => {
+            let scenario_id = str_at("scenarioId");
+            let step_id = str_at("stepId");
+            let direction = str_at("direction");
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str()))
+                    && let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut)
+                        && let Some(index) = steps.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(step_id.as_str())) {
+                            let target = match direction.as_str() {
+                                "up" if index > 0 => Some(index - 1),
+                                "down" if index + 1 < steps.len() => Some(index + 1),
+                                _ => None,
+                            };
+                            if let Some(target) = target {
+                                steps.swap(index, target);
+                            }
+                            scenario["updatedAt"] = json!(now_ms());
+                        }
+        }
+        "clear-run" => {
+            let raw_id = str_at("id");
+            let scenario_id = if raw_id.is_empty() { str_at("scenarioId") } else { raw_id };
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str()))
+                    && let Some(object) = scenario.as_object_mut() {
+                        object.remove("lastRun");
+                    }
+        }
+        "set-dataset" => {
+            let scenario_id = str_at("scenarioId");
+            let csv = str_at("csv");
+            let (columns, rows, warning) = parse_csv_dataset(&csv);
+            if columns.is_empty() {
+                state.error = Some(warning.unwrap_or_else(|| "数据集 CSV 无效".into()));
+                return;
+            }
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())) {
+                    scenario["dataSet"] = json!({ "columns": columns, "rows": rows });
+                    scenario["updatedAt"] = json!(now_ms());
+                }
+            if let Some(warning) = warning {
+                toast(state, "warn", warning);
+            }
+            state.modal.clear();
+        }
+        "clear-dataset" => {
+            let scenario_id = str_at("scenarioId");
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str()))
+                    && let Some(object) = scenario.as_object_mut() {
+                        object.remove("dataSet");
+                        object.insert("updatedAt".into(), json!(now_ms()));
+                    }
             state.modal.clear();
         }
         "remove-step" => {
@@ -3383,6 +3803,15 @@ fn apply_suite_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                         items.retain(|item| item.get("id").and_then(Value::as_str) != Some(item_id.as_str()));
                     }
         }
+        "clear-run" => {
+            let raw_id = str_at("id");
+            let suite_id = if raw_id.is_empty() { str_at("suiteId") } else { raw_id };
+            if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut)
+                && let Some(suite) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(suite_id.as_str()))
+                    && let Some(object) = suite.as_object_mut() {
+                        object.remove("lastRun");
+                    }
+        }
         _ => {}
     }
 }
@@ -3424,15 +3853,23 @@ async fn apply_suite_run(state: &mut WorkspaceSnapshot, payload: &Value) {
         };
         match result {
             Some(result) => {
-                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let failed_count = result.get("failed").and_then(Value::as_u64).unwrap_or(0);
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(failed_count == 0);
                 if ok { passed += 1; } else { failed += 1; }
+                let error = result.get("error").and_then(Value::as_str).filter(|text| !text.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| result.get("steps").and_then(Value::as_array).and_then(|steps| {
+                        steps.iter().find_map(|step| {
+                            step.get("error").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+                        })
+                    }));
                 results.push(json!({
                     "itemId": item_id, "kind": kind, "refId": ref_id, "name": name, "ok": ok,
                     "skipped": false,
                     "passed": result.get("passed").and_then(Value::as_u64).unwrap_or(0),
-                    "failed": result.get("failed").and_then(Value::as_u64).unwrap_or(0),
+                    "failed": failed_count,
                     "timeMs": result.get("timeMs").and_then(Value::as_u64).unwrap_or(0),
-                    "error": result.get("error").cloned().unwrap_or(Value::Null),
+                    "error": error.unwrap_or_default(),
                 }));
             }
             None => {
@@ -6409,5 +6846,199 @@ mod protocol_p1_tests {
         assert_eq!(failed["sessionId"], "s3");
         assert_eq!(failed["status"], "error");
         assert_eq!(failed["error"], "连接失败");
+    }
+}
+
+#[cfg(test)]
+mod scenario_p1_tests {
+    use super::*;
+
+    #[test]
+    fn scenario_runner_rounds_conditions_repeat_and_chain_reporting() {
+        let mut state = WorkspaceSnapshot {
+            snapshot: json!({
+                "scenarios": [{
+                    "id": "s1", "name": "数据驱动场景",
+                    "steps": [
+                        {"id": "st1", "name": "条件等待", "enabled": true, "source": {"kind": "wait", "ms": 0},
+                         "extracts": [], "continueOnFailure": false,
+                         "condition": {"varName": "run", "op": "eq", "value": "yes"}},
+                        {"id": "st2", "name": "停用步骤", "enabled": false, "source": {"kind": "wait", "ms": 0},
+                         "extracts": [], "continueOnFailure": false},
+                        {"id": "st3", "name": "条件跳过", "enabled": true, "source": {"kind": "wait", "ms": 0},
+                         "extracts": [], "continueOnFailure": false,
+                         "condition": {"varName": "missing", "op": "exists", "value": ""}},
+                        {"id": "st4", "name": "坏循环", "enabled": true,
+                         "source": {"kind": "inline", "request": {"method": "GET", "url": ""}},
+                         "extracts": [], "continueOnFailure": false, "repeat": {"over": "missing"}},
+                        {"id": "st5", "name": "未执行", "enabled": true, "source": {"kind": "wait", "ms": 0},
+                         "extracts": [], "continueOnFailure": false}
+                    ],
+                    "dataSet": {"columns": ["run"], "rows": [{"run": "yes"}, {"run": "no"}]}
+                }],
+                "environments": [], "settings": {}
+            }),
+            ..Default::default()
+        };
+        let summary = smol::block_on(run_scenario(&mut state, "s1")).expect("scenario summary");
+        assert_eq!(summary["total"], 10);
+        assert_eq!(summary["passed"], 4);
+        assert_eq!(summary["failed"], 2);
+        assert_eq!(summary["skipped"], 7);
+        assert!(summary["at"].as_u64().is_some());
+        let steps = summary["steps"].as_array().cloned().unwrap_or_default();
+        assert_eq!(steps.len(), 8, "chain stops leave remaining steps omitted");
+        assert_eq!(steps[0]["stepId"], "st1");
+        assert_eq!(steps[0]["note"], "第 1/2 轮 · 等待 0ms");
+        assert_eq!(steps[0]["ok"], true);
+        assert_eq!(steps[1]["skipped"], true);
+        assert_eq!(steps[1]["ok"], false);
+        assert_eq!(steps[1]["note"], "第 1/2 轮 · 步骤已停用");
+        assert_eq!(steps[2]["ok"], true);
+        assert!(steps[2]["note"].as_str().is_some_and(|note| note.contains("条件未满足")));
+        assert_eq!(steps[3]["failed"], 1);
+        assert!(steps[3]["error"].as_str().is_some_and(|error| error.contains("循环遍历失败")));
+        assert_eq!(steps[4]["stepId"], "st1");
+        assert!(steps[4]["note"].as_str().is_some_and(|note| note.starts_with("第 2/2 轮 · 条件未满足")));
+        assert_eq!(steps[4]["skipReason"], "条件未满足：{{run}} eq yes（实际 no），已跳过");
+        assert_eq!(summary["steps"][7]["stepId"], "st4");
+
+        let stored = &state.snapshot["scenarios"][0]["lastRun"];
+        assert_eq!(stored["failed"], 2);
+        assert_eq!(stored["steps"].as_array().map(Vec::len), Some(8));
+    }
+
+    #[test]
+    fn scenario_ops_roundtrip_repeat_condition_db_dataset_and_move() {
+        let mut state = WorkspaceSnapshot {
+            snapshot: json!({
+                "scenarios": [{"id": "s1", "name": "场景", "steps": [], "lastRun": {"at": 1}}],
+                "environments": [], "settings": {}
+            }),
+            generation: 1,
+            ..Default::default()
+        };
+        apply_scenario_op(&mut state, &json!({
+            "op": "add-step", "scenarioId": "s1", "name": "DB 步骤", "kind": "db",
+            "dbUrl": "postgres://user@host/db?sslmode=disable", "dbSql": "select * from {{table}}",
+            "dbMode": "query", "dbMaxRows": "200",
+            "dbExtracts": "userId=id@0\nname=name@1",
+            "dbAsserts": "rows eq 2\ncell.name@1 contains alice",
+            "repeatCount": "2", "repeatIndexVar": "idx",
+            "conditionVar": "run", "conditionOp": "EQ", "conditionValue": "1"
+        }));
+        assert!(state.error.is_none(), "{:?}", state.error);
+        let step = &state.snapshot["scenarios"][0]["steps"][0];
+        assert_eq!(step["id"], "step-1");
+        assert_eq!(step["source"]["db"]["url"], "postgres://user@host/db?sslmode=disable");
+        assert_eq!(step["source"]["db"]["mode"], "query");
+        assert_eq!(step["source"]["db"]["maxRows"], 200);
+        assert_eq!(step["source"]["db"]["extracts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(step["source"]["db"]["extracts"][1]["row"], 1);
+        assert_eq!(step["source"]["db"]["asserts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(step["source"]["db"]["asserts"][1]["value"], "alice");
+        assert_eq!(step["repeat"], json!({"count": 2, "indexVar": "idx"}));
+        assert_eq!(step["condition"], json!({"varName": "run", "op": "eq", "value": "1"}));
+
+        apply_scenario_op(&mut state, &json!({
+            "op": "update-step", "scenarioId": "s1", "stepId": "step-1", "name": "", "enabled": false,
+        }));
+        let toggled = &state.snapshot["scenarios"][0]["steps"][0];
+        assert_eq!(toggled["enabled"], false);
+        assert_eq!(toggled["repeat"]["count"], 2);
+        assert_eq!(toggled["condition"]["varName"], "run");
+        assert_eq!(toggled["source"]["db"]["maxRows"], 200);
+
+        apply_scenario_op(&mut state, &json!({
+            "op": "update-step", "scenarioId": "s1", "stepId": "step-1", "name": "改名 DB", "kind": "db",
+            "dbMode": "execute", "dbMaxRows": "50", "dbExtracts": "total=count@0", "dbAsserts": "",
+            "repeatCount": "", "repeatOver": "items", "repeatItemVar": "", "repeatIndexVar": "i",
+            "conditionVar": "", "conditionOp": "eq", "conditionValue": ""
+        }));
+        assert!(state.error.is_none(), "{:?}", state.error);
+        let updated = &state.snapshot["scenarios"][0]["steps"][0];
+        assert_eq!(updated["name"], "改名 DB");
+        assert_eq!(updated["source"]["db"]["url"], "postgres://user@host/db?sslmode=disable");
+        assert_eq!(updated["source"]["db"]["sql"], "select * from {{table}}");
+        assert_eq!(updated["source"]["db"]["mode"], "execute");
+        assert_eq!(updated["source"]["db"]["maxRows"], 50);
+        assert_eq!(updated["source"]["db"]["extracts"], json!([{"varName": "total", "column": "count", "row": 0}]));
+        assert_eq!(updated["source"]["db"]["asserts"], json!([]));
+        assert_eq!(updated["repeat"], json!({"over": "items", "itemVar": "item", "indexVar": "i"}));
+        assert!(updated.get("condition").is_none());
+
+        state.generation = 2;
+        apply_scenario_op(&mut state, &json!({
+            "op": "add-step", "scenarioId": "s1", "name": "等待", "kind": "wait", "waitMs": "5"
+        }));
+        apply_scenario_op(&mut state, &json!({
+            "op": "move-step", "scenarioId": "s1", "stepId": "step-1", "direction": "down"
+        }));
+        let ids = state.snapshot["scenarios"][0]["steps"].as_array()
+            .map(|steps| steps.iter().map(|step| step["id"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        assert_eq!(ids, vec!["step-2", "step-1"]);
+        apply_scenario_op(&mut state, &json!({
+            "op": "move-step", "scenarioId": "s1", "stepId": "step-2", "direction": "up"
+        }));
+        assert_eq!(state.snapshot["scenarios"][0]["steps"][0]["id"], "step-2");
+
+        apply_scenario_op(&mut state, &json!({
+            "op": "set-dataset", "scenarioId": "s1", "csv": "userId,name\n101,Ada\n102,\"Bob, B\""
+        }));
+        let data_set = &state.snapshot["scenarios"][0]["dataSet"];
+        assert_eq!(data_set["columns"], json!(["userId", "name"]));
+        assert_eq!(data_set["rows"][1]["name"], "Bob, B");
+        apply_scenario_op(&mut state, &json!({
+            "op": "set-dataset", "scenarioId": "s1", "csv": "only-header"
+        }));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("数据集")));
+        assert_eq!(state.snapshot["scenarios"][0]["dataSet"]["rows"].as_array().map(Vec::len), Some(2));
+        state.error = None;
+        apply_scenario_op(&mut state, &json!({"op": "clear-dataset", "scenarioId": "s1"}));
+        assert!(state.snapshot["scenarios"][0].get("dataSet").is_none());
+        apply_scenario_op(&mut state, &json!({"op": "clear-run", "scenarioId": "s1"}));
+        assert!(state.snapshot["scenarios"][0].get("lastRun").is_none());
+
+        state.error = None;
+        apply_scenario_op(&mut state, &json!({
+            "op": "add-step", "scenarioId": "s1", "kind": "db", "dbUrl": "postgres://x/y",
+            "dbSql": "select 1", "dbMode": "bogus"
+        }));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("模式")));
+        assert_eq!(state.snapshot["scenarios"][0]["steps"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn suite_run_uses_first_step_error_and_clear_run_removes_report() {
+        let mut state = WorkspaceSnapshot {
+            snapshot: json!({
+                "scenarios": [{
+                    "id": "s1", "name": "失败场景",
+                    "steps": [
+                        {"id": "st1", "name": "坏循环", "enabled": true,
+                         "source": {"kind": "inline", "request": {"method": "GET", "url": ""}},
+                         "extracts": [], "continueOnFailure": false, "repeat": {"over": "missing"}}
+                    ]
+                }],
+                "cases": [], "suites": [{
+                    "id": "suite1", "name": "套件",
+                    "items": [{"id": "i1", "kind": "scenario", "refId": "s1"}]
+                }],
+                "environments": [], "settings": {}
+            }),
+            ..Default::default()
+        };
+        smol::block_on(apply_suite_run(&mut state, &json!({"id": "suite1"})));
+        let last_run = &state.snapshot["suites"][0]["lastRun"];
+        assert_eq!(last_run["failed"], 1);
+        assert_eq!(last_run["passed"], 0);
+        assert!(last_run["at"].as_u64().is_some());
+        let item = &last_run["items"][0];
+        assert_eq!(item["ok"], false);
+        assert_eq!(item["itemId"], "i1");
+        assert!(item["error"].as_str().is_some_and(|error| error.contains("循环遍历失败")));
+        apply_suite_op(&mut state, &json!({"op": "clear-run", "id": "suite1"}));
+        assert!(state.snapshot["suites"][0].get("lastRun").is_none());
     }
 }

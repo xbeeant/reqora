@@ -589,36 +589,88 @@ fn step_edit_body(cx: &Cx<'_>) -> Div {
     let db_sql = m(cx, "step.dbSql");
     let url = m(cx, "step.url");
     let method = m(cx, "step.method");
+    let repeat_count = m(cx, "step.repeatCount");
+    let repeat_over = m(cx, "step.repeatOver");
+    let repeat_item_var = m(cx, "step.repeatItemVar");
+    let repeat_index_var = m(cx, "step.repeatIndexVar");
+    let condition_var = m(cx, "step.conditionVar");
+    let condition_op = {
+        let value = m(cx, "step.conditionOp");
+        if value.trim().is_empty() { "eq".to_string() } else { value }
+    };
+    let condition_value = m(cx, "step.conditionValue");
+    let db_mode = {
+        let value = m(cx, "step.dbMode");
+        if value.is_empty() { "query".to_string() } else { value }
+    };
+    let db_max_rows = {
+        let value = m(cx, "step.dbMaxRows");
+        if value.trim().is_empty() { "100".to_string() } else { value }
+    };
+    let db_extracts = m(cx, "step.dbExtracts");
+    let db_asserts = m(cx, "step.dbAsserts");
     let is_new = step_id.is_empty();
-    let mut kinds = div().flex().items_center().gap(px(5.));
-    for (key, text) in [("inline", "当前接口"), ("case", "引用用例"), ("wait", "等待"), ("db", "数据库查询")] {
+    let mut kinds = div().flex().items_center().gap(px(5.)).flex_wrap();
+    for (key, text) in [("inline", "当前接口"), ("case", "引用用例"), ("wait", "等待"), ("db", "数据库步骤")] {
         kinds = kinds.child(chip(cx, text, kind == key, move || Intent::SetModalField("step.kind".into(), key.into())));
     }
-    let mut col = div().flex().flex_col().gap(px(6.));
+    let mut col = div().flex().flex_col().gap(px(6.)).max_h(px(430.)).scroll_y();
     col = col.child(div().flex().items_center().gap(px(6.))
         .child(label("步骤类型", 10.5, p.ink_soft)).child(kinds));
     let mut payload = json!({
         "scenarioId": scenario_id, "stepId": step_id, "name": name, "kind": kind,
         "caseId": case_id, "waitMs": wait_ms, "dbUrl": db_url, "dbSql": db_sql,
         "url": url, "method": method,
+        "repeatCount": repeat_count, "repeatOver": repeat_over,
+        "repeatItemVar": repeat_item_var, "repeatIndexVar": repeat_index_var,
+        "conditionVar": condition_var, "conditionOp": condition_op, "conditionValue": condition_value,
+        "dbMode": db_mode, "dbMaxRows": db_max_rows,
+        "dbExtracts": db_extracts, "dbAsserts": db_asserts,
     });
-    if is_new {
-        payload["op"] = json!("add-step");
-    } else {
-        payload["op"] = json!("update-step");
-    }
+    payload["op"] = json!(if is_new { "add-step" } else { "update-step" });
     let submit = primary_button(cx, if is_new { "step-add-submit" } else { "step-edit-submit" }, if is_new { "添加步骤" } else { "保存步骤" }, move || {
         Intent::ScenarioOp(payload.clone())
     });
-    col = col.child(field(cx, "modal:step.name", "步骤名称"));
+    col = col.child(modal_field(cx, "step.name", "步骤名称", "步骤名称", None));
     match kind.as_str() {
-        "wait" => col = col.child(field(cx, "modal:step.waitMs", "等待毫秒数")),
-        "case" => col = col.child(field(cx, "modal:step.caseId", "用例 ID")),
-        "db" => col = col.child(field(cx, "modal:step.dbUrl", "数据库连接串"))
-            .child(modal_field(cx, "step.dbSql", "SQL 查询（只读）", "select 1", Some(80.))),
-        _ => col = col.child(field(cx, "modal:step.url", "请求 URL"))
-            .child(field(cx, "modal:step.method", "方法")),
+        "wait" => col = col.child(modal_field(cx, "step.waitMs", "等待毫秒数（0-60000）", "1000", None)),
+        "case" => col = col.child(modal_field(cx, "step.caseId", "用例 ID", "用例 ID", None)),
+        "db" => {
+            let mut modes = div().flex().items_center().gap(px(5.));
+            for (key, text) in [("query", "查询 rows"), ("execute", "执行受影响行数")] {
+                modes = modes.child(chip(cx, text, db_mode == key, move || Intent::SetModalField("step.dbMode".into(), key.into())));
+            }
+            col = col.child(div().flex().items_center().gap(px(6.))
+                    .child(label("执行模式", 10.5, p.ink_soft)).child(modes))
+                .child(modal_field(cx, "step.dbUrl", "数据库连接串（也支持 {{变量}}）", "postgres://user@host/db", None))
+                .child(modal_field(cx, "step.dbSql", "SQL（URL 与 SQL 均做 {{变量}} 替换）", "select 1", Some(70.)))
+                .child(modal_field(cx, "step.dbMaxRows", "查询最大行数（1-100000）", "100", None))
+                .child(modal_field(cx, "step.dbExtracts", "结果提取（每行 varName=column@row）", "userId=id@0", Some(62.)));
+            if db_mode != "execute" {
+                col = col.child(modal_field(
+                    cx, "step.dbAsserts", "结果断言（每行 rows eq 2 或 cell.column@row contains value）",
+                    "rows eq 2", Some(62.),
+                ));
+            }
+        }
+        _ => col = col.child(modal_field(cx, "step.url", "请求 URL", "https://{{baseUrl}}/health", None))
+            .child(modal_field(cx, "step.method", "方法", "GET", None)),
     }
+    if kind != "wait" {
+        col = col.child(label("循环控制（次数或遍历变量，二选一；单步上限 100 次）", 10., p.ink_soft))
+            .child(modal_field(cx, "step.repeatCount", "固定次数（1-100，留空表示不循环）", "1", None))
+            .child(modal_field(cx, "step.repeatOver", "遍历数组变量名（JSON 数组字符串，优先于次数）", "items", None))
+            .child(modal_field(cx, "step.repeatItemVar", "元素变量名（默认 item）", "item", None))
+            .child(modal_field(cx, "step.repeatIndexVar", "下标变量名（可选，0 起）", "index", None));
+    }
+    let mut ops = div().flex().items_center().gap(px(4.)).flex_wrap();
+    for op in ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "exists"] {
+        ops = ops.child(chip(cx, op, condition_op == op, move || Intent::SetModalField("step.conditionOp".into(), op.into())));
+    }
+    col = col.child(label("条件门（变量不存在或条件不满足时跳过本步骤，不中断链路）", 10., p.ink_soft))
+        .child(modal_field(cx, "step.conditionVar", "条件变量名（留空表示无条件）", "userId", None))
+        .child(div().flex().items_center().gap(px(6.)).child(label("操作符", 10.5, p.ink_soft)).child(ops))
+        .child(modal_field(cx, "step.conditionValue", "条件值", "42", None));
     col.child(row_actions(cx, div().child(submit)))
 }
 
@@ -644,6 +696,20 @@ fn extract_add_body(cx: &Cx<'_>) -> Div {
             Intent::ScenarioOp(json!({
                 "op": "add-extract", "scenarioId": scenario_id.clone(), "stepId": step_id.clone(),
                 "varName": var.clone(), "source": source.clone(), "path": path.clone(),
+            }))
+        }))))
+}
+
+fn dataset_edit_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let scenario_id = m(cx, "dataset.scenarioId");
+    let csv = m(cx, "dataset.csv");
+    div().flex().flex_col().gap(px(6.))
+        .child(label("CSV 首行为表头，每行数据是一轮执行；行内键值注入场景变量（覆盖环境变量，不覆盖步骤提取结果），最多 200 行。", 10., p.ink_faint))
+        .child(modal_field(cx, "dataset.csv", "数据集 CSV", "userId,name\n1,Ada", Some(220.)))
+        .child(row_actions(cx, div().child(primary_button(cx, "dataset-save-submit", "应用数据集", move || {
+            Intent::ScenarioOp(json!({
+                "op": "set-dataset", "scenarioId": scenario_id.clone(), "csv": csv.clone(),
             }))
         }))))
 }
@@ -1324,8 +1390,9 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "confirm-delete-case" => ("删除用例", "移入回收站", 520., confirm_delete_case_body(cx)),
         "scenario-create" => ("新建场景", "编排跨接口步骤、变量提取与断言", 560., scenario_create_body(cx)),
         "scenario-edit" => ("编辑场景", "修改场景名称与描述", 560., scenario_edit_body(cx)),
-        "step-edit" => ("编辑步骤", "当前接口 / 用例 / 等待 / 数据库查询", 620., step_edit_body(cx)),
+        "step-edit" => ("编辑步骤", "当前接口 / 用例 / 等待 / 数据库步骤 · 循环 / 条件 / 提取 / 断言", 660., step_edit_body(cx)),
         "extract-add" => ("添加变量提取", "从步骤响应提取变量供后续步骤使用", 560., extract_add_body(cx)),
+        "dataset-edit" => ("场景数据集", "CSV 每行一轮执行，注入场景变量", 620., dataset_edit_body(cx)),
         "suite-create" => ("新建套件", "组合用例与场景批量运行并输出报告", 560., suite_create_body(cx)),
         "suite-edit" => ("编辑套件", "修改套件名称与描述", 560., suite_edit_body(cx)),
         "confirm-delete-suite" => ("删除套件", "移入回收站？不会删除被引用用例", 520., confirm_delete_suite_body(cx)),
