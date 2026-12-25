@@ -615,11 +615,14 @@ pub struct AppView {
 fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
     let draft_id = snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
     format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}",
         snap.active_tab.as_deref().unwrap_or_default(),
         draft_id,
         snap.modal,
         snap.view,
+        snap.settings_tab,
+        snap.detail_tab,
+        snap.editor_tab,
     )
 }
 
@@ -993,5 +996,8 @@ mod tests {
         snap.active_tab = Some("r2".into());
         snap.draft = json!({ "id": "r2" });
         assert_ne!(input_sync_context(&snap), first, "switching request forces sync");
+        let switched = input_sync_context(&snap);
+        snap.settings_tab = "ai".into();
+        assert_ne!(input_sync_context(&snap), switched, "switching settings tab forces sync");
     }
 }
