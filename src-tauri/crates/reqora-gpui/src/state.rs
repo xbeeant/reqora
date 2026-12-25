@@ -414,6 +414,8 @@ pub enum Intent {
     RetryLoadWorkspace,
     /// Dismiss the startup load failure overlay without reloading.
     DismissLoadError,
+    /// Check the local workspace revision for external MCP/CLI writes.
+    CheckExternalChanges(String),
     DismissToast,
     ConsoleFilter(String),
     ConsoleAutoscroll(bool),

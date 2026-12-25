@@ -827,6 +827,7 @@ pub struct AppView {
     var_signature: String,
     var_dismissed: bool,
     _keystroke_subscription: Option<gpui_kit::Subscription>,
+    _activation_subscription: Option<gpui_kit::Subscription>,
 }
 
 /// Anything that changes what the input registry represents (active tab,
@@ -894,6 +895,7 @@ impl AppView {
             var_signature: String::new(),
             var_dismissed: false,
             _keystroke_subscription: Some(keystroke_subscription),
+            _activation_subscription: None,
         }
     }
 
@@ -1150,6 +1152,26 @@ impl Render for AppView {
                     }
                 }
             }).detach();
+            // External MCP/CLI writes: poll `workspace_rev` every 2s, matching
+            // the Web store watch. Focus activation triggers an immediate check.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                    if this.update(cx, |view, _| {
+                        view.workspace.dispatch(Intent::CheckExternalChanges("poll".into()));
+                    }).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
+        if self._activation_subscription.is_none() {
+            let subscription = cx.observe_window_activation(window, |this, window, _cx| {
+                if window.is_window_active() {
+                    this.workspace.dispatch(Intent::CheckExternalChanges("window-focus".into()));
+                }
+            });
+            self._activation_subscription = Some(subscription);
         }
         let view = SideView::from(snap.view.as_str());
         let var_menu = self.compute_var_menu(window, cx, &snap);
@@ -1242,6 +1264,7 @@ impl Render for AppView {
                 window.focus(&this.focus_handle, cx);
             }))
             .child(topbar(&render_cx))
+            .child(widgets::conflict_bar(&render_cx))
             .child(
                 div().flex_1().min_h(px(0.)).flex()
                     .child(sidebar::rail(&render_cx))

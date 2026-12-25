@@ -10,7 +10,7 @@ use crate::scenario_tools::{
 };
 use crate::state::{DesktopSnapshot, Intent, OpenTab, SideView, Snapshot};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -129,6 +129,9 @@ pub struct WorkspaceSnapshot {
     /// Last workspace snapshot known to be on disk; used to detect external
     /// writes (MCP/CLI) before autosave overwrites them.
     pub disk_base: Option<Value>,
+    /// Last on-disk `workspace_rev` baseline used for CAS saves and external
+    /// change polling (window focus + 2s timer, matching the Web store).
+    pub workspace_rev: Option<i64>,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -195,6 +198,7 @@ impl Default for WorkspaceSnapshot {
             loading: true,
             load_error: None,
             disk_base: None,
+            workspace_rev: None,
         }
     }
 }
@@ -548,6 +552,375 @@ pub fn clamp_split_ratio(ratio: f32) -> f32 {
 /// loaded/saved base and differs from what we are about to write.
 pub fn detect_external_write(disk_base: Option<&Value>, disk: &Value, current: &Value) -> bool {
     disk_base.is_some_and(|base| base != disk) && disk != current
+}
+
+/// Result of comparing the on-disk `workspace_rev` with our baseline.
+/// Mirrors Web `decideExternalChange`:
+/// - `AdvanceBaseline`: our own untracked desktop save; move baseline forward.
+/// - `Reload`: external MCP/CLI write with no pending local edits; merge delta.
+/// - `Conflict`: external write while local edits are unsaved; ask the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalChangeDecision {
+    None,
+    AdvanceBaseline,
+    Reload,
+    Conflict,
+}
+
+pub fn decide_external_change(
+    disk_rev: Option<i64>,
+    disk_writer: &str,
+    baseline: Option<i64>,
+    has_pending_edits: bool,
+) -> ExternalChangeDecision {
+    let (Some(disk_rev), Some(baseline)) = (disk_rev, baseline) else {
+        return ExternalChangeDecision::None;
+    };
+    if disk_rev <= baseline {
+        return ExternalChangeDecision::None;
+    }
+    if disk_writer == "desktop" {
+        return ExternalChangeDecision::AdvanceBaseline;
+    }
+    if has_pending_edits {
+        ExternalChangeDecision::Conflict
+    } else {
+        ExternalChangeDecision::Reload
+    }
+}
+
+fn read_workspace_rev() -> Option<i64> {
+    crate::engine::workspace_rev()
+        .ok()
+        .and_then(|info| info.get("rev").and_then(Value::as_i64))
+}
+
+fn has_pending_edits(state: &WorkspaceSnapshot) -> bool {
+    state.disk_base.as_ref().is_some_and(|base| base != &state.snapshot)
+}
+
+fn simple_domain_key(domain: &str) -> Option<&'static str> {
+    match domain {
+        "environments" => Some("environments"),
+        "cases" => Some("cases"),
+        "scenarios" => Some("scenarios"),
+        "suites" => Some("suites"),
+        "docPages" => Some("docPages"),
+        "dataModels" => Some("dataModels"),
+        "scriptLibrary" => Some("scriptLibrary"),
+        "codeTemplates" => Some("codeTemplates"),
+        "dbConnections" => Some("dbConnections"),
+        "mcpServers" => Some("mcpServers"),
+        _ => None,
+    }
+}
+
+fn external_item_id(item: &Value) -> &str {
+    item.get("id").and_then(Value::as_str).unwrap_or("")
+}
+
+fn external_array<'a>(
+    arrays: &'a mut HashMap<String, Vec<Value>>,
+    snapshot: &Value,
+    domain: &str,
+) -> Option<&'a mut Vec<Value>> {
+    let key = simple_domain_key(domain)?;
+    if !arrays.contains_key(domain) {
+        let base = snapshot
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        arrays.insert(domain.to_string(), base);
+    }
+    arrays.get_mut(domain)
+}
+
+fn put_external_item(
+    array: &mut Vec<Value>,
+    item: Value,
+    position: usize,
+    id: &str,
+) -> bool {
+    if let Some(index) = array.iter().position(|row| external_item_id(row) == id) {
+        if index != position {
+            return false;
+        }
+        array[index] = item;
+        true
+    } else if position <= array.len() {
+        array.insert(position, item);
+        true
+    } else {
+        false
+    }
+}
+
+fn tombstone_domain(kind: &str) -> Option<&'static str> {
+    match kind {
+        "folder" => Some("collections"),
+        "request" => Some("requests"),
+        "environment" => Some("environments"),
+        "case" => Some("cases"),
+        "scenario" => Some("scenarios"),
+        "suite" => Some("suites"),
+        "docPage" => Some("docPages"),
+        "dataModel" => Some("dataModels"),
+        "scriptSnippet" => Some("scriptLibrary"),
+        "codeTemplate" => Some("codeTemplates"),
+        _ => None,
+    }
+}
+
+/// Merge a `workspace_delta` payload into a snapshot using the same
+/// position/parent consistency rules as Web `mergeExternalDelta`. Returning
+/// `None` means the caller must fall back to a full reload so entity order and
+/// references are rebuilt by the database.
+pub fn merge_external_delta(snapshot: &Value, delta: &Value) -> Option<Value> {
+    if delta.get("reset").and_then(Value::as_bool) == Some(true)
+        || delta.get("auxChanged").and_then(Value::as_bool) == Some(true)
+        || !snapshot.is_object()
+    {
+        return None;
+    }
+    let entries = delta.get("entries")?.as_array()?;
+    let mut arrays: HashMap<String, Vec<Value>> = HashMap::new();
+    arrays.insert(
+        "collections".into(),
+        snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default(),
+    );
+    arrays.insert(
+        "tombstones".into(),
+        snapshot.get("tombstones").and_then(Value::as_array).cloned().unwrap_or_default(),
+    );
+    let mut touched: HashSet<String> = HashSet::new();
+
+    for entry in entries {
+        let entry = entry.as_object()?;
+        let raw_domain = entry.get("domain").and_then(Value::as_str)?;
+        if entry.get("deleted").and_then(Value::as_bool) == Some(true) {
+            let tombstone = entry.get("tombstone")?.as_object()?;
+            let kind = tombstone.get("kind").and_then(Value::as_str)?;
+            let id = tombstone.get("id").and_then(Value::as_str)?;
+            let row = Value::Object(tombstone.clone());
+            let rows = arrays.get_mut("tombstones")?;
+            if let Some(index) = rows.iter().position(|existing| {
+                existing.get("kind").and_then(Value::as_str) == Some(kind)
+                    && existing.get("id").and_then(Value::as_str) == Some(id)
+            }) {
+                rows[index] = row;
+            } else {
+                rows.push(row);
+            }
+            touched.insert("tombstones".into());
+            let domain = if raw_domain.is_empty() {
+                tombstone_domain(kind)?
+            } else {
+                raw_domain
+            };
+            match domain {
+                "requests" => {
+                    let mut changed = false;
+                    for collection in arrays.get_mut("collections")? {
+                        if let Some(items) = collection.get_mut("items").and_then(Value::as_array_mut) {
+                            let before = items.len();
+                            items.retain(|item| external_item_id(item) != id);
+                            changed |= items.len() != before;
+                        }
+                    }
+                    if changed {
+                        touched.insert("collections".into());
+                    }
+                }
+                "collections" => {
+                    let collections = arrays.get_mut("collections")?;
+                    let before = collections.len();
+                    collections.retain(|collection| external_item_id(collection) != id);
+                    if collections.len() != before {
+                        touched.insert("collections".into());
+                    }
+                }
+                other => {
+                    let array = external_array(&mut arrays, snapshot, other)?;
+                    array.retain(|item| external_item_id(item) != id);
+                    touched.insert(other.to_string());
+                }
+            }
+            continue;
+        }
+
+        let item = entry.get("item")?.clone();
+        let id_owned = external_item_id(&item).to_string();
+        let id = id_owned.as_str();
+        if id.is_empty() {
+            return None;
+        }
+        match raw_domain {
+            "collections" => {
+                let existing = arrays
+                    .get("collections")?
+                    .iter()
+                    .position(|collection| external_item_id(collection) == id);
+                let position = match entry.get("position").and_then(Value::as_u64) {
+                    Some(value) => value as usize,
+                    None => existing.unwrap_or(arrays.get("collections")?.len()),
+                };
+                let collections = arrays.get_mut("collections")?;
+                if let Some(index) = existing {
+                    if index != position {
+                        return None;
+                    }
+                    let items = collections[index]
+                        .get("items")
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    let mut replacement = item;
+                    replacement.as_object_mut()?.insert("items".into(), items);
+                    collections[index] = replacement;
+                } else if !put_external_item(collections, item, position, id) {
+                    return None;
+                }
+                touched.insert("collections".into());
+            }
+            "requests" => {
+                let parent_id = entry
+                    .get("parentId")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())?;
+                let position = entry.get("position").and_then(Value::as_u64)? as usize;
+                let collections = arrays.get_mut("collections")?;
+                let moved = collections.iter().any(|collection| {
+                    external_item_id(collection) != parent_id
+                        && collection
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .is_some_and(|items| {
+                                items.iter().any(|row| external_item_id(row) == id)
+                            })
+                });
+                if moved {
+                    return None;
+                }
+                let target = collections
+                    .iter_mut()
+                    .find(|collection| external_item_id(collection) == parent_id)?;
+                let items = target.get_mut("items").and_then(Value::as_array_mut)?;
+                if !put_external_item(items, item, position, id) {
+                    return None;
+                }
+                if items
+                    .iter()
+                    .position(|row| external_item_id(row) == id)
+                    != Some(position)
+                {
+                    return None;
+                }
+                touched.insert("collections".into());
+            }
+            other => {
+                let array = external_array(&mut arrays, snapshot, other)?;
+                let position = match entry.get("position").and_then(Value::as_u64) {
+                    Some(value) => value as usize,
+                    None => array.len(),
+                };
+                if !put_external_item(array, item, position, id) {
+                    return None;
+                }
+                touched.insert(other.to_string());
+            }
+        }
+    }
+
+    if touched.is_empty() {
+        return Some(snapshot.clone());
+    }
+    let mut result = snapshot.clone();
+    let object = result.as_object_mut()?;
+    for domain in touched {
+        if domain == "requests" {
+            continue;
+        }
+        if domain == "collections" || domain == "tombstones" {
+            let array = arrays.remove(&domain).unwrap_or_default();
+            object.insert(domain, Value::Array(array));
+        } else if let Some(key) = simple_domain_key(&domain) {
+            let array = arrays.remove(&domain).unwrap_or_default();
+            object.insert(key.to_string(), Value::Array(array));
+        }
+    }
+    Some(result)
+}
+
+fn apply_external_reload(
+    state: &mut WorkspaceSnapshot,
+    snapshot: Value,
+    revision: i64,
+) {
+    state.snapshot = snapshot;
+    ensure_arrays(&mut state.snapshot);
+    if state.snapshot.get("mockRules").and_then(Value::as_array).is_none() {
+        state.snapshot["mockRules"] = json!([]);
+    }
+    state.workspace_rev = Some(revision);
+    state.disk_base = Some(state.snapshot.clone());
+    state.conflict = None;
+    state.error = None;
+    recompute_preview(state);
+}
+
+fn check_external_changes(state: &mut WorkspaceSnapshot) {
+    if state.loading || state.load_error.is_some() || state.conflict.is_some() {
+        return;
+    }
+    let Some(baseline) = state.workspace_rev else { return };
+    let Ok(info) = crate::engine::workspace_rev() else { return };
+    let disk_rev = info.get("rev").and_then(Value::as_i64);
+    let writer = info.get("writer").and_then(Value::as_str).unwrap_or("");
+    match decide_external_change(disk_rev, writer, Some(baseline), has_pending_edits(state)) {
+        ExternalChangeDecision::None => {}
+        ExternalChangeDecision::AdvanceBaseline => {
+            if let Some(rev) = disk_rev {
+                state.workspace_rev = Some(rev);
+            }
+        }
+        ExternalChangeDecision::Conflict => {
+            state.conflict = Some("检测到 MCP / CLI 写入了新数据，但本地还有未保存的编辑。点「刷新（保留外部改动）」加载最新用例，或「备份并覆盖」保留当前编辑。".into());
+            state.error = None;
+            push_log(state, "检测到外部写入，自动保存已暂停；请在冲突合并中选择保留本地或采用外部版本");
+            toast(state, "warn", "检测到外部写入（MCP / CLI），自动保存已暂停");
+        }
+        ExternalChangeDecision::Reload => {
+            let mut merged_done = false;
+            if let Ok(delta) = crate::engine::workspace_delta(baseline) {
+                let reset = delta.get("reset").and_then(Value::as_bool) == Some(true);
+                let delta_rev = delta.get("rev").and_then(Value::as_i64);
+                let has_entries = delta
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .is_some_and(|entries| !entries.is_empty());
+                if !reset
+                    && delta_rev.is_some_and(|rev| rev > baseline)
+                    && has_entries
+                    && !has_pending_edits(state)
+                    && let Some(rev) = delta_rev
+                    && let Some(merged) = merge_external_delta(&state.snapshot, &delta)
+                {
+                    apply_external_reload(state, merged, rev);
+                    merged_done = true;
+                }
+            }
+            if merged_done {
+                return;
+            }
+            if let Ok(snapshot) = crate::engine::load_workspace() {
+                if has_pending_edits(state) {
+                    return;
+                }
+                let rev = read_workspace_rev().or(disk_rev).unwrap_or(baseline);
+                apply_external_reload(state, snapshot, rev);
+            }
+        }
+    }
 }
 
 pub fn split_ratio_of(first: f32, total: f32) -> f32 {
@@ -4049,6 +4422,7 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
                     Ok(snapshot) => {
                         state.snapshot = snapshot;
                         state.disk_base = Some(state.snapshot.clone());
+                        state.workspace_rev = read_workspace_rev();
                         state.tabs.clear();
                         state.tab_drafts.clear();
                         state.active_tab = None;
@@ -4689,6 +5063,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     ensure_arrays(&mut state.snapshot);
                 }
             }
+            state.workspace_rev = if state.load_error.is_none() { read_workspace_rev() } else { None };
             state.loading = false;
             apply_project_state(&mut state);
             state.history_stats = crate::engine::history_stats().ok();
@@ -4710,6 +5085,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 state.error = Some(message);
             } else {
                 state.disk_base = Some(state.snapshot.clone());
+                state.workspace_rev = read_workspace_rev();
                 state_toast_and_log(&mut state, "ok", "工作区已保存");
             }
             persist = false;
@@ -5305,10 +5681,24 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             match choice.as_str() {
                 "local" => {
                     let snapshot = state.snapshot.clone();
-                    match crate::engine::save_workspace(&snapshot) {
-                        Ok(()) => {
+                    let saved = crate::engine::backup_workspace("before-force-overwrite")
+                        .and_then(|_| {
+                            crate::engine::save_workspace_checked(
+                                &snapshot,
+                                state.workspace_rev,
+                                true,
+                            )
+                        });
+                    match saved {
+                        Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
+                            state.workspace_rev = Some(rev.rev);
                             state.disk_base = Some(snapshot);
                             state_toast_and_log(&mut state, "ok", "已保留本地草稿并覆盖外部写入");
+                        }
+                        Ok(reqora_lib::storage::SaveResult::Conflict(_)) => {
+                            let message = "工作区已被外部写入修改，强制保存未完成".to_string();
+                            state.error = Some(message.clone());
+                            toast(&mut state, "error", format!("保存失败: {message}"));
                         }
                         Err(error) => {
                             let message = crate::redact::redact_free_text(&error);
@@ -5322,6 +5712,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                         state.snapshot = snapshot;
                         ensure_arrays(&mut state.snapshot);
                         state.disk_base = Some(state.snapshot.clone());
+                        state.workspace_rev = read_workspace_rev();
                         recompute_preview(&mut state);
                         state_toast_and_log(&mut state, "ok", "已采用外部版本");
                     }
@@ -5332,6 +5723,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 },
                 other => state_toast_and_log(&mut state, "ok", format!("冲突已按 {other} 处理")),
             }
+        }
+        Intent::CheckExternalChanges(_reason) => {
+            persist = false;
+            check_external_changes(&mut state);
         }
         Intent::ApplyTemplate(template) => {
             apply_template(&mut state, &template);
@@ -5506,21 +5901,23 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
     }
     if persist && state.snapshot != before && state.conflict.is_none() {
         let snapshot = state.snapshot.clone();
-        let external = match crate::engine::load_workspace() {
-            Ok(disk) => detect_external_write(state.disk_base.as_ref(), &disk, &snapshot),
-            Err(_) => false,
-        };
-        if external {
-            state.conflict = Some("检测到外部写入（MCP / CLI），自动保存已暂停".into());
-            push_log(&mut state, "检测到外部写入，自动保存已暂停；请在冲突合并中选择保留本地或采用外部版本");
-            toast(&mut state, "warn", "检测到外部写入（MCP / CLI），自动保存已暂停");
-        } else if let Err(error) = crate::engine::save_workspace(&snapshot) {
-            let message = crate::redact::redact_free_text(&error);
-            state.error = Some(message.clone());
-            push_log(&mut state, format!("工作区保存失败: {message}"));
-            toast(&mut state, "error", format!("工作区保存失败: {message}"));
-        } else {
-            state.disk_base = Some(snapshot);
+        match crate::engine::save_workspace_checked(&snapshot, state.workspace_rev, false) {
+            Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
+                state.workspace_rev = Some(rev.rev);
+                state.disk_base = Some(snapshot);
+            }
+            Ok(reqora_lib::storage::SaveResult::Conflict(_)) => {
+                state.conflict = Some("检测到 MCP / CLI 写入了新数据，但本地还有未保存的编辑。点「刷新（保留外部改动）」加载最新用例，或「备份并覆盖」保留当前编辑。".into());
+                state.error = None;
+                push_log(&mut state, "检测到外部写入，自动保存已暂停；请在冲突合并中选择保留本地或采用外部版本");
+                toast(&mut state, "warn", "检测到外部写入（MCP / CLI），自动保存已暂停");
+            }
+            Err(error) => {
+                let message = crate::redact::redact_free_text(&error);
+                state.error = Some(message.clone());
+                push_log(&mut state, format!("工作区保存失败: {message}"));
+                toast(&mut state, "error", format!("工作区保存失败: {message}"));
+            }
         }
     }
     state
@@ -6659,6 +7056,138 @@ mod visual_p1_tests {
         state = smol::block_on(apply(3, state, Intent::ToggleSplitLayout));
         assert!(state.stacked);
         assert_eq!(state.snapshot["settings"]["splitStacked"], json!(true));
+    }
+
+    #[test]
+    fn external_change_decision_matches_web_rev_baseline_semantics() {
+        assert_eq!(decide_external_change(None, "mcp", Some(1), false), ExternalChangeDecision::None);
+        assert_eq!(decide_external_change(Some(2), "mcp", None, false), ExternalChangeDecision::None);
+        assert_eq!(decide_external_change(Some(1), "mcp", Some(1), false), ExternalChangeDecision::None);
+        assert_eq!(decide_external_change(Some(1), "desktop", Some(2), false), ExternalChangeDecision::None);
+        assert_eq!(decide_external_change(Some(3), "desktop", Some(2), true), ExternalChangeDecision::AdvanceBaseline);
+        assert_eq!(decide_external_change(Some(3), "mcp", Some(2), true), ExternalChangeDecision::Conflict);
+        assert_eq!(decide_external_change(Some(3), "cli", Some(2), false), ExternalChangeDecision::Reload);
+    }
+
+    #[test]
+    fn external_delta_merge_updates_collections_requests_and_simple_domains() {
+        let snapshot = json!({
+            "version": 1,
+            "collections": [
+                { "id": "c1", "name": "One", "items": [
+                    { "id": "r1", "name": "old", "method": "GET", "url": "https://a.test" },
+                    { "id": "r2", "name": "stay", "method": "GET", "url": "https://b.test" }
+                ]},
+                { "id": "c2", "name": "Two", "items": [] }
+            ],
+            "cases": [{ "id": "k1", "name": "old case" }],
+            "environments": [], "tombstones": []
+        });
+        let delta = json!({
+            "rev": 9, "writer": "mcp", "auxChanged": false,
+            "entries": [
+                { "domain": "collections", "position": 0, "item": { "id": "c1", "name": "Renamed", "items": [] } },
+                { "domain": "requests", "position": 0, "parentId": "c1",
+                  "item": { "id": "r3", "name": "new", "method": "POST", "url": "https://c.test" } },
+                { "domain": "requests", "position": 1, "parentId": "c1",
+                  "item": { "id": "r1", "name": "edited", "method": "PUT", "url": "https://a.test/2" } },
+                { "domain": "requests", "position": 0, "parentId": "c2",
+                  "item": { "id": "r4", "name": "other", "method": "GET", "url": "https://d.test" } },
+                { "domain": "cases", "position": 1, "item": { "id": "k2", "name": "new case" } },
+                { "domain": "cases", "deleted": true, "tombstone": { "kind": "case", "id": "k1", "updatedAt": 7 } },
+                { "domain": "environments", "deleted": true, "tombstone": { "kind": "environment", "id": "e1", "updatedAt": 8 } }
+            ]
+        });
+        let merged = merge_external_delta(&snapshot, &delta).expect("delta should merge cleanly");
+        assert_eq!(merged["collections"][0]["name"], json!("Renamed"));
+        let c1_items = merged["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(c1_items.len(), 3);
+        assert_eq!(c1_items[0]["id"], json!("r3"));
+        assert_eq!(c1_items[1]["name"], json!("edited"));
+        assert_eq!(c1_items[2]["id"], json!("r2"));
+        assert_eq!(merged["collections"][1]["items"][0]["id"], json!("r4"));
+        let cases = merged["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["id"], json!("k2"));
+        let tombstones = merged["tombstones"].as_array().unwrap();
+        assert_eq!(tombstones.len(), 2);
+        assert!(tombstones.iter().any(|row| row["kind"] == json!("case") && row["id"] == json!("k1")));
+        assert!(tombstones.iter().any(|row| row["kind"] == json!("environment") && row["id"] == json!("e1")));
+    }
+
+    #[test]
+    fn external_delta_merge_rejects_auxiliary_drift_and_malformed_entries() {
+        let snapshot = json!({
+            "version": 1,
+            "collections": [
+                { "id": "c1", "name": "One", "items": [
+                    { "id": "r1", "name": "old", "method": "GET", "url": "https://a.test" }
+                ]},
+                { "id": "c2", "name": "Two", "items": [] }
+            ],
+            "cases": []
+        });
+        let base = |entry: Value| json!({ "rev": 2, "entries": [entry] });
+        assert!(merge_external_delta(&snapshot, &json!({ "reset": true, "entries": [] })).is_none());
+        assert!(merge_external_delta(&snapshot, &json!({ "auxChanged": true, "entries": [] })).is_none());
+        assert!(merge_external_delta(&snapshot, &base(json!({ "domain": "mystery", "item": { "id": "x" } }))).is_none());
+        assert!(merge_external_delta(&snapshot, &base(json!({
+            "domain": "collections", "position": 1, "item": { "id": "c1", "name": "Drift", "items": [] }
+        }))).is_none());
+        assert!(merge_external_delta(&snapshot, &base(json!({
+            "domain": "requests", "position": 0, "parentId": "missing",
+            "item": { "id": "r2", "name": "orphan" }
+        }))).is_none());
+        assert!(merge_external_delta(&snapshot, &base(json!({
+            "domain": "requests", "parentId": "c1", "item": { "id": "r2", "name": "no position" }
+        }))).is_none());
+        assert!(merge_external_delta(&snapshot, &base(json!({
+            "domain": "requests", "position": 0, "parentId": "c2",
+            "item": { "id": "r1", "name": "moved" }
+        }))).is_none());
+        assert!(merge_external_delta(&snapshot, &base(json!({
+            "domain": "cases", "position": 0, "item": { "id": "k1" }
+        }))).is_some());
+    }
+
+    #[test]
+    fn external_reload_helper_preserves_editor_state_and_advances_baseline() {
+        let mut state = WorkspaceSnapshot {
+            loading: false,
+            workspace_rev: Some(2),
+            error: Some("old error".into()),
+            conflict: Some("old conflict".into()),
+            draft: json!({ "id": "r9", "name": "Local draft", "url": "{{host}}/x" }),
+            ..WorkspaceSnapshot::default()
+        };
+        state.tabs.push(OpenTab {
+            id: "r9".into(), kind: "request".into(), name: "Local draft".into(),
+            method: "GET".into(), dirty: true, frozen: false,
+        });
+        state.active_tab = Some("r9".into());
+        let disk = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "External", "items": [] }],
+            "environments": [], "settings": {}
+        });
+        apply_external_reload(&mut state, disk, 7);
+        assert_eq!(state.workspace_rev, Some(7));
+        assert_eq!(state.snapshot["collections"][0]["name"], json!("External"));
+        assert_eq!(state.disk_base, Some(state.snapshot.clone()));
+        assert_eq!(state.draft["name"], json!("Local draft"));
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.active_tab.as_deref(), Some("r9"));
+        assert!(state.conflict.is_none());
+        assert!(state.error.is_none());
+        assert!(state.snapshot.get("cases").is_some());
+    }
+
+    #[test]
+    fn external_check_is_noop_without_loaded_baseline() {
+        let mut state = WorkspaceSnapshot { loading: false, ..WorkspaceSnapshot::default() };
+        check_external_changes(&mut state);
+        assert!(state.conflict.is_none());
+        assert!(state.workspace_rev.is_none());
     }
 
     #[test]

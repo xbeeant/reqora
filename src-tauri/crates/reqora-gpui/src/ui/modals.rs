@@ -1215,8 +1215,8 @@ fn conflict_merge_body(cx: &Cx<'_>) -> Div {
         .child(label(detail, 11., p.ink_soft));
     if has_conflict {
         col = col.child(div().flex().items_center().gap(px(6.))
-            .child(button(cx, "conflict-learned-local", "保留本地草稿并继续保存", || Intent::ResolveConflict("local".into())))
-            .child(button(cx, "conflict-learned-remote", "放弃本地并采用外部版本", || Intent::ResolveConflict("remote".into()))));
+            .child(button(cx, "conflict-learned-remote", "刷新（保留外部改动）", || Intent::ResolveConflict("remote".into())))
+            .child(button(cx, "conflict-learned-local", "备份并覆盖", || Intent::ResolveConflict("local".into()))));
     }
     col.child(row_actions(cx, div()))
 }

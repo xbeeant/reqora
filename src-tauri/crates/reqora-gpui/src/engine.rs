@@ -156,6 +156,44 @@ pub fn save_workspace(snapshot: &Value) -> Result<(), String> {
     store.save(snapshot).map_err(|error| error.to_string())
 }
 
+/// Current on-disk workspace revision (`WorkspaceRev` JSON: rev, writer, updatedAt).
+pub fn workspace_rev() -> Result<Value, String> {
+    let rt = runtime()?;
+    let store = rt.store.read().map_err(|_| "工作区存储锁不可用".to_string())?;
+    let rev = store.workspace_rev().map_err(|error| error.to_string())?;
+    serde_json::to_value(rev).map_err(|error| error.to_string())
+}
+
+/// Incremental entities changed since `from_rev` (Web `load_workspace_delta`).
+pub fn workspace_delta(from_rev: i64) -> Result<Value, String> {
+    let rt = runtime()?;
+    let store = rt.store.read().map_err(|_| "工作区存储锁不可用".to_string())?;
+    store.workspace_delta(from_rev).map_err(|error| error.to_string())
+}
+
+/// Optimistic-lock snapshot save (Web `save_workspace` expectedRev/force).
+pub fn save_workspace_checked(
+    snapshot: &Value,
+    expected_rev: Option<i64>,
+    force: bool,
+) -> Result<reqora_lib::storage::SaveResult, String> {
+    let rt = runtime()?;
+    let store = rt.store.read().map_err(|_| "工作区存储锁不可用".to_string())?;
+    store
+        .save_checked(snapshot, expected_rev, force)
+        .map_err(|error| error.to_string())
+}
+
+/// Snapshot the current on-disk workspace before a forced overwrite.
+pub fn backup_workspace(reason: &str) -> Result<String, String> {
+    let rt = runtime()?;
+    let store = rt.store.read().map_err(|_| "工作区存储锁不可用".to_string())?;
+    store
+        .backup(reason)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| error.to_string())
+}
+
 /// Active project id from the registry (`default` on a fresh install).
 pub fn active_project_id() -> String {
     runtime()

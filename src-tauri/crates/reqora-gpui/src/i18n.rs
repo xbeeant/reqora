@@ -359,6 +359,14 @@ mod tests {
         assert_eq!(localize_text("设置…"), "Settings…");
         assert_eq!(localize_text("随机中文姓名"), "Random Chinese name");
         assert_eq!(localize_text("工作区已保存"), "Workspace saved");
+        assert_eq!(
+            localize_text("工作区已被外部写入修改，强制保存未完成"),
+            "Workspace was modified by an external write; the forced save did not complete"
+        );
+        assert_eq!(
+            localize_text("刷新（保留外部改动）"),
+            "Reload (keep external changes)"
+        );
         assert_eq!(localize_text("https://api.test"), "https://api.test");
         assert_eq!(localize_text("自定义项目名"), "自定义项目名");
         set_lang(Lang::Zh);

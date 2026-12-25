@@ -498,6 +498,27 @@ pub fn toast_bar(cx: &Cx<'_>) -> AnyElement {
     )
 }
 
+/// Conflict banner pinned under the top bar while autosave is paused after an
+/// external MCP/CLI write. Buttons match Web `resolveWorkspaceConflict`:
+/// reload keeps the external version, overwrite backs up then forces local.
+pub fn conflict_bar(cx: &Cx<'_>) -> AnyElement {
+    let Some(detail) = cx.snap.conflict.clone() else { return div().into_any_element() };
+    let p = palette(cx.mode);
+    div().flex_shrink_0().flex().items_center().gap(px(10.)).px(px(12.)).py(px(7.))
+        .bg(p.warn_soft).border_b_1().border_color(p.warn)
+        .child(icon(IconName::TriangleAlert, 14., p.warn))
+        .child(div().flex().flex_col().gap(px(1.)).min_w(px(0.)).flex_1()
+            .child(label("检测到外部写入（MCP / CLI），自动保存已暂停", 11., p.warn))
+            .child(wrap(detail, 10., p.ink_soft)))
+        .child(button(cx, "conflict-bar-reload", "刷新（保留外部改动）", || {
+            Intent::ResolveConflict("remote".into())
+        }))
+        .child(button(cx, "conflict-bar-overwrite", "备份并覆盖", || {
+            Intent::ResolveConflict("local".into())
+        }))
+        .into_any_element()
+}
+
 pub fn kbd(text: &str, p: &Palette) -> Div {
     div().px(px(5.)).py(px(1.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface_muted)
         .child(label(text, 9.5, p.ink_faint))
