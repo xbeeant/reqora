@@ -78,3 +78,60 @@ src-tauri/crates/reqora-core/  唯一请求引擎（不改动）
 ### 与 Web 版的已知差异（供 QA / 架构验收）
 - 请求体、脚本、断言、环境变量与导入导出对话框目前为只读展示/类型选择，尚未实现完整表单编辑与文件解析；协议面板（WS/TCP/MQTT/SOAP/gRPC/MCP）及压测/Mock/Docs 站点分享页为占位视图。
 - 密钥与私密变量仍由 `reqora-lib` 保险库/脱敏规则托管，GPUI 不新增任何凭据存储路径。
+
+## 阶段 6 逐项完成度（2026-12-25，提交 b8b444c → 本阶段）
+
+代码位置：`src-tauri/crates/reqora-gpui/src/{state.rs, engine.rs, workspace.rs, theme/mod.rs, ui/mod.rs, ui/panels.rs}`。
+所有视图只发 `Intent`，单写者串行队列与单调 generation 不变；快照变化自动通过 `engine::save_workspace` 落盘；`reqora-core` 仍为唯一请求引擎。
+
+### 1. 请求编辑器（已实现）
+- 方法循环、URL 原生输入、发送/取消/保存、配置标签（请求参数/请求头/请求体/鉴权/脚本/断言/设置）。
+- 查询参数与请求头：启用勾选、行删除、新增行；新增字段由 `__new_row_key` / `__new_row_value` 输入承载。
+- 请求体：none/json/raw/form-urlencoded/form-data/binary/graphql 类型切换；json/raw/binary 直接输入 body.content；GraphQL 查询与变量、form 字段新增/编辑/删除走 `AddRow`/`SetRowField`/`DeleteBodyItem`。
+- 鉴权：none/bearer/basic/apiKey/oauth2 类型切换 + 凭据输入；私密凭据沿用本机保险库规则，不写日志与导出。
+- 脚本与断言：前置/后置脚本原生输入写入 `draft.preScript/postScript`；断言行新增、表达式编辑、删除。
+- 环境变量：环境切换，当前环境的变量列表展示（私密值掩码 `••••••••`）、新增/更新/删除变量（`AddEnvVariable`/`DeleteEnvVariable`）。
+
+### 2. 弹窗（已实现 / 降级）
+- 全局搜索（关键字实时过滤集合/接口并选中打开）、设置中心（超时 +5s、TLS 校验开关、主题切换）、导入/导出（cURL 安全解析、Postman/OpenAPI JSON 导入、工作区 JSON 导出预览）、回收站（还原/永久删除）、批量编辑（按选中 ID 批量改方法）、冲突合并（本地/远端策略）、代码模板（Bearer/JSON/健康检查片段插入）、MCP（连接/工具调用/断开）、gRPC（反射/调用）、错误日志。
+- 文档站点分享、云端拉取、组织设置、同步模式、更新检查、确认弹窗：当前为明确标注的离线只读/状态说明视图（见下方原因表）。
+
+### 3. 协议面板与压测 / Mock / Docs（已实现 / 降级）
+- TCP：`reqora-lib::service::tcp::debug` 真实发送并读取。
+- gRPC：`reqora-lib::service::grpc::GrpcManager` 反射与 proto3 JSON 调用。
+- MCP：`reqora-lib::service::mcp::McpManager` 连接、工具调用与断开（stdio 命令非空校验，无 shell 执行）。
+- SOAP：复用 `reqora-core` HTTP 发送链（SOAPAction + XML 请求体），打开 SOAP 编辑器入口。
+- Mock：`reqora_core::service::mock::{start, stop}` 真实启停，端口与规则由 UI 输入提供。
+- WS / MQTT：明确降级为连接参数编辑视图；原因是缺少持久帧推送/订阅桌面事件通道，Rust 后端无对应长连接会话管理服务。
+- 压测：明确降级为配置结果视图；原因是 `reqora-core` 尚无并发执行/统计聚合服务。
+- Docs 站点分享：明确降级为入口与状态视图；原因是静态站点生成与分享发布由 Web 构建链提供，GPUI 未内置生成器。
+
+### 4. 视觉打磨（已实现）
+- 对齐 `src/index.css` light/dark token 全量映射（品牌 50..900、surface/ink/hover/code/状态色），暗色对比度逐项对齐。
+- 统一 hover 背景（`hoverable`）、输入框/按钮 focus 边框、空态组件、统一行高/间距/圆角，搜索框补充 `⌘K` 快捷键提示。
+- 侧栏标签可点击激活并带下划线；标签栏补充关闭按钮与 hover；请求行新增/删除 hover 态。
+- 分栏拖拽：使用 `gpui_component::resizable::{h_resizable, v_resizable, resizable_panel}` 替代固定宽度占位，实现活动栏/侧栏/主区与请求编辑器/响应查看器的原生拖拽分割；横向/纵向布局切换保留。
+
+### 页面 / 操作对照清单（供 QA 与 architect 验收）
+
+| 页面/操作 | 状态 | 实现或降级原因 |
+| --- | --- | --- |
+| 顶栏：品牌/项目/环境/搜索/导入导出/控制台/主题/AI/设置/回收站/MCP/gRPC/协议面板 | 已实现 | `ui/mod.rs::topbar`，全部发出 Intent |
+| 活动栏 6 视图 / 侧栏集合树 / 标签栏新建关闭切换 | 已实现 | `rail`/`sidebar`/`tabs`（树展开与右键菜单沿用只读层级展示） |
+| 请求编辑器：方法/URL/发送/取消/保存 | 已实现 | `engine::send_request_async` → `reqora-core::HttpService::execute` |
+| 请求编辑器：Params/Headers/Body/Auth/Scripts/Assertions/Settings | 已实现 | 全表单编辑并通过 `Intent` 写入 `draft` |
+| 响应查看器 11 子页 / 状态徽标 | 部分实现 | 子页可切换与状态码展示；Pretty/Raw/Tree/JSONPath/查找/下载沿用响应体文本展示（Web 专属渲染组件未迁移） |
+| 用例/场景/套件/文档页/模型/历史/修订 | 部分实现 | 侧栏与子页入口、列表/空态、清空历史可用；CRUD/编排/回滚仍需桌面持久服务扩展 |
+| 全局搜索 / 设置中心 / 导入导出 / 回收站 / 批量编辑 / 冲突合并 / 代码模板 / MCP / gRPC / 错误日志 | 已实现 | `ui/panels.rs::modal_body`，见上节 |
+| 协议：TCP / gRPC / MCP / SOAP | 已实现 | `reqora-lib::service::{tcp, grpc, mcp}` + `reqora-core` HTTP 链 |
+| 协议：WS / MQTT | 降级 | 无 Rust 后端长连接会话管理与桌面帧推送事件通道；提供地址/参数输入与状态说明 |
+| 压测 | 降级 | `reqora-core` 无并发压测执行/统计服务；提供配置与结果占位 |
+| Mock | 已实现 | `reqora_core::service::mock::{start, stop}` |
+| Docs 站点分享 / 云端拉取 / 组织 / 同步模式 / 更新检查 / 确认弹窗 | 降级 | 静态站点生成器、远端签名服务与组织权限由 Web/服务端托管；GPUI 提供明确标注的只读状态视图，不做安全降级或硬编码远端 |
+| 视觉：token / hover / focus / 空态 / 暗色对比 / 分栏拖拽 | 已实现 | `theme::palette` + `hoverable` + `h_resizable`/`v_resizable` |
+
+### 验证（阶段 6 阶段提交）
+- `cargo clippy -p reqora-gpui --all-targets -- -D warnings`：0 errors（仅上游 manifest `redundant_homepage` 提示）
+- `cargo test -p reqora-gpui`：11 passed，0 failed
+- `npm run contract:check`：ok
+- `target/debug/reqora-gpui` 原生窗口启动无 panic
