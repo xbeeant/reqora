@@ -390,7 +390,7 @@ pub fn modal_body(cx: &Cx<'_>, modal: Modal) -> Div {
         }
         Modal::Mcp => div().flex_1().flex().flex_col().gap(px(7.))
             .child(dialog_input(cx, "modal.mcp.name", "服务器名称", "local"))
-            .child(dialog_input(cx, "modal.mcp.url", "HTTP URL", "http://127.0.0.1:3000/mcp"))
+            .child(dialog_input(cx, "modal.mcp.url", "HTTP URL", "http://<host>/mcp"))
             .child(dialog_input(cx, "modal.mcp.command", "stdio 命令", "留空则使用 http"))
             .child(div().flex().gap(px(6.))
                 .child(action_chip(cx, "mcp-connect", "连接", {
@@ -411,7 +411,7 @@ pub fn modal_body(cx: &Cx<'_>, modal: Modal) -> Div {
                 })))
             .child(result_box(cx)),
         Modal::Grpc => div().flex_1().flex().flex_col().gap(px(7.))
-            .child(dialog_input(cx, "modal.grpc.address", "地址 (host:port)", "127.0.0.1:50051"))
+            .child(dialog_input(cx, "modal.grpc.address", "地址 (host:port)", "<host>:<port>"))
             .child(div().flex().gap(px(6.))
                 .child(action_chip(cx, "grpc-reflect", "反射服务", {
                     let address = f("modal.grpc.address");
@@ -508,7 +508,7 @@ pub fn protocol_panel(cx: &Cx<'_>) -> Div {
     let active = cx.snap.modal_fields.get("protocol").map(String::as_str).unwrap_or("tcp");
     let body = match active {
         "tcp" => div().flex_1().flex().flex_col().gap(px(6.))
-            .child(dialog_input(cx, "modal.tcp.address", "地址", "127.0.0.1:9000"))
+            .child(dialog_input(cx, "modal.tcp.address", "地址", "<host>:<port>"))
             .child(dialog_input(cx, "modal.tcp.payload", "发送内容", "PING"))
             .child(action_chip(cx, "tcp-send", "发送并读取", {
                 let address = cx.snap.modal_fields.get("modal.tcp.address").cloned().unwrap_or_default();
@@ -529,7 +529,7 @@ pub fn protocol_panel(cx: &Cx<'_>) -> Div {
             .child(action_chip(cx, "soap-edit", "打开 SOAP 请求编辑器", || Intent::SetDetailTab(DetailTab::Debug))),
         "ws" | "mqtt" => div().flex_1().flex().flex_col().gap(px(6.))
             .child(label("降级视图：持久会话的帧推送/订阅需桌面事件通道，GPUI 暂提供连接参数与状态编辑", 10.5, p.ink_faint))
-            .child(dialog_input(cx, "modal.tcp.address", "服务端地址", "ws://127.0.0.1:8080")),
+            .child(dialog_input(cx, "modal.tcp.address", "服务端地址", "ws://<host>")),
         _ => div(),
     };
     div().flex_1().min_h(px(0.)).flex().flex_col().gap(px(8.)).p(px(10.))

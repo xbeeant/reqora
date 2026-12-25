@@ -721,8 +721,6 @@ impl AppView {
             });
             _input_subscriptions.push(sub);
             let placeholder = if *id == "modal.import" { "粘贴 Postman / OpenAPI JSON 或 cURL 命令" }
-                else if *id == "modal.mcp.url" { "http://127.0.0.1:3000/mcp" }
-                else if *id == "modal.grpc.address" { "127.0.0.1:50051" }
                 else if *id == "modal.search" { "搜索集合、接口、用例" }
                 else { "" };
             state.update(cx, |st, cx| {
@@ -762,7 +760,7 @@ impl AppView {
             _input_subscriptions.push(sub);
             dynamic_inputs.insert(id.to_string(), state);
         }
-        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/api"));
+        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入请求 URL"));
         dynamic_inputs.insert("url-input".to_string(), url_input.clone());
         let _url_subscription = cx.subscribe(&url_input, move |_this, input, event: &InputEvent, _cx| {
             if matches!(event, InputEvent::PressEnter { .. }) || matches!(event, InputEvent::Change) {
