@@ -611,18 +611,27 @@ pub fn statusbar(cx: &Cx<'_>) -> Div {
     let project = cx.snap.project.get("title").and_then(Value::as_str)
         .or_else(|| cx.snap.project.get("name").and_then(Value::as_str))
         .unwrap_or("默认项目");
-    let state_text = if cx.snap.is_sending { "发送中…" } else if cx.snap.error.is_some() { "存在错误" } else { "就绪" };
+    let status_text = if cx.snap.is_sending { "发送中…" } else if cx.snap.error.is_some() { "存在错误" } else { "本机就绪" };
+    let state_text = if cx.snap.lang == "en" {
+        match status_text {
+            "发送中…" => "Sending…", "存在错误" => "Error", _ => "Local ready",
+        }
+    } else { status_text };
     let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[5] } else { p.ok };
+    let protocol = cx.snap.draft.get("protocol").and_then(Value::as_str).unwrap_or("http").to_uppercase();
+    let method = cx.snap.draft.get("method").and_then(Value::as_str).unwrap_or("GET");
+    let shortcuts = if cx.snap.lang == "en" {
+        "⌘↩ Send · ⌘S Save · ⌘K Search · ⌘` Console · ⌘W Close"
+    } else { "⌘↩ 发送 · ⌘S 保存 · ⌘K 搜索 · ⌘` 控制台 · ⌘W 关闭" };
     div().h(px(26.)).flex_shrink_0().flex().items_center().gap(px(12.)).px(px(12.))
         .border_t_1().border_color(p.border).bg(p.surface)
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color))
         .child(widgets::label(state_text, 9.5, state_color))
+        .child(widgets::label(format!("{protocol} {method}"), 9.5, p.brand[5]))
         .child(widgets::label(format!("项目 {project}"), 9.5, p.ink_faint))
         .child(widgets::label(format!("reqora-core v{version}"), 9.5, p.ink_faint))
         .child(widgets::label(format!("主题 {}", cx.mode.as_str()), 9.5, p.ink_faint))
-        .child(div().ml_auto().child(widgets::label(
-            if cx.snap.lang == "en" { "⌘↩ Send · ⌘S Save · ⌘K Search · ⌘` Console · ⌘W Close" } else { "⌘↩ 发送 · ⌘S 保存 · ⌘K 搜索 · ⌘` 控制台 · ⌘W 关闭" },
-            9.5, p.ink_faint)))
+        .child(div().ml_auto().child(widgets::label(shortcuts, 9.5, p.ink_faint)))
 }
 
 // ---------------------------------------------------------------------------
