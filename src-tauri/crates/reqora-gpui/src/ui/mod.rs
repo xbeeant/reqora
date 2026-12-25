@@ -10,6 +10,8 @@ use crate::state::{DetailTab, EditorTab, Intent, ResponseTab, SideView};
 use crate::theme::{ThemeMode, method_color, palette};
 use crate::workspace::WorkspaceSnapshot;
 
+pub mod panels;
+
 actions!(reqora_gpui, [SendRequest, SaveRequest, CancelSend, ToggleConsole, ToggleTheme]);
 
 
@@ -284,22 +286,31 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                 variables: Default::default(), timeout_secs: None, follow_redirects: None,
                 verify_tls: None, proxy_url: None, use_cookies: None, http_version: None,
             });
+        let rows = |key: &str| -> Vec<serde_json::Value> {
+            draft.get(key).and_then(serde_json::Value::as_array).cloned().unwrap_or_default()
+        };
         Intent::SendRequest(Box::new(crate::state::WireRequestSpec {
             id: spec.id, name: spec.name, method: spec.method, url: spec.url,
-            headers: Vec::new(), query: Vec::new(),
-            body: serde_json::Value::Null, auth: serde_json::Value::Null,
+            headers: rows("headers"), query: rows("query"),
+            body: draft.get("body").cloned().unwrap_or(serde_json::Value::Null),
+            auth: draft.get("auth").cloned().unwrap_or(serde_json::Value::Null),
             variables: spec.variables, timeout_secs: spec.timeout_secs,
             follow_redirects: spec.follow_redirects, verify_tls: spec.verify_tls,
             proxy_url: spec.proxy_url, use_cookies: spec.use_cookies,
             http_version: spec.http_version,
         }))
     });
-    let mut send = if cx.snap.is_sending {
-        Button::new("editor-cancel").label("取消").danger()
+    let send = if cx.snap.is_sending {
+        let mut b = Button::new("editor-cancel").label("取消").danger();
+        if let Some(h) = on_intent(cx, || Intent::CancelSend(String::new())) {
+            b = b.on_click(move |_, _, _| h());
+        }
+        b
     } else {
-        Button::new("editor-send").label("发送").primary()
+        let mut b = Button::new("editor-send").label("发送").primary();
+        if let Some(h) = send_intent { b = b.on_click(move |_, _, _| h()); }
+        b
     };
-    if let Some(h) = send_intent { send = send.on_click(move |_, _, _| h()); }
     let snap = cx.snap.snapshot.clone();
     let mut save = Button::new("editor-save").label("保存").secondary();
     if let Some(h) = on_intent(cx, move || Intent::SaveSnapshot(Box::new(snap.clone()))) {
@@ -434,26 +445,29 @@ impl AppView {
         self.workspace.dispatch(intent);
         cx.notify();
     }
-
-    pub fn send(&mut self, cx: &mut Context<Self>) {
-        self.dispatch(Intent::SendRequest(Box::new(crate::state::WireRequestSpec {
-            id: String::new(), name: String::new(), method: "GET".into(), url: String::new(),
-            headers: Vec::new(), query: Vec::new(), body: serde_json::Value::Null,
-            auth: serde_json::Value::Null, variables: Default::default(),
-            timeout_secs: None, follow_redirects: None, verify_tls: None,
-            proxy_url: None, use_cookies: None, http_version: None,
-        })), cx);
-    }
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.workspace.snapshot();
         let mode = ThemeMode::from_mode_name(&snap.theme);
         let sender = self.workspace.sender();
         let dispatch = Some(std::sync::Arc::new(move |intent: Intent| {
             let _ = sender.send(intent);
         }) as std::sync::Arc<dyn Fn(Intent) + Send + Sync>);
+        // Subscribe to published snapshots on a background thread and coalesce
+        // notifications onto the GPUI main thread so every dispatched intent
+        // repaints the native view.
+        let mut rx = Some(self.workspace.subscribe());
+        let foreground = cx.spawn(async move |this, cx| {
+            while let Some(current) = rx.take() {
+                let (result, returned) = smol::unblock(move || (current.recv(), current)).await;
+                rx = Some(returned);
+                if result.is_err() { break; }
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        });
+        foreground.detach();
         let p = palette(mode);
         let render_cx = Cx {
             snap: &snap, mode,

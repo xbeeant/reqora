@@ -94,7 +94,12 @@ impl Workspace {
             Condvar::new(),
         ));
         let worker_shared = shared.clone();
-        let worker = std::thread::spawn(move || run_worker(&worker_shared));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all().build().expect("tokio runtime");
+        let worker = std::thread::spawn(move || {
+            let _guard = rt.enter();
+            smol::block_on(run_worker(&worker_shared));
+        });
         Self { shared, worker: Some(worker) }
     }
 
@@ -159,7 +164,7 @@ impl Drop for Workspace {
     }
 }
 
-fn run_worker(shared: &Arc<(Mutex<Shared>, Condvar)>) {
+async fn run_worker(shared: &Arc<(Mutex<Shared>, Condvar)>) {
     loop {
         let task = {
             let (lock, condvar) = &**shared;
@@ -174,22 +179,25 @@ fn run_worker(shared: &Arc<(Mutex<Shared>, Condvar)>) {
         };
         let Some(task) = task else { continue };
         let (lock, _) = &**shared;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
         // Generation gate: never publish a result older than the latest one.
         if task.generation < state.published {
             continue;
         }
-        let next = apply(task.generation, state.snapshot.clone(), task.intent);
+        let previous = state.snapshot.clone();
+        drop(state);
+        let next = apply(task.generation, previous, task.intent).await;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.snapshot = next.clone();
         state.published = task.generation;
         state.subscribers.retain(|tx| tx.send(next.clone()).is_ok());
     }
 }
 
-/// Pure state transition. Network and storage calls are injected here by the
-/// desktop service layer; keeping this function total makes the generation
-/// gate and serialization order unit-testable without a GPU window.
-fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
+/// State transition driven by the single worker. IO is delegated to the desktop
+/// service layer; the generation gate and serialization order are unit-tested
+/// without a GPU window.
+async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
     state.generation = generation;
     state.error = None;
     match intent {
@@ -206,13 +214,16 @@ fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -
         Intent::SendRequest(spec) => {
             let spec = *spec;
             let url = spec.url.clone();
-            state.response = crate::engine::send_request(&spec, &state.snapshot["settings"])
-                .or_else(|| Some(json!({
-                    "status": 0, "statusText": "",
-                    "ok": false, "timeMs": 0, "size": 0, "body": "",
-                    "headers": [], "url": url, "method": spec.method,
-                })));
+            let method = spec.method.clone();
+            let settings = state.snapshot.get("settings").cloned().unwrap_or(json!({}));
             state.is_sending = true;
+            let response = crate::engine::send_request_async(&spec, &settings).await;
+            state.response = response.or_else(|| Some(json!({
+                "status": 0, "statusText": "",
+                "ok": false, "timeMs": 0, "size": 0, "body": "",
+                "headers": [], "url": url, "method": method,
+            })));
+            state.is_sending = false;
         }
         Intent::CancelSend(_) => { state.is_sending = false; }
         Intent::ToggleTheme => {
@@ -285,9 +296,9 @@ mod tests {
 
     #[test]
     fn close_active_tab_falls_back_to_last_tab() {
-        let mut state = apply(1, base(), Intent::NewRequest);
+        let mut state = smol::block_on(apply(1, base(), Intent::NewRequest));
         let id = state.active_tab.clone().unwrap();
-        state = apply(2, state, Intent::CloseTab(id));
+        state = smol::block_on(apply(2, state, Intent::CloseTab(id)));
         assert!(state.tabs.is_empty());
         assert_eq!(state.active_tab, None);
     }
@@ -301,9 +312,9 @@ mod tests {
             variables: Default::default(), timeout_secs: None, follow_redirects: None,
             verify_tls: None, proxy_url: None, use_cookies: None, http_version: None,
         };
-        let state = apply(7, base(), Intent::SendRequest(Box::new(spec)));
+        let state = smol::block_on(apply(7, base(), Intent::SendRequest(Box::new(spec))));
         assert_eq!(state.generation, 7);
-        assert!(state.is_sending);
+        assert!(!state.is_sending);
         assert_eq!(state.response.expect("response")["url"], "https://example.test/health");
     }
 }

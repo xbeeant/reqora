@@ -107,7 +107,7 @@ pub fn spec_from_draft(draft: &Value, settings: &Value) -> Result<RequestSpec, S
 
 /// Send through `reqora-core::HttpService` on a Tokio runtime, mapping errors
 /// through the shared `ErrorPayload` so UI errors carry no internal details.
-pub fn send_request(spec: &crate::state::WireRequestSpec, settings: &Value) -> Option<Value> {
+pub async fn send_request_async(spec: &crate::state::WireRequestSpec, settings: &Value) -> Option<Value> {
     let draft = serde_json::json!({
         "id": spec.id, "name": spec.name, "method": spec.method, "url": spec.url,
         "headers": spec.headers, "query": spec.query, "body": spec.body,
@@ -117,13 +117,18 @@ pub fn send_request(spec: &crate::state::WireRequestSpec, settings: &Value) -> O
         "useCookies": spec.use_cookies, "httpVersion": spec.http_version,
     });
     let spec = spec_from_draft(&draft, settings).ok()?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all().build().ok()?;
-    let result = rt.block_on(runtime().ok()?.http.execute(spec, "gpui"));
+    let result = runtime().ok()?.http.execute(spec, "gpui").await;
     match result {
         Ok(payload) => serde_json::to_value(payload).ok(),
         Err(error) => Some(serde_json::to_value(ErrorPayload::new(&error, "gpui")).unwrap_or_default()),
     }
+}
+
+pub fn send_request(spec: &crate::state::WireRequestSpec, settings: &Value) -> Option<Value> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all().build().ok()?;
+    let _guard = rt.enter();
+    smol::block_on(send_request_async(spec, settings))
 }
 
 #[cfg(test)]
