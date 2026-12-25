@@ -1247,6 +1247,8 @@
     "编辑": "Edit",
     "调试": "Debug",
     "压测": "Benchmark",
-    "工作区已被外部写入修改，强制保存未完成": "Workspace was modified by an external write; the forced save did not complete"
+    "工作区已被外部写入修改，强制保存未完成": "Workspace was modified by an external write; the forced save did not complete",
+    "云端 / Git 自动同步间隔设置；当前无对应后端，仅保存配置；本机外部写入监听固定 2 秒 + 窗口聚焦": "Cloud / Git auto-sync interval setting; no backend is available yet, so only the value is saved. Local external-write watching always runs every 2 seconds and on window focus",
+    "边界说明：Git 自动同步 / 云端双向同步仍需要独立的同步服务层，当前 reqora-lib 未提供该后端，因此本对话框不提供伪同步开关；本机工作区外部写入监听（workspace_rev + 增量合并，2 秒轮询与窗口聚焦检测）已启用。": "Boundary: Git auto-sync and bidirectional cloud sync still require a separate sync service layer, which reqora-lib does not provide yet, so this dialog exposes no fake sync switch. Local external-write watching for the workspace (workspace_rev + delta merge, 2-second polling and window-focus check) is active."
   }
 }

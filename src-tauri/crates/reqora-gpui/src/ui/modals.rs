@@ -1174,7 +1174,7 @@ fn sync_mode_body(cx: &Cx<'_>) -> Div {
         .child(label("本机存储模式：每个项目使用独立本地目录（WorkspaceStore + 加密历史库）。", 10.5, p.ink_soft ))
         .child(div().h(px(150.)).scroll_y().rounded(px(6.)).bg(p.code_bg)
             .border_1().border_color(p.border).p(px(8.)).child(mono(runtime, 9.5, p.code_ink)))
-        .child(label("边界说明：Git 自动同步 / 云端双向同步与外部变更监听需要独立的同步服务层，当前 reqora-lib 未提供该后端，因此本对话框只展示真实的本机运行时配置，不提供伪同步开关。", 10., p.ink_faint))
+        .child(label("边界说明：Git 自动同步 / 云端双向同步仍需要独立的同步服务层，当前 reqora-lib 未提供该后端，因此本对话框不提供伪同步开关；本机工作区外部写入监听（workspace_rev + 增量合并，2 秒轮询与窗口聚焦检测）已启用。", 10., p.ink_faint))
         .child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "sync-open-export", "导出工作区迁移", || Intent::OpenModal("import-export".into())))
             .child(button(cx, "sync-open-conflict", "冲突合并", || Intent::OpenModal("conflict-merge".into()))))

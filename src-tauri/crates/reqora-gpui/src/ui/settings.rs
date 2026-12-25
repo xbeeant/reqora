@@ -257,7 +257,7 @@ fn collab_tab(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     div().flex().flex_col().gap(px(8.))
         .child(section_title("本机同步与协作", &p))
-        .child(setting_row(cx, "自动同步间隔 (分钟)", "autoSyncMinutes", "0 表示仅手动；本机工作区监听由桌面服务层托管", "0"))
+        .child(setting_row(cx, "自动同步间隔 (分钟)", "autoSyncMinutes", "云端 / Git 自动同步间隔设置；当前无对应后端，仅保存配置；本机外部写入监听固定 2 秒 + 窗口聚焦", "0"))
         .child(div().flex().items_center().gap(px(6.))
             .child(button(cx, "settings-sync-mode", "同步模式", || Intent::OpenModal("sync-mode".into())))
             .child(button(cx, "settings-conflict", "冲突合并", || Intent::OpenModal("conflict-merge".into()))))

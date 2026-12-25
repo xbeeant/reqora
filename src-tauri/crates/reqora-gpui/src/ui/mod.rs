@@ -1527,6 +1527,7 @@ mod visual_view_tests {
         let _ = modals::modal_overlay(&cx);
         let _ = modals::load_overlay(&cx);
         let _ = widgets::toast_bar(&cx);
+        let _ = widgets::conflict_bar(&cx);
     }
 
     #[test]

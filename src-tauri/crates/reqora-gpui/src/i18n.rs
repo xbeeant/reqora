@@ -367,6 +367,11 @@ mod tests {
             localize_text("刷新（保留外部改动）"),
             "Reload (keep external changes)"
         );
+        assert_eq!(localize_text("备份并覆盖"), "Back up and overwrite");
+        assert_eq!(
+            localize_text("云端 / Git 自动同步间隔设置；当前无对应后端，仅保存配置；本机外部写入监听固定 2 秒 + 窗口聚焦"),
+            "Cloud / Git auto-sync interval setting; no backend is available yet, so only the value is saved. Local external-write watching always runs every 2 seconds and on window focus"
+        );
         assert_eq!(localize_text("https://api.test"), "https://api.test");
         assert_eq!(localize_text("自定义项目名"), "自定义项目名");
         set_lang(Lang::Zh);
