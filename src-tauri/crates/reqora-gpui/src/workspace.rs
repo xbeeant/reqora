@@ -917,6 +917,14 @@ fn find_revision(snapshot: &Value, revision_id: &str) -> Option<(String, Value)>
 /// the request id assigned to it.
 fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> {
     ensure_arrays(&mut state.snapshot);
+    if let Some(id) = state.active_tab.as_deref() {
+        if state.tabs.iter().any(|tab| tab.id == id && tab.frozen) {
+            return Err("当前标签页为只读冻结状态，请取消冻结后保存".into());
+        }
+        if state.tab_drafts.contains_key(id) {
+            state.tab_drafts.insert(id.to_string(), state.draft.clone());
+        }
+    }
     let draft = state.draft.clone();
     let mut id = draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     if id.is_empty() {
@@ -1765,12 +1773,7 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 });
             }
             for col in removed {
-                let col_name = col.get("name").and_then(Value::as_str).unwrap_or("集合").to_string();
-                for item in col.get("items").and_then(Value::as_array).into_iter().flatten() {
-                    push_trash(state, json!({
-                        "kind": "request", "request": item, "collectionId": id, "collectionName": col_name,
-                    }));
-                }
+                push_trash(state, json!({ "kind": "collection", "collection": col }));
             }
             state.modal.clear();
             toast(state, "warn", "集合已移入回收站");
@@ -2265,6 +2268,12 @@ fn apply_trash_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                         }
                     }
                 }
+                "collection" => {
+                    if let Some(collection) = payload.get("collection").cloned()
+                        && let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                            cols.push(collection);
+                        }
+                }
                 "case" => {
                     if let Some(case_item) = payload.get("caseItem").cloned()
                         && let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
@@ -2277,7 +2286,10 @@ fn apply_trash_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                             list.push(scenario);
                         }
                 }
-                _ => {}
+                other => {
+                    state.error = Some(format!("回收站条目类型无法还原: {other}"));
+                    return;
+                }
             }
             state.modal.clear();
             toast(state, "ok", "已还原");
@@ -4630,7 +4642,7 @@ mod phase3_tests {
     #[test]
     fn modal_intents_and_trash_restore_work() {
         let mut state = base();
-        state.snapshot["trash"] = json!([{ "id": "t1", "name": "Old" }]);
+        state.snapshot["trash"] = json!([{ "id": "t1", "name": "Old", "payload": { "kind": "request", "request": { "id": "r-old", "name": "Old" } } }]);
         state = smol::block_on(apply(1, state, Intent::OpenModal("trash".into())));
         assert_eq!(state.modal, "trash");
         state = smol::block_on(apply(2, state, Intent::RestoreTrash("t1".into())));
@@ -4699,19 +4711,25 @@ mod p0_tests {
     #[test]
     fn collection_crud_and_trash_restore_round_trip() {
         let mut state = base();
-        state = smol::block_on(apply(1, state, Intent::CollectionOp(json!({ "op": "create-collection", "name": "用户" }))));
-        let col_id = state.snapshot["collections"][0]["id"].as_str().unwrap().to_string();
-        state = smol::block_on(apply(2, state, Intent::CollectionOp(json!({ "op": "create-request", "collectionId": col_id, "name": "列表" }))));
-        let req_id = state.snapshot["collections"][0]["items"][0]["id"].as_str().unwrap().to_string();
-        state = smol::block_on(apply(3, state, Intent::CollectionOp(json!({ "op": "rename-request", "id": req_id, "name": "用户列表" }))));
-        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "用户列表");
-        state = smol::block_on(apply(4, state, Intent::CollectionOp(json!({ "op": "delete-request", "id": req_id }))));
-        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(0));
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "col-1", "name": "集合", "items": [{
+                "id": "req-1", "name": "旧名", "method": "GET", "url": "https://example.test/old"
+            }]}],
+            "environments": [], "settings": {}, "trash": []
+        });
+        let col_id = "col-1".to_string();
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("req-1".into())));
+        state = smol::block_on(apply(2, state, Intent::SetUrl("https://example.test/new".into())));
+        state = smol::block_on(apply(3, state, Intent::CloseTabForce("req-1".into())));
+        assert!(state.tab_drafts.is_empty());
+        state = smol::block_on(apply(4, state, Intent::CollectionOp(json!({ "op": "delete-collection", "id": col_id }))));
+        assert_eq!(state.snapshot["collections"].as_array().map(Vec::len), Some(0));
         assert_eq!(state.snapshot["trash"].as_array().map(Vec::len), Some(1));
         let trash_id = state.snapshot["trash"][0]["id"].as_str().unwrap().to_string();
         state = smol::block_on(apply(5, state, Intent::TrashOp(json!({ "op": "restore", "id": trash_id }))));
-        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(1));
-        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "用户列表");
+        assert_eq!(state.snapshot["collections"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "旧名");
     }
 
     #[test]
