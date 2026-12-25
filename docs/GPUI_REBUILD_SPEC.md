@@ -9,9 +9,10 @@ src-tauri/crates/reqora-gpui/           GPUI 原生壳 crate
   ├─ src/main.rs                         GPUI 窗口入口（Config::from_env 先校验后启动）
   ├─ src/lib.rs                          模块导出
   ├─ src/state.rs                        Intent / SideView / DetailTab / EditorTab / ResponseTab / OpenTab
-  ├─ src/engine.rs                       本机桥接：reqora-core 发送链、reqora-lib 协议/历史/压测/Mock/导入解析/保险库、workspace_rev/delta/checked save/backup
-  ├─ src/workspace.rs                    单写者串行队列 + 单调 generation、Intent 归约、外部变更判定/增量合并、快照发布
-  ├─ src/i18n.rs + web_i18n.json + gpui_i18n.json  Web useT 全量 2277 键 zh/en 词典 + 1250 条 GPUI 补充英文 + 模板替换
+  ├─ src/engine.rs                       本机桥接：reqora-core 发送链、reqora-lib 协议/历史/压测/Mock/导入解析/保险库、reqora_lib::service::git_sync 状态/运行/文件读写、git-sync-state.json 持久化、workspace_rev/delta/checked save/backup 单锁覆盖
+  ├─ src/workspace.rs                    单写者串行队列 + 单调 generation、Intent/SyncOp 归约、外部变更判定/增量合并/external_epoch 重基、Git 同步/冲突裁决、快照发布
+  ├─ src/git_native.rs                   Git 同步核心：白名单 reqora.*.yaml/MANIFEST 解析渲染、脱敏/凭据还原、三向合并、冲突计划与按域裁决
+  ├─ src/i18n.rs + web_i18n.json + gpui_i18n.json  Web useT 全量 2277 键 zh/en 词典 + 1317 条 GPUI 补充英文 + 模板替换；data_text/raw_* 用户数据隔离
   ├─ src/variable_tools.rs               URL `{{变量}}` 触发检测、环境/路径/动态变量目录、过滤与补全状态机
   ├─ src/diff.rs                         历史两两 diff 与修订指纹/分类比较
   ├─ src/scenario_tools.rs / mock_tools.rs / redact.rs / theme/mod.rs  场景条件、Mock 解析、脱敏、主题 token
@@ -39,7 +40,7 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 
 ## 测试与验证基线（本轮实测）
 
-- `cargo test -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"' -- --test-threads=1`：**115 passed，0 failed**。分布：`workspace::p0_tests` 29、`workspace::visual_p1_tests` 13、`engine::tests` 13、`ui::visual_view_tests` 9、`diff::tests` 7、`workspace::tests` 6、`scenario_tools::tests` 5、`workspace::phase3_tests` 4、`mock_tools::tests` 4、`i18n::tests` 4、`workspace::scenario_p1_tests` 3、`workspace::protocol_p1_tests` 3、`variable_tools::tests` 3、`ui::protocols::tests` 3、`theme::tests` 3、`redact::tests` 3、`ui::tests` 2、`ui::widgets::visual_widget_tests` 1。
+- `cargo test -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"' --lib -- --test-threads=1`：**127 passed，0 failed**。分布：`workspace::p0_tests` 29、`workspace::visual_p1_tests` 18、`engine::tests` 13、`ui::visual_view_tests` 9、`diff::tests` 7、`git_native::tests` 6、`workspace::tests` 6、`i18n::tests` 5、`scenario_tools::tests` 5、`mock_tools::tests` 4、`workspace::phase3_tests` 4、`redact::tests` 3、`theme::tests` 3、`ui::protocols::tests` 3、`variable_tools::tests` 3、`workspace::protocol_p1_tests` 3、`workspace::scenario_p1_tests` 3、`ui::tests` 2、`ui::widgets::visual_widget_tests` 1。
 - `cargo clippy -p reqora-gpui --all-targets --offline --config 'source.crates-io.replace-with="aliyun"' -- -D warnings`：0 error、0 crate warning；仅上游 `Cargo.toml` 的 `package.homepage` 冗余提示（L3 记录，不改 manifest）。
 - `npm run contract:check`：`src/lib/wireContract.gen.ts`、`docs/reqora-contract.v1.json` 均 ok；`node --test test/dualImplementation.test.mjs`：2 passed（模板解析 + wireSpec golden vectors）。
 - **截图限制（如实记录）**：当前离线依赖源缺少 `gpui_bench_metrics`，`gpui-kit` 的 `test-support` / `TestAppContext` 无法启用，因此没有像素截图或窗口驱动测试。已保留并扩展 view-construction/helper 纯 `#[test]` 口径：视图树在 light/dark、7 个视图、DetailTab/EditorTab/ResponseTab 全集、11 个设置标签与全部 modal 下构造；新增交互状态机/纯逻辑测试覆盖 URL 补全触发与按键选择、历史/修订 diff、gRPC/TCP/MCP/Mock 状态折叠、场景/套件报告字段、i18n 词典与模板、外部变更判定/增量合并/冲突保留编辑器草稿、英文快照视图构造与冲突条构造。它不能替代真实窗口像素验收。
@@ -55,7 +56,7 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 | 5 | 协议面板与切换（WS/MQTT/SOAP/gRPC/TCP/MCP） | 已实现 | `ui/protocols.rs`（protocol_dock 可渲染）、`ui/editor.rs::protocol_inline`、`src-tauri/src/embedded.rs` + `engine.rs`：WS/MQTT 真实 `reqora-lib` 会话经 in-process 桥接推送帧事件；MQTT op 归一化；cookie-list/cookie-clear 真实调用；无 degraded 占位文案。 |
 | 6 | 设置中心 11 标签 + 环境 CRUD/私密/导入导出 + ProjectSwitcher + AiGeneratePanel | 已实现 | `ui/settings.rs` 11 标签全部有真实字段/操作（request/limits/ai/scripts/database/projects/runtime/collab/org/admin/danger；历史库说明为只读事实展示，不伪装成可编辑项）；`ui/modals.rs` 环境创建/重命名/删除/变量增改删/私密切换/导入导出、项目创建/切换/重命名、AI 生成面板。无后端项（协作/组织）明确显示边界说明，不提供伪操作。 |
 | 7 | 每标签页草稿、脏标、冻结、关闭确认 | 已实现 | `state.rs`（OpenTab、tab_drafts）、`workspace.rs`（`activate_tab`/`commit_draft`/冻结与 `UnlockTab`）、`ui/mod.rs`（标签脏标/冻结徽标/关闭确认 modal）。 |
-| 8 | 占位弹窗真实化或接入真实服务 | 已实现（含边界说明） | `ui/modals.rs` + `workspace.rs`：Confirm/About/Trash（真实还原/永久删除/清空）/CodeTemplate（8 类真实写入模板，health 使用 `{{baseUrl}}` 变量不硬编码主机）/BulkEdit（使用真实选中 ID，空选提示）/ConflictMerge（真实本地/远端抉择）/DocPages/DocSite（真实生成只读 HTML 到 exports 并可复制）/ErrorLog（读取脱敏日志尾部）。Org/SyncMode/CloudPull/UpdateChecker 中，Org/SyncMode/CloudPull 因无对应后端服务，对话框只展示真实本机 runtime/项目数据并明确边界原因，不执行伪动作；UpdateChecker 已接入 `engine::check_update` → `reqora-core::service::update::check_update`（Ed25519 验签，依赖 `update_manifest_url` 配置，未配置时返回真实本机版本对比结果），并非无后端占位。 |
+| 8 | 占位弹窗真实化或接入真实服务 | 已实现（含诚实边界） | `ui/modals.rs` + `workspace.rs` + `git_native.rs` + `engine.rs`：Confirm/About/Trash/CodeTemplate/BulkEdit/ConflictMerge/DocPages/DocSite/ErrorLog 均为真实操作；**SyncModePanel 已接入真实 Git 通道**（`Intent::SyncOp` → `reqora_lib::service::git_sync::{status,run,read_files,write_files}`）：local/git 切换、目录选择、自动 pull、refresh/sync/init/pull/commit/push、冲突列表与逐项/批量裁决、convert-to-git，状态持久化于 `git-sync-state.json`；云端通道因依赖远端服务与签名配置只显示边界说明，不提供伪操作。Org/CloudPull 仍只展示真实本机数据与边界原因；UpdateChecker 仍接入 `engine::check_update`（Ed25519 验签）。 |
 
 ## 合规与红线
 
@@ -82,10 +83,26 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 | 2 | 历史与修订粒度 | 已实现 | 历史两两 diff（JSON 路径/响应头/文本比较、二进制安全）与修订树形展示/对比/恢复，复用 `diff.rs` 与 Web HistoryDetail/RevisionList 语义（提交 `c747a2d`）。 |
 | 3 | 场景/套件报告字段 | 已实现 | 步骤、提取、条件、重复、DB 步骤、CSV 数据集与运行报告字段对齐 Web ScenarioPanel/SuitePanel；套件首批失败/清空报告覆盖（提交 `c66152b`）。 |
 | 4 | URL 变量补全下拉 | 已实现 | `variable_tools.rs` + `ui/editor.rs`/`ui/mod.rs`：`{{` 触发、环境/路径/动态目录过滤、上下/Enter/Tab/Esc 状态机、UTF-16 光标回填、敏感值不展示；3 个状态机测试 + 视图构造测试（提交 `21f0c3a`）。 |
-| 5 | 全量 zh/en i18n + 语言切换 | 已实现 | `i18n.rs` 加载 Web useT 全量 2277 键（zh/en 对称）+ 1250 条 GPUI 补充英文，支持 `{}`/`{name}`/`{:spec}` 模板（保留 `{{变量}}`）；顶栏语言按钮、原生菜单、设置中心「界面语言」真实切换并持久化 `settings.language`；`localize_text` 覆盖现有 UI 文案，补英文全视图冒烟测试（提交 `e54089e`、`f2323f2`）。 |
+| 5 | 全量 zh/en i18n + 语言切换 | 已实现 | `i18n.rs` 加载 Web useT 全量 2277 键（zh/en 对称）+ 1317 条 GPUI 补充英文，支持 `{}`/`{name}`/`{:spec}` 模板（保留 `{{变量}}`）；顶栏语言按钮、原生菜单、设置中心「界面语言」真实切换并持久化 `settings.language`；`localize_text` 覆盖现有 UI 文案，用户数据/响应/名称走 `data_text` 与 `raw_label`/`raw_mono`/`raw_wrap`/`raw_pill` 不经词典翻译；补英文全视图冒烟测试（提交 `e54089e`、`f2323f2`）。 |
 | 6 | 外部变更监听/自动同步 | 已实现（本机边界） | 使用现有 `WorkspaceStore::workspace_rev` / `workspace_delta` / `save_checked` / `backup`：窗口聚焦 `observe_window_activation` + 2 秒轮询；`decide_external_change` 对齐 Web（none/advance-baseline/reload/conflict）；无本地未保存编辑时优先 `merge_external_delta` 增量合并，结构漂移/aux 变更回退整份重载并保留 tabs/draft；冲突条与冲突弹窗支持「刷新（保留外部改动）」/「备份并覆盖」，强制覆盖前先备份；自动保存使用 expectedRev CAS 防覆盖（提交 `2ba3234`、`f2323f2`）。 |
-| 7 | 视图层测试补强 | 已实现（纯测试口径） | 总计 115 tests；新增 i18n 4、URL 补全 3、diff 7、协议/场景/Mock/外部监听与英文视图等测试；保留 view-construction/helper 不依赖 GPU 的口径；离线缺少 `gpui_bench_metrics` 无法启用 `test-support` 截图，已在测试基线如实注明。 |
-| 8 | QA 低项 L3 | 已记录 | 上游 `Cargo.toml` 的 `package.homepage` 冗余警告按用户要求不改；测试口径统一到 `cargo test` 115 passed + clippy + contract:check + dualImplementation 2 passed，并在本文件记录真实数量与限制。 |
+| 7 | 视图层测试补强 | 已实现（纯测试口径） | 总计 127 tests；新增 Git 同步核心/通道与安全修复、i18n 5、URL 补全 3、diff 7、协议/场景/Mock/外部监听与英文视图等测试；保留 view-construction/helper 不依赖 GPU 的口径；离线缺少 `gpui_bench_metrics` 无法启用 `test-support` 截图，已在测试基线如实注明。 |
+| 8 | QA 低项 L3 | 已记录 | 上游 `Cargo.toml` 的 `package.homepage` 冗余警告按用户要求不改；测试口径统一到 `cargo test` 127 passed + clippy + contract:check + dualImplementation 2 passed，并在本文件记录真实数量与限制。 |
+
+### Architect P0/P1 与 QA 终验闭环（本轮）
+
+| 项 | 状态 | 实现与验证 |
+| --- | --- | --- |
+| Architect P0：SyncModePanel Git 通道 | 已实现 | `engine.rs` 封装 `reqora_lib::service::git_sync::{status,run,read_files,write_files}`，经 `Intent::SyncOp` 进入 workspace 串行队列/受管 runtime（不创建一次性 runtime）；`ui/modals.rs::sync_mode_body` 提供 local/git 通道切换、目录选择（`rfd` 仅选目录）、auto-pull、refresh/sync/init/pull/commit/push、冲突逐项/批量裁决、convert-git，状态与基线/冲突持久化在 `git-sync-state.json`。同步先 CAS 保存快照再写白名单文件；未裁决冲突不写快照/文件并置 `lastSyncAt=0`；pull 不可用为非致命警告；无 CRDT 自动合并。 |
+| Architect P0：状态栏动态同步 + 文案纠偏 | 已实现 | `ui/mod.rs::status_sync_label` 在 local 显示 `同步 本机模式`，在 git 模式显示分支/脏标/变更文件数/冲突/耗时/脱敏错误/目录 basename；`ui/modals.rs` 与设置中心不再声称「reqora-lib 无 Git 后端」，云端通道仍诚实说明依赖远端服务与签名配置。 |
+| Architect P1：Unicode 箭头/图标 | 已实现 | `ui/detail.rs`、`ui/modals.rs`、`ui/protocols.rs`、`ui/side_pages.rs` 的 `→/↳/↑/↓` 改为 Lucide `ArrowRight`/`ArrowLeft`/`CornerDownRight`/`ArrowUp`/`ArrowDown` 图标或位置化文案；`ui/sidebar.rs` 的 `🔐/钥/✎` 改为 `KeyRound`/`Lock`/`Pencil`；日志/差异文案箭头改 ASCII `->`，保留键盘快捷键 `⌘` 字符仅作文本提示。 |
+| Architect P1：i18n 完整性兜底 | 已实现 | `gpui_i18n.json` 扩至 1317 条 GPUI 补充英文（含同步面板、状态栏报错、HTTP 版本、协议/场景/数据渲染文案及本轮新增 UI 标签）；4 条 `detail.rs` Markdown 生成模板以完整原文键入词典；测试夹具内中文字符串按数据/断言原文豁免，不作为界面文案翻译。 |
+| QA H1：加载失败忽略后误覆盖 | 已实现 | `WorkspaceSnapshot::loaded` 标记加载成功；`LoadWorkspace` 失败与 `DismissLoadError` 保持只读（保留错误/禁用持久化），`SaveSnapshot`/`ResolveConflict`/Git 同步等写入入口未 loaded 时拒绝并 toast；新增 `workspace::visual_p1_tests` 只读持久化回归测试。 |
+| QA M1：用户数据被 i18n 翻译 | 已实现 | 新增 `i18n::data_text` 与 `widgets::raw_label/raw_mono/raw_wrap/raw_pill`；响应体/JSON 树/SSE/Raw/头/Cookie、请求与历史/修订/场景/套件/模型/文档/Markdown 预览、协议事件/工具/资源/日志、错误与动态名称均走 raw 路径，只有静态 UI copy 走 `label/mono/wrap`；`i18n::ui_copy_translates_but_user_data_text_never_does` 验证 `登录/成功/取消` 文案可译而用户数据不译。 |
+| QA M2：HTTP 版本非契约值 | 已实现 | 设置中心 chips 改为契约值 `auto/http1/http2/http3`；`update_settings` 对 `set:httpVersion` 做白名单校验，非法值写入验证错误且不持久化；旧 `http1.1/http1.0` 仅做显示归一；新增 `http_version_setting_rejects_non_contract_values` 测试。 |
+| QA L1：外部重载误判重型任务改动 | 已实现 | `WorkspaceSnapshot::external_epoch` 推进外部重载基线；`merge_worker_result` 在 epoch 变化时走 `merge_json_rebase`（按实体 id 递归重基，外部同实体优先），避免重型任务与外部增量并发时吞掉用户/外部字段；新增并发重载回归测试。 |
+| QA L2：项目切换失败残留旧快照/rev | 已实现 | 抽取 `reset_after_project_load_failure`：清除 `loaded`、旧快照/活动标签/草稿/选择、`workspace_rev`/`disk_base`/冲突/同步状态并脱敏错误；新增项目切换失败重置测试。 |
+| QA L3：冲突备份+覆盖双锁 | 已实现 | `engine::backup_and_force_save` 在同一 store 写锁内依次 `backup` 与 `save_checked(..., force=true)`，toast 返回并脱敏备份路径；冲突覆盖操作改走该单锁事务。 |
+| QA L4：协议失败错误未脱敏 | 已实现 | 协议结果/超时/状态错误在赋值到 `state.error` 处统一 `redact_free_text`；响应查看器与测试断言不泄露密钥/私密值。 |
 
 ### 实现提交列表（独立 worktree 分支 `xbeeant/reqora-gpui`，未推送、未建 PR）
 
@@ -96,12 +113,17 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 - `e54089e` feat: add full zh/en i18n and language switch
 - `2ba3234` feat: watch external workspace writes on focus and poll
 - `f2323f2` fix: clarify sync boundaries and cover conflict banner smoke
-- 本次文档更新：`docs: update GPUI rebuild spec parity and QA baseline`
+- `0db129c` feat: add native Git sync core for GPUI
+- `1f666f5` feat: wire Git sync channel and harden workspace safety
+- `8d2aca1` refactor: keep raw user data untranslated and use Lucide arrows
+- `16594cf` fix: remove obsolete Git no-backend copy and test new hint
+- 本次文档更新：`docs: update GPUI rebuild spec for Git sync and QA closure`
 
 ### 诚实边界与合规
 
 - `reqora-core` 未改动，发送链唯一；wire 契约检查 ok。
 - 私密变量掩码、导出脱敏、日志/toast/错误出口脱敏沿用既有限制，不新增绕过。
 - 外部命令仅 MCP stdio 白名单裸命令，禁止路径/空白/内联参数；不执行 shell。
-- Org / SyncMode / CloudPull 与设置中心 collab/org/admin：无云端协作、Git 同步、组织管理后端，因此对话框仅展示真实本机运行时/项目数据和边界说明，不提供伪操作；`autoSyncMinutes` 仅保存配置，不伪造云端/Git 自动同步。本机外部写入监听（MCP/CLI 写同一 SQLite）已按上表真实启用。
+- 云端协作 / Org / CloudPull 与设置中心 collab/org/admin：仍依赖远端服务与签名配置，本机无对应后端，因此只展示真实本机运行时/项目数据和边界说明，不提供伪操作；`autoSyncMinutes` 仅保存配置，不伪造云端自动同步。
+- Git 同步为本机真实通道：仅操作白名单 `reqora.*.yaml` 与 `reqora.MANIFEST.md`，凭据按脱敏/还原规则保持本地，冲突未裁决不写入快照或文件；不做 CRDT 自动合并。外部写入监听（2 秒轮询 + 聚焦）与 Git 同步相互独立，均经 CAS/备份保护，不静默覆盖用户编辑。
 - 仅在本独立 worktree 分支提交，未触碰主工作树、未推送、未开 PR。
