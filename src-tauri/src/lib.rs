@@ -1,6 +1,7 @@
 pub mod app_config;
 pub mod bundled_assets;
 pub mod commands;
+pub mod embedded;
 pub mod error_log;
 pub mod logging;
 pub mod paths;

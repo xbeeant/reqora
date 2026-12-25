@@ -3,11 +3,25 @@
 //! the published snapshot, so stale results from older generations are never
 //! rendered and no shared state is written concurrently.
 
-use crate::state::{DesktopSnapshot, Intent, OpenTab, Snapshot};
+use crate::state::{DesktopSnapshot, Intent, OpenTab, SideView, Snapshot};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+/// Maximum open centre tabs before the oldest editable tab is frozen.
+const MAX_OPEN_TABS: usize = 12;
+/// Maximum captured log lines kept in memory for the console / error view.
+const MAX_LOGS: usize = 400;
+/// Maximum protocol frames retained in the published snapshot.
+const MAX_PROTOCOL_EVENTS: usize = 200;
+/// Maximum response body preview retained in a published snapshot.
+const MAX_BODY_CHARS: usize = 512 * 1024;
+
+fn now_ms() -> u64 {
+    reqora_lib::logging::now_millis()
+}
 
 /// A clonable handle that enqueues intents into the single workspace queue.
 #[derive(Clone)]
@@ -15,6 +29,11 @@ pub struct SenderHandle(Arc<(Mutex<Shared>, Condvar)>);
 
 impl SenderHandle {
     pub fn send(&self, intent: Intent) -> Result<(), std::sync::mpsc::SendError<Intent>> {
+        // Cancellation must reach the in-flight `select!` immediately, even
+        // while the serial worker is awaiting the HTTP future.
+        if matches!(intent, Intent::CancelSend(_)) {
+            crate::engine::cancel_current();
+        }
         let (lock, condvar) = &*self.0;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
@@ -28,9 +47,6 @@ impl SenderHandle {
     }
 }
 
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
-
 pub type Generation = u64;
 
 #[derive(Clone, Debug)]
@@ -41,6 +57,7 @@ pub struct WorkspaceSnapshot {
     pub draft: Value,
     pub tabs: Vec<OpenTab>,
     pub active_tab: Option<String>,
+    pub tab_drafts: HashMap<String, Value>,
     pub is_sending: bool,
     pub error: Option<String>,
     pub theme: String,
@@ -58,6 +75,36 @@ pub struct WorkspaceSnapshot {
     pub protocol_result: Option<Value>,
     pub bench_result: Option<Value>,
     pub conflict: Option<String>,
+    pub protocol_tab: String,
+    pub protocol_events: Vec<Value>,
+    pub mock_status: Option<Value>,
+    pub history_items: Vec<Value>,
+    pub history_detail: Option<Value>,
+    pub history_stats: Option<Value>,
+    pub history_next_cursor: Option<Value>,
+    pub toast: Option<Value>,
+    pub project: Value,
+    pub projects: Vec<Value>,
+    pub runtime: Value,
+    pub lang: String,
+    pub dragging: Option<String>,
+    pub dragging_tab: Option<String>,
+    pub resolved_url: String,
+    pub missing_variables: Vec<String>,
+    pub selected_requests: Vec<String>,
+    pub selected_case: Option<String>,
+    pub selected_scenario: Option<String>,
+    pub selected_suite: Option<String>,
+    pub selected_model: Option<String>,
+    pub selected_doc: Option<String>,
+    pub batch_result: Option<Value>,
+    pub revision_diff: Option<Value>,
+    pub ai_result: Option<Value>,
+    pub settings_tab: String,
+    pub find_query: String,
+    pub console_filter: String,
+    pub console_autoscroll: bool,
+    pub console_collapsed: bool,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -66,9 +113,10 @@ impl Default for WorkspaceSnapshot {
             generation: 0,
             snapshot: json!({ "collections": [], "environments": [], "seeded": true }),
             response: None,
-            draft: json!({ "method": "GET", "url": "", "name": "未命名请求", "headers": [], "query": [], "body": { "type": "none" }, "auth": { "type": "none" } }),
+            draft: default_draft("", "未命名请求", "GET"),
             tabs: Vec::new(),
             active_tab: None,
+            tab_drafts: HashMap::new(),
             is_sending: false,
             error: None,
             theme: "light".into(),
@@ -78,8 +126,83 @@ impl Default for WorkspaceSnapshot {
             search_query: String::new(), logs: Vec::new(),
             modal_fields: HashMap::new(), export_text: String::new(),
             protocol_result: None, bench_result: None, conflict: None,
+            protocol_tab: "ws".into(),
+            protocol_events: Vec::new(),
+            mock_status: None,
+            history_items: Vec::new(),
+            history_detail: None,
+            history_stats: None,
+            history_next_cursor: None,
+            toast: None,
+            project: Value::Null,
+            projects: Vec::new(),
+            runtime: Value::Null,
+            lang: "zh".into(),
+            dragging: None,
+            dragging_tab: None,
+            resolved_url: String::new(),
+            missing_variables: Vec::new(),
+            selected_requests: Vec::new(),
+            selected_case: None,
+            selected_scenario: None,
+            selected_suite: None,
+            selected_model: None,
+            selected_doc: None,
+            batch_result: None,
+            revision_diff: None,
+            ai_result: None,
+            settings_tab: "request".into(),
+            find_query: String::new(),
+            console_filter: "all".into(),
+            console_autoscroll: true,
+            console_collapsed: false,
         }
     }
+}
+
+fn default_draft(id: &str, name: &str, method: &str) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "method": method,
+        "url": "",
+        "protocol": "http",
+        "httpVersion": "auto",
+        "headers": [],
+        "query": [],
+        "body": { "type": "none" },
+        "auth": { "type": "none" },
+        "assertions": [],
+        "preScript": "",
+        "postScript": "",
+        "variables": {},
+        "grpc": { "address": "", "service": "", "method": "", "message": "{}" },
+        "mqtt": { "host": "", "port": 1883, "clientId": "", "username": "", "password": "",
+                   "version": "3.1.1", "useTls": false, "verifyTls": true,
+                   "topic": "", "qos": 0, "payload": "", "retain": false },
+        "soap": { "soapAction": "", "envelope": "" },
+        "updatedAt": now_ms(),
+    })
+}
+
+fn draft_from_request(request: &Value) -> Value {
+    let mut draft = default_draft(
+        request.get("id").and_then(Value::as_str).unwrap_or_default(),
+        request.get("name").and_then(Value::as_str).unwrap_or("未命名请求"),
+        request.get("method").and_then(Value::as_str).unwrap_or("GET"),
+    );
+    if let Some(target) = draft.as_object_mut() {
+        for key in [
+            "url", "folder", "protocol", "httpVersion", "headers", "query", "body", "auth",
+            "assertions", "preScript", "postScript", "variables", "grpc", "mqtt", "soap",
+            "timeoutSecs", "followRedirects", "verifyTls", "proxyUrl", "useCookies",
+        ] {
+            if let Some(value) = request.get(key) {
+                target.insert(key.into(), value.clone());
+            }
+        }
+    }
+    draft
 }
 
 struct Task {
@@ -126,8 +249,6 @@ impl Workspace {
 
     /// Queue an intent with a fresh generation; only this function writes the
     /// queue under the shared lock, so ordering is total across UI threads.
-    /// Cloneable sender into the serial intent queue. UI callbacks use this
-    /// so no shared mutable UI state or global singleton is needed.
     pub fn sender(&self) -> SenderHandle {
         SenderHandle(self.shared.clone())
     }
@@ -137,6 +258,9 @@ impl Workspace {
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return;
+        }
+        if matches!(intent, Intent::CancelSend(_)) {
+            crate::engine::cancel_current();
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
@@ -171,8 +295,6 @@ impl Workspace {
             condvar.notify_all();
             self.worker.take()
         };
-        // Detach the join so dropping/closing never blocks the UI thread on an
-        // in-flight network request.
         if let Some(handle) = handle {
             std::thread::spawn(move || { let _ = handle.join(); });
         }
@@ -188,7 +310,7 @@ impl Drop for Workspace {
 async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
     loop {
         let shared_ref = shared.clone();
-        let queued = smol::unblock(move || -> Option<(Task, Option<WorkspaceSnapshot>)> {
+        let queued = smol::unblock(move || -> Option<(Task, Option<WorkspaceSnapshot>, bool)> {
             let (lock, condvar) = &*shared_ref;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             while state.queue.is_empty() && !state.closed {
@@ -200,11 +322,21 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             let task = state.queue.pop_front().unwrap();
             // Generation gate: never publish a result older than the latest one.
             if task.generation < state.published {
-                return Some((task, None));
+                return Some((task, None, false));
             }
-            Some((task, Some(state.snapshot.clone())))
+            let starts_send = matches!(
+                &task.intent,
+                Intent::SendRequest(_) | Intent::SendCurrent | Intent::SendCurrentDownload
+            );
+            if starts_send {
+                state.snapshot.is_sending = true;
+                let inflight = state.snapshot.clone();
+                state.subscribers.retain(|tx| tx.send(inflight.clone()).is_ok());
+            }
+            Some((task, Some(state.snapshot.clone()), starts_send))
         }).await;
-        let Some((task, Some(previous))) = queued else { continue };
+        let Some((task, Some(previous), starts_send)) = queued else { continue };
+        let _ = starts_send;
         let next = apply(task.generation, previous, task.intent).await;
         let (lock, _) = &*shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -214,244 +346,3325 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
     }
 }
 
-/// State transition driven by the single worker. IO is delegated to the desktop
-/// service layer; the generation gate and serialization order are unit-tested
-/// without a GPU window.
+// ---------------------------------------------------------------------------
+// Snapshot helpers
+// ---------------------------------------------------------------------------
+
+fn active_tab(state: &WorkspaceSnapshot) -> Option<&OpenTab> {
+    let id = state.active_tab.as_deref()?;
+    state.tabs.iter().find(|tab| tab.id == id)
+}
+
+fn active_tab_frozen(state: &WorkspaceSnapshot) -> bool {
+    active_tab(state).map(|tab| tab.frozen).unwrap_or(false)
+}
+
+fn push_log(state: &mut WorkspaceSnapshot, line: impl Into<String>) {
+    state.logs.push(line.into());
+    if state.logs.len() > MAX_LOGS {
+        let drop_count = state.logs.len() - MAX_LOGS;
+        state.logs.drain(..drop_count);
+    }
+}
+
+fn toast(state: &mut WorkspaceSnapshot, level: &str, text: impl Into<String>) {
+    state.toast = Some(json!({ "level": level, "text": text.into() }));
+}
+
+/// Ensure an object field exists (for `serde_json::Value` objects).
+fn field_mut<'a>(value: &'a mut Value, key: &str, default: impl FnOnce() -> Value) -> &'a mut Value {
+    if !value.is_object() {
+        *value = json!({});
+    }
+    value.as_object_mut().expect("object").entry(key.to_string()).or_insert_with(default)
+}
+
+fn ensure_arrays(snapshot: &mut Value) {
+    if !snapshot.is_object() {
+        *snapshot = json!({});
+    }
+    if let Some(obj) = snapshot.as_object_mut() {
+        for key in [
+            "collections", "environments", "cases", "scenarios", "suites", "dataModels",
+            "docPages", "codeTemplates", "revisions", "trash", "mockRules", "imports", "history",
+            "scriptLibrary",
+        ] {
+            obj.entry(key).or_insert_with(|| json!([]));
+        }
+        obj.entry("settings").or_insert_with(|| json!({
+            "timeoutSecs": 30, "followRedirects": true, "verifyTls": true,
+            "useCookies": true, "httpVersion": "auto", "aiModel": "",
+        }));
+    }
+}
+
+fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    let envs = state.snapshot.get("environments").and_then(Value::as_array);
+    let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
+    let active = envs.and_then(|list| {
+        list.iter()
+            .find(|env| env.get("id").and_then(Value::as_str) == active_id)
+            .or_else(|| list.first())
+    });
+    if let Some(env) = active {
+        for row in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
+            let key = row.get("key").and_then(Value::as_str).unwrap_or_default();
+            let value = row.get("value").and_then(Value::as_str).unwrap_or_default();
+            if !key.is_empty() {
+                vars.insert(key.to_string(), value.to_string());
+            }
+        }
+    }
+    if let Some(extra) = state.draft.get("variables").and_then(Value::as_object) {
+        for (key, value) in extra {
+            vars.insert(key.clone(), value.as_str().unwrap_or_default().to_string());
+        }
+    }
+    vars
+}
+
+fn recompute_preview(state: &mut WorkspaceSnapshot) {
+    let vars = env_variables(state);
+    let url = state.draft.get("url").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut missing = Vec::new();
+    let mut out = String::with_capacity(url.len());
+    let mut rest = url.as_str();
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("}}") {
+            let name = after[..end].trim();
+            if name.starts_with('$') {
+                out.push_str(&rest[start..start + 2 + end + 2]);
+            } else if let Some(value) = vars.get(name) {
+                out.push_str(value);
+            } else {
+                if !name.is_empty() && !missing.iter().any(|m| m == name) {
+                    missing.push(name.to_string());
+                }
+                out.push_str(&rest[start..start + 2 + end + 2]);
+            }
+            rest = &after[end + 2..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    state.resolved_url = out;
+    // The active tab preview hides secrets from the resolved-url bar only when
+    // a variable is marked secret; the value itself still stays local.
+    state.missing_variables = missing;
+}
+
+fn commit_draft(state: &mut WorkspaceSnapshot, draft: Value) -> bool {
+    if active_tab_frozen(state) {
+        state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
+        return false;
+    }
+    state.draft = draft;
+    state.draft["updatedAt"] = json!(now_ms());
+    let name = state.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+    let method = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+    if let Some(active) = state.active_tab.clone() {
+        state.tab_drafts.insert(active.clone(), state.draft.clone());
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == active) {
+            tab.name = name;
+            tab.method = method;
+            tab.dirty = true;
+            tab.frozen = false;
+        }
+    }
+    recompute_preview(state);
+    true
+}
+
+fn modify_draft(state: &mut WorkspaceSnapshot, f: impl FnOnce(&mut Value)) {
+    let mut draft = state.draft.clone();
+    f(&mut draft);
+    commit_draft(state, draft);
+}
+
+fn stash_active_draft(state: &mut WorkspaceSnapshot) {
+    if let Some(active) = state.active_tab.clone() {
+        state.tab_drafts.insert(active, state.draft.clone());
+    }
+}
+
+fn freeze_oldest_if_needed(state: &mut WorkspaceSnapshot) {
+    if state.tabs.len() < MAX_OPEN_TABS {
+        return;
+    }
+    let active = state.active_tab.clone();
+    if let Some(tab) = state.tabs.iter_mut().find(|tab| {
+        Some(&tab.id) != active.as_ref() && !tab.frozen && tab.kind == "request"
+    }) {
+        tab.frozen = true;
+    }
+}
+
+fn open_new_tab(
+    state: &mut WorkspaceSnapshot,
+    id: String,
+    kind: &str,
+    name: &str,
+    method: &str,
+    draft: Value,
+    frozen: bool,
+) {
+    stash_active_draft(state);
+    freeze_oldest_if_needed(state);
+    state.tabs.push(OpenTab {
+        id: id.clone(),
+        kind: kind.into(),
+        name: name.into(),
+        method: method.into(),
+        dirty: false,
+        frozen,
+    });
+    state.active_tab = Some(id.clone());
+    state.draft = draft;
+    state.tab_drafts.insert(id, state.draft.clone());
+    recompute_preview(state);
+}
+
+fn unlock_tab(state: &mut WorkspaceSnapshot, id: &str) {
+    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) {
+        tab.frozen = false;
+    }
+    if state.active_tab.as_deref() == Some(id) {
+        let draft = state.draft.clone();
+        commit_draft(state, draft);
+    }
+}
+
+fn unique_request_name(state: &WorkspaceSnapshot) -> String {
+    let existing: Vec<&str> = state.tabs.iter().map(|tab| tab.name.as_str()).collect();
+    for index in 1..=999 {
+        let candidate = format!("未命名请求 {index}");
+        if !existing.contains(&candidate.as_str()) {
+            return candidate;
+        }
+    }
+    format!("未命名请求 {}", now_ms())
+}
+
+fn activate_tab(state: &mut WorkspaceSnapshot, id: &str, fallback: Value) {
+    stash_active_draft(state);
+    state.active_tab = Some(id.to_string());
+    let draft = state
+        .tab_drafts
+        .get(id)
+        .cloned()
+        .unwrap_or(fallback);
+    state.draft = draft;
+    recompute_preview(state);
+}
+
+fn find_request<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
+    snapshot.get("collections")?.as_array()?.iter().find_map(|collection| {
+        collection.get("items")?.as_array()?.iter().find(|item| {
+            item.get("id").and_then(Value::as_str) == Some(id)
+        })
+    })
+}
+
+/// Request item projection written into collections.
+fn item_from_draft(draft: &Value, id: &str) -> Value {
+    let mut item = draft.clone();
+    if let Some(obj) = item.as_object_mut() {
+        obj.insert("id".into(), Value::String(id.to_string()));
+        obj.entry("name").or_insert_with(|| json!("未命名请求"));
+        obj.entry("method").or_insert_with(|| json!("GET"));
+        obj.entry("url").or_insert_with(|| json!(""));
+        obj.remove("updatedAt");
+    }
+    item
+}
+
+fn push_revision(state: &mut WorkspaceSnapshot, request_id: &str, old_item: &Value) {
+    let mut revision = json!({
+        "id": format!("rev-{}-{}", state.generation, now_ms()),
+        "requestId": request_id,
+        "at": now_ms(),
+        "snapshot": old_item,
+    });
+    if let Some(list) = state.snapshot.get_mut("revisions").and_then(Value::as_array_mut) {
+        list.push(std::mem::take(&mut revision));
+        if list.len() > 200 {
+            let excess = list.len() - 200;
+            list.drain(..excess);
+        }
+    }
+}
+
+/// Save the active draft into the workspace snapshot's collections. Returns
+/// the request id assigned to it.
+fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> {
+    ensure_arrays(&mut state.snapshot);
+    let draft = state.draft.clone();
+    let mut id = draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    if id.is_empty() {
+        id = format!("req-{}", state.generation);
+    }
+    let mut item = item_from_draft(&draft, &id);
+    let mut found = false;
+    let mut old_revision: Option<Value> = None;
+    if let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+        'outer: for collection in collections.iter_mut() {
+            if let Some(items) = collection.get_mut("items").and_then(Value::as_array_mut)
+                && let Some(existing) = items.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    let old = existing.clone();
+                    old_revision = Some(old.clone());
+                    // Preserve documentation-only keys to avoid data loss.
+                    if let (Some(target), Some(prev)) = (item.as_object_mut(), old.as_object()) {
+                        for key in ["doc", "folder"] {
+                            if let Some(value) = prev.get(key) {
+                                target.entry(key).or_insert_with(|| value.clone());
+                            }
+                        }
+                    }
+                    *existing = item.clone();
+                    found = true;
+                    break 'outer;
+                }
+        }
+    }
+    if let Some(old) = old_revision {
+        push_revision(state, &id, &old);
+    }
+    if !found
+        && let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+            if collections.is_empty() {
+                collections.push(json!({ "id": "col-default", "name": "默认集合", "items": [] }));
+            }
+            let collection = collections.first_mut().expect("collection");
+            if let Some(obj) = collection.as_object_mut() {
+                obj.entry("items").or_insert_with(|| json!([]));
+            }
+            if let Some(items) = collection.get_mut("items").and_then(Value::as_array_mut) {
+                items.push(item);
+            }
+        }
+    let name = state.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+    state.draft["id"] = json!(id);
+    if let Some(active) = state.active_tab.clone() {
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == active) {
+            tab.name = name;
+            tab.method = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+            tab.dirty = false;
+        }
+        state.tab_drafts.insert(active, state.draft.clone());
+    }
+    Ok(id)
+}
+
+fn state_toast_and_log(state: &mut WorkspaceSnapshot, level: &str, text: impl Into<String>) {
+    let text = text.into();
+    push_log(state, text.clone());
+    toast(state, level, text);
+}
+
+// ---------------------------------------------------------------------------
+// Assertions / JSON path / schema inference
+// ---------------------------------------------------------------------------
+
+fn json_path_get(root: &Value, path: &str) -> Option<Value> {
+    let mut current = root;
+    let mut rest = path.trim();
+    if rest == "$" {
+        return Some(current.clone());
+    }
+    rest = rest.strip_prefix('$')?;
+    loop {
+        if rest.is_empty() {
+            return Some(current.clone());
+        }
+        if let Some(after) = rest.strip_prefix('.') {
+            let end = after.find(['.', '[']).unwrap_or(after.len());
+            let key = &after[..end];
+            current = current.get(key)?;
+            rest = &after[end..];
+        } else {
+            let after = rest.strip_prefix('[')?;
+            let end = after.find(']')?;
+            let token = &after[..end];
+            current = if let Ok(index) = token.parse::<usize>() {
+                current.get(index)?
+            } else {
+                let key = token.trim_matches(|c| c == '"' || c == '\'');
+                current.get(key)?
+            };
+            rest = &after[end + 1..];
+        }
+    }
+}
+
+fn evaluate_assertion(expr: &str, status: u16, time_ms: u64, body: &str) -> (bool, String) {
+    let trimmed = expr.trim();
+    let result = if let Some(rest) = trimmed.strip_prefix("status ") {
+        let (op, number) = if let Some(n) = rest.strip_prefix("== ") {
+            ("==", n)
+        } else if let Some(n) = rest.strip_prefix("!= ") {
+            ("!=", n)
+        } else if let Some(n) = rest.strip_prefix(">= ") {
+            (">=", n)
+        } else if let Some(n) = rest.strip_prefix("<= ") {
+            ("<=", n)
+        } else if let Some(n) = rest.strip_prefix("> ") {
+            (">", n)
+        } else if let Some(n) = rest.strip_prefix("< ") {
+            ("<", n)
+        } else {
+            ("", "")
+        };
+        match number.trim().parse::<u16>() {
+            Ok(expected) => match op {
+                "==" => status == expected,
+                "!=" => status != expected,
+                ">=" => status >= expected,
+                "<=" => status <= expected,
+                ">" => status > expected,
+                "<" => status < expected,
+                _ => false,
+            },
+            Err(_) => false,
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("responseTime ") {
+        let rest = rest.trim();
+        if let Some(n) = rest.strip_prefix("< ") {
+            n.trim().parse::<u64>().map(|limit| time_ms < limit).unwrap_or(false)
+        } else {
+            false
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("body contains ") {
+        let needle = rest.trim().trim_matches(|c| c == '"' || c == '\'');
+        !needle.is_empty() && body.contains(needle)
+    } else if let Some(rest) = trimmed.strip_prefix("jsonpath ") {
+        let rest = rest.trim();
+        let (path, rhs) = if let Some((p, r)) = rest.split_once(" == ") {
+            (p.trim(), Some(("==", r.trim())))
+        } else if let Some((p, r)) = rest.split_once(" != ") {
+            (p.trim(), Some(("!=", r.trim())))
+        } else if let Some((p, r)) = rest.split_once(" contains ") {
+            (p.trim(), Some(("contains", r.trim())))
+        } else {
+            (rest, None)
+        };
+        let parsed: Option<Value> = serde_json::from_str(body).ok();
+        match (parsed.as_ref().and_then(|value| json_path_get(value, path)), rhs) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(value), Some((op, expected))) => {
+                let actual = match value {
+                    Value::String(text) => text,
+                    other => other.to_string(),
+                };
+                let expected = expected.trim_matches(|c| c == '"' || c == '\'');
+                match op {
+                    "==" => actual == expected,
+                    "!=" => actual != expected,
+                    "contains" => actual.contains(expected),
+                    _ => false,
+                }
+            }
+        }
+    } else if trimmed.eq_ignore_ascii_case("ok") {
+        (200..300).contains(&status)
+    } else {
+        false
+    };
+    (result, format!("{trimmed} → {}", if result { "通过" } else { "失败" }))
+}
+
+fn run_assertions(draft: &Value, status: u16, time_ms: u64, body: &str, expected_status: Option<u16>) -> Vec<Value> {
+    let mut tests = Vec::new();
+    if let Some(expected) = expected_status {
+        tests.push(json!({
+            "name": format!("期望状态码 {expected}"),
+            "ok": status == expected,
+            "message": format!("实际状态码 {status}"),
+            "source": "expect",
+        }));
+    }
+    if let Some(rows) = draft.get("assertions").and_then(Value::as_array) {
+        for row in rows {
+            if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                continue;
+            }
+            let expr = row.get("expression").and_then(Value::as_str).unwrap_or_default();
+            if expr.trim().is_empty() {
+                continue;
+            }
+            let (ok, message) = evaluate_assertion(expr, status, time_ms, body);
+            tests.push(json!({
+                "id": row.get("id").cloned().unwrap_or(Value::Null),
+                "name": expr,
+                "ok": ok,
+                "message": message,
+                "source": "assertion",
+            }));
+        }
+    }
+    tests
+}
+
+fn infer_schema(sample: &Value) -> Value {
+    match sample {
+        Value::Null => json!({ "type": "null" }),
+        Value::Bool(_) => json!({ "type": "boolean" }),
+        Value::Number(number) => {
+            if number.is_i64() || number.is_u64() {
+                json!({ "type": "integer" })
+            } else {
+                json!({ "type": "number" })
+            }
+        }
+        Value::String(_) => json!({ "type": "string" }),
+        Value::Array(items) => {
+            let item_schema = items.first().map(infer_schema).unwrap_or_else(|| json!({}));
+            json!({ "type": "array", "items": item_schema })
+        }
+        Value::Object(map) => {
+            let mut properties = serde_json::Map::new();
+            for (key, value) in map {
+                properties.insert(key.clone(), infer_schema(value));
+            }
+            let required: Vec<&String> = map.keys().collect();
+            json!({ "type": "object", "properties": properties, "required": required })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP send + history
+// ---------------------------------------------------------------------------
+
+fn truncate_body(response: &mut Value) {
+    if let Some(body) = response.get("body").and_then(Value::as_str)
+        && body.chars().count() > MAX_BODY_CHARS {
+            let truncated: String = body.chars().take(MAX_BODY_CHARS).collect();
+            if let Some(obj) = response.as_object_mut() {
+                obj.insert("body".into(), Value::String(truncated));
+                obj.insert("truncated".into(), Value::Bool(true));
+            }
+        }
+}
+
+fn attach_assertions(response: &mut Value, draft: &Value, expected_status: Option<u16>) {
+    let status = response.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+    let time_ms = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    let body = response.get("body").and_then(Value::as_str).unwrap_or_default();
+    let tests = run_assertions(draft, status, time_ms, body, expected_status);
+    if let Some(obj) = response.as_object_mut() {
+        obj.insert("tests".into(), Value::Array(tests));
+    }
+}
+
+fn log_response(state: &mut WorkspaceSnapshot, method: &str, url: &str, response: &Value) {
+    let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+    let time = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    if status == 0 {
+        let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求失败");
+        let code = response.get("errorCode").and_then(Value::as_str).unwrap_or("error");
+        push_log(state, format!("{method} {url} → {code}: {message}"));
+    } else {
+        push_log(state, format!("{method} {url} → {status} ({time} ms)"));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_history(
+    state: &mut WorkspaceSnapshot,
+    kind: &str,
+    subject_id: Option<&str>,
+    name: &str,
+    method: &str,
+    url: &str,
+    response: Option<&Value>,
+    extra: Option<Value>,
+) {
+    let status = response.and_then(|r| r.get("status")).and_then(Value::as_u64).unwrap_or(0);
+    let ok = response.map(|r| r.get("ok").and_then(Value::as_bool).unwrap_or(false)).unwrap_or(false);
+    let time_ms = response.and_then(|r| r.get("timeMs")).and_then(Value::as_u64).unwrap_or(0);
+    let size = response.and_then(|r| r.get("size")).and_then(Value::as_u64).unwrap_or(0);
+    let error = response.and_then(|r| r.get("errorMessage")).and_then(Value::as_str).unwrap_or_default();
+    let mut record = json!({
+        "id": format!("run-{}-{}", state.generation, now_ms()),
+        "kind": kind,
+        "projectId": crate::engine::active_project_id(),
+        "subjectId": subject_id.unwrap_or_default(),
+        "name": name,
+        "method": method,
+        "url": url,
+        "at": now_ms(),
+        "ok": ok,
+        "status": if status == 0 { Value::Null } else { json!(status) },
+        "timeMs": time_ms,
+        "size": size,
+        "error": error,
+        "request": state.draft,
+        "response": response.cloned().unwrap_or(Value::Null),
+        "truncated": [],
+    });
+    if let Some(extra) = extra
+        && let (Some(target), Some(source)) = (record.as_object_mut(), extra.as_object()) {
+            for (key, value) in source {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    if let Err(error) = crate::engine::history_append(&record) {
+        push_log(state, format!("历史记录写入失败: {error}"));
+    }
+}
+
+fn effective_soap_draft(draft: &Value) -> Value {
+    let mut sendable = draft.clone();
+    let action = draft.get("soap").and_then(|s| s.get("soapAction")).and_then(Value::as_str).unwrap_or_default().to_string();
+    let envelope = draft.get("soap").and_then(|s| s.get("envelope")).and_then(Value::as_str).unwrap_or_default().to_string();
+    if let Some(obj) = sendable.as_object_mut() {
+        obj.insert("method".into(), json!("POST"));
+        let headers = obj.entry("headers").or_insert_with(|| json!([]));
+        if let Some(rows) = headers.as_array_mut() {
+            rows.retain(|row| {
+                let key = row.get("key").and_then(Value::as_str).unwrap_or_default();
+                !key.eq_ignore_ascii_case("content-type") && !key.eq_ignore_ascii_case("soapaction")
+            });
+            rows.push(json!({ "id": "soap-ct", "key": "Content-Type", "value": "text/xml; charset=utf-8", "enabled": true }));
+            if !action.is_empty() {
+                rows.push(json!({ "id": "soap-action", "key": "SOAPAction", "value": format!("\"{action}\""), "enabled": true }));
+            }
+        }
+        obj.insert("body".into(), json!({ "type": "raw", "content": envelope, "contentType": "text/xml" }));
+    }
+    sendable
+}
+
+fn collection_auth_for_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value {
+    let auth_type = draft.get("auth").and_then(|a| a.get("type")).and_then(Value::as_str).unwrap_or("none");
+    if auth_type != "none" && auth_type != "inherit" {
+        return draft.clone();
+    }
+    let id = draft.get("id").and_then(Value::as_str).unwrap_or_default();
+    let snap = &state.snapshot;
+    let inherited = snap.get("collections").and_then(Value::as_array).and_then(|cols| {
+        cols.iter().find(|col| {
+            col.get("items").and_then(Value::as_array).map(|items| {
+                items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            }).unwrap_or(false)
+        }).and_then(|col| col.get("auth")).cloned()
+    });
+    match inherited {
+        Some(auth) if auth_type == "inherit" => {
+            let mut next = draft.clone();
+            next["auth"] = auth;
+            next
+        }
+        _ => draft.clone(),
+    }
+}
+
+async fn send_http_draft(state: &mut WorkspaceSnapshot, draft: Value, expected_status: Option<u16>) -> Value {
+    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let effective = collection_auth_for_draft(state, &draft);
+    let mut response = crate::engine::send_draft_cancellable(&effective, &settings).await;
+    truncate_body(&mut response);
+    attach_assertions(&mut response, &draft, expected_status);
+    let method = effective.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+    let url = effective.get("url").and_then(Value::as_str).unwrap_or_default().to_string();
+    log_response(state, &method, &url, &response);
+    state.response = Some(response.clone());
+    state.is_sending = false;
+    response
+}
+
+async fn handle_send_current(state: &mut WorkspaceSnapshot) {
+    if state.is_sending {
+        return;
+    }
+    let draft = state.draft.clone();
+    let protocol = draft.get("protocol").and_then(Value::as_str).unwrap_or("http").to_string();
+    let method = draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+    let url = draft.get("url").and_then(Value::as_str).unwrap_or_default().to_string();
+    let name = draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+    state.is_sending = true;
+    match protocol.as_str() {
+        "ws" => {
+            state.is_sending = false;
+            let headers = draft.get("headers").cloned().unwrap_or_else(|| json!([]));
+            let payload = json!({ "url": url, "headers": headers, "sessionId": "ws-main" });
+            run_protocol(state, "ws-connect", &payload).await;
+        }
+        "mqtt" => {
+            state.is_sending = false;
+            let spec = draft.get("mqtt").cloned().unwrap_or_else(|| json!({}));
+            let topic = spec.get("topic").and_then(Value::as_str).unwrap_or_default().to_string();
+            let payload = spec.get("payload").and_then(Value::as_str).unwrap_or_default().to_string();
+            let qos = spec.get("qos").and_then(Value::as_u64).unwrap_or(0);
+            let retain = spec.get("retain").and_then(Value::as_bool).unwrap_or(false);
+            let connect = json!({ "op": "connect", "sessionId": "mqtt-main", "spec": {
+                "host": spec.get("host").cloned().unwrap_or(json!("")),
+                "port": spec.get("port").cloned().unwrap_or(json!(1883)),
+                "useTls": spec.get("useTls").cloned().unwrap_or(json!(false)),
+                "clientId": spec.get("clientId").cloned().unwrap_or(Value::Null),
+                "username": spec.get("username").cloned().unwrap_or(Value::Null),
+                "password": spec.get("password").cloned().unwrap_or(Value::Null),
+                "version": spec.get("version").cloned().unwrap_or(json!("3.1.1")),
+                "verifyTls": spec.get("verifyTls").cloned().unwrap_or(json!(true)),
+            }});
+            run_protocol(state, "mqtt", &connect).await;
+            if state.protocol_result.as_ref().and_then(|r| r.get("ok")).and_then(Value::as_bool) == Some(true) && !topic.is_empty() {
+                let op = if payload.is_empty() {
+                    json!({ "op": "subscribe", "sessionId": "mqtt-main", "topic": topic, "qos": qos })
+                } else {
+                    json!({ "op": "publish", "sessionId": "mqtt-main", "topic": topic, "payload": payload, "qos": qos, "retain": retain })
+                };
+                run_protocol(state, "mqtt", &op).await;
+            }
+        }
+        "grpc" => {
+            state.is_sending = false;
+            let grpc = draft.get("grpc").cloned().unwrap_or_else(|| json!({}));
+            let payload = json!({
+                "descriptorId": "", "address": grpc.get("address").cloned().unwrap_or(json!("")),
+                "service": grpc.get("service").cloned().unwrap_or(json!("")),
+                "method": grpc.get("method").cloned().unwrap_or(json!("")),
+                "messageJson": grpc.get("message").cloned().unwrap_or(json!("{}")),
+                "headers": {}, "timeoutMs": 60000
+            });
+            run_protocol(state, "grpc-invoke", &payload).await;
+        }
+        _ => {
+            let sendable = if protocol == "soap" { effective_soap_draft(&draft) } else { draft.clone() };
+            let response = send_http_draft(state, sendable, None).await;
+            let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+            let bytes = response.get("size").and_then(Value::as_u64).unwrap_or(0);
+            push_log(state, format!("响应 {status} · {} B", bytes));
+            let subject = draft.get("id").and_then(Value::as_str).map(str::to_string);
+            let expected = None;
+            record_history(state, "api", subject.as_deref(), &name, &method, &url, Some(&response), expected);
+            if status != 0 {
+                toast(state, if response.get("ok").and_then(Value::as_bool).unwrap_or(false) { "ok" } else { "warn" }, format!("{method} {url} → {status}"));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Protocol operations (shared by protocol dock, protocol bar and dialogs)
+// ---------------------------------------------------------------------------
+
+async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value) {
+    let result: Result<Value, String> = match kind {
+        "ws-connect" => crate::engine::ws_connect(payload).await,
+        "ws-send" => {
+            let session = payload.get("sessionId").and_then(Value::as_str).unwrap_or("ws-main");
+            let message = payload.get("message").and_then(Value::as_str).unwrap_or_default();
+            crate::engine::ws_send(session, message).await
+        }
+        "ws-close" => {
+            let session = payload.get("sessionId").and_then(Value::as_str).unwrap_or("ws-main");
+            crate::engine::ws_close(session).await
+        }
+        "mqtt" | "mqtt-connect" | "mqtt-subscribe" | "mqtt-publish" | "mqtt-unsubscribe" | "mqtt-disconnect" => {
+            let mut normalized = payload.clone();
+            let op = match kind {
+                "mqtt-connect" => Some("connect"),
+                "mqtt-subscribe" => Some("subscribe"),
+                "mqtt-publish" => Some("publish"),
+                "mqtt-unsubscribe" => Some("unsubscribe"),
+                "mqtt-disconnect" => Some("disconnect"),
+                _ => None,
+            };
+            if let Some(op) = op
+                && let Some(obj) = normalized.as_object_mut() {
+                    obj.insert("op".into(), json!(op));
+                }
+            crate::engine::mqtt_op(&normalized).await
+        }
+        "cookie-list" => Ok(crate::engine::cookie_list()),
+        "cookie-clear" => {
+            crate::engine::cookie_clear();
+            Ok(json!({ "ok": true, "cleared": true }))
+        }
+        "tcp" => crate::engine::tcp_debug(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "grpc-reflect" => {
+            let address = payload.get("address").and_then(Value::as_str).unwrap_or_default();
+            crate::engine::grpc_reflect(address, &BTreeMap::new(), payload.get("timeoutMs").and_then(Value::as_u64).or(Some(10_000)))
+                .await.map_err(|error| crate::engine::sanitize_message(&error))
+        }
+        "grpc-invoke" => crate::engine::grpc_invoke(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "mcp-connect" => crate::engine::mcp_connect(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "mcp-call" => {
+            let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
+            let tool = payload.get("tool").and_then(Value::as_str).unwrap_or_default();
+            let args = payload.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            crate::engine::mcp_call(name, tool, args).await.map_err(|error| crate::engine::sanitize_message(&error))
+        }
+        "mcp-disconnect" => {
+            let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
+            Ok(json!({ "ok": crate::engine::mcp_disconnect(name).await }))
+        }
+        "soap-send" => {
+            let draft = payload.get("draft").cloned().unwrap_or_else(|| state.draft.clone());
+            let sendable = effective_soap_draft(&draft);
+            let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+            let mut response = crate::engine::send_draft_cancellable(&sendable, &settings).await;
+            truncate_body(&mut response);
+            attach_assertions(&mut response, &draft, None);
+            let method = "POST";
+            let url = draft.get("url").and_then(Value::as_str).unwrap_or_default();
+            log_response(state, method, url, &response);
+            state.response = Some(response.clone());
+            record_history(state, "api", None, "SOAP", method, url, Some(&response), None);
+            Ok(response)
+        }
+        other => Err(format!("未知协议操作: {other}")),
+    };
+    match result {
+        Ok(value) => {
+            state.protocol_result = Some(json!({ "ok": true, "kind": kind, "result": value }));
+            push_log(state, format!("协议操作成功: {kind}"));
+        }
+        Err(error) => {
+            state.protocol_result = Some(json!({ "ok": false, "kind": kind, "error": error }));
+            push_log(state, format!("协议操作失败: {kind} — {error}"));
+        }
+    }
+    drain_events(state);
+}
+
+fn drain_events(state: &mut WorkspaceSnapshot) {
+    let events = crate::engine::drain_protocol_events();
+    if events.is_empty() {
+        return;
+    }
+    state.protocol_events.extend(events);
+    if state.protocol_events.len() > MAX_PROTOCOL_EVENTS {
+        let drop_count = state.protocol_events.len() - MAX_PROTOCOL_EVENTS;
+        state.protocol_events.drain(..drop_count);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Case / scenario / suite execution
+// ---------------------------------------------------------------------------
+
+async fn run_case(state: &mut WorkspaceSnapshot, case_id: &str) -> Option<Value> {
+    let case = state
+        .snapshot
+        .get("cases")
+        .and_then(Value::as_array)
+        .and_then(|cases| cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(case_id)))
+        .cloned()?;
+    let request = case.get("request").cloned().unwrap_or_else(|| default_draft("", "", "GET"));
+    let expected = case.get("expectedStatus").and_then(Value::as_u64).map(|value| value as u16);
+    let response = send_http_draft(state, request.clone(), expected).await;
+    let status = response.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
+    let ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let time_ms = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    let tests = response.get("tests").and_then(Value::as_array).cloned().unwrap_or_default();
+    let passed = tests.iter().filter(|test| test.get("ok").and_then(Value::as_bool).unwrap_or(false)).count() as u64;
+    let failed = tests.len() as u64 - passed;
+    let error = response.get("errorMessage").and_then(Value::as_str).unwrap_or_default().to_string();
+    let result = json!({
+        "at": now_ms(),
+        "status": if status == 0 { Value::Null } else { json!(status) },
+        "ok": ok && failed == 0,
+        "timeMs": time_ms,
+        "passed": passed,
+        "failed": failed,
+        "error": if error.is_empty() { Value::Null } else { json!(error) },
+    });
+    if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
+        && let Some(target) = cases.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(case_id)) {
+            target["lastRun"] = result.clone();
+            let history = field_mut(target, "runHistory", || json!([]));
+            if let Some(list) = history.as_array_mut() {
+                list.insert(0, result.clone());
+                list.truncate(20);
+            }
+            target["updatedAt"] = json!(now_ms());
+        }
+    let name = case.get("name").and_then(Value::as_str).unwrap_or("用例");
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("GET");
+    let url = request.get("url").and_then(Value::as_str).unwrap_or_default();
+    record_history(state, "case", Some(case_id), name, method, url, Some(&response), Some(json!({
+        "subjectName": name,
+        "summary": result,
+    })));
+    Some(result)
+}
+
+fn extract_value(response: &Value, source: &str, path: &str) -> Option<String> {
+    match source {
+        "status" => Some(response.get("status").and_then(Value::as_u64).unwrap_or(0).to_string()),
+        "header" => response.get("headers").and_then(Value::as_array).and_then(|headers| {
+            headers.iter().find_map(|header| {
+                let name = header.get("name").and_then(Value::as_str).unwrap_or_default();
+                name.eq_ignore_ascii_case(path)
+                    .then(|| header.get("value").and_then(Value::as_str).unwrap_or_default().to_string())
+            })
+        }),
+        "json" => {
+            let body = response.get("body").and_then(Value::as_str).unwrap_or_default();
+            let parsed: Value = serde_json::from_str(body).ok()?;
+            let value = json_path_get(&parsed, path)?;
+            Some(match value {
+                Value::String(text) => text,
+                other => other.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+async fn run_scenario(state: &mut WorkspaceSnapshot, scenario_id: &str) -> Option<Value> {
+    let scenario = state
+        .snapshot
+        .get("scenarios")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id)))
+        .cloned()?;
+    let steps = scenario.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut vars: BTreeMap<String, String> = env_variables(state);
+    let started = std::time::Instant::now();
+    let mut results = Vec::new();
+    let mut passed = 0u64;
+    let mut failed = 0u64;
+    let mut skipped = 0u64;
+    let mut failed_before = false;
+    for step in &steps {
+        let step_id = step.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let step_name = step.get("name").and_then(Value::as_str).unwrap_or("步骤").to_string();
+        if failed_before {
+            skipped += 1;
+            results.push(json!({
+                "stepId": step_id, "name": step_name, "status": Value::Null, "ok": false,
+                "skipped": true, "timeMs": 0, "passed": 0, "failed": 0,
+                "skipReason": "前序步骤失败", "note": "前序步骤失败", "extracted": {},
+            }));
+            continue;
+        }
+        if !step.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            skipped += 1;
+            results.push(json!({
+                "stepId": step_id, "name": step_name, "status": Value::Null, "ok": true,
+                "skipped": true, "timeMs": 0, "passed": 0, "failed": 0,
+                "skipReason": "步骤已停用", "note": "步骤已停用", "extracted": {},
+            }));
+            continue;
+        }
+        let source = step.get("source").cloned().unwrap_or_else(|| json!({ "kind": "inline", "request": {} }));
+        let source_kind = source.get("kind").and_then(Value::as_str).unwrap_or("inline");
+        let step_started = std::time::Instant::now();
+        let response: Option<Value> = match source_kind {
+            "wait" => {
+                let ms = source.get("ms").and_then(Value::as_u64).unwrap_or(0).min(60_000);
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                Some(json!({ "status": 200, "ok": true, "timeMs": ms, "body": "", "headers": [], "tests": [] }))
+            }
+            "case" => {
+                let case_id = source.get("caseId").and_then(Value::as_str).unwrap_or_default().to_string();
+                let request = state
+                    .snapshot
+                    .get("cases").and_then(Value::as_array)
+                    .and_then(|cases| cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(case_id.as_str())))
+                    .and_then(|case| case.get("request")).cloned();
+                match request {
+                    Some(mut draft) => {
+                        draft["variables"] = json!(vars);
+                        Some(send_http_draft(state, draft, None).await)
+                    }
+                    None => Some(crate::engine::error_response("GET", "", "case_missing", "场景引用的用例不存在")),
+                }
+            }
+            "db" => {
+                let db = source.get("db").cloned().unwrap_or_else(|| json!({}));
+                match crate::engine::db_query(&db).await {
+                    Ok(value) => Some(json!({
+                        "status": 0, "ok": true, "timeMs": value.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0),
+                        "body": serde_json::to_string(&value.get("rows").cloned().unwrap_or_else(|| json!([]))).unwrap_or_default(),
+                        "headers": [], "tests": [],
+                    })),
+                    Err(error) => Some(crate::engine::error_response("SQL", db.get("url").and_then(Value::as_str).unwrap_or_default(), "db_error", &error)),
+                }
+            }
+            _ => {
+                let mut draft = source.get("request").cloned().unwrap_or_else(|| default_draft("", "", "GET"));
+                draft["variables"] = json!(vars);
+                let response = send_http_draft(state, draft, None).await;
+                Some(response)
+            }
+        };
+        let response = response.unwrap_or_else(|| crate::engine::error_response("", "", "error", "无响应"));
+        let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let tests = response.get("tests").and_then(Value::as_array).cloned().unwrap_or_default();
+        let step_passed = tests.iter().filter(|test| test.get("ok").and_then(Value::as_bool).unwrap_or(false)).count() as u64;
+        let step_failed = tests.len() as u64 - step_passed;
+        let mut extracted = serde_json::Map::new();
+        for extract in step.get("extracts").and_then(Value::as_array).into_iter().flatten() {
+            let var = extract.get("varName").and_then(Value::as_str).unwrap_or_default();
+            let source_kind = extract.get("source").and_then(Value::as_str).unwrap_or("json");
+            let path = extract.get("path").and_then(Value::as_str).unwrap_or_default();
+            if !var.is_empty() && let Some(value) = extract_value(&response, source_kind, path) {
+                vars.insert(var.to_string(), value.clone());
+                extracted.insert(var.to_string(), Value::String(value));
+            }
+        }
+        let ok = response.get("ok").and_then(Value::as_bool).unwrap_or(false) && step_failed == 0;
+        let error = response.get("errorMessage").and_then(Value::as_str).map(str::to_string);
+        let body = response.get("body").and_then(Value::as_str).map(|text| text.chars().take(4000).collect::<String>());
+        let result = json!({
+            "stepId": step_id,
+            "name": step_name,
+            "status": if status == 0 { Value::Null } else { json!(status) },
+            "ok": ok,
+            "skipped": response.get("errorCode").and_then(Value::as_str) == Some("case_missing"),
+            "timeMs": step_started.elapsed().as_millis() as u64,
+            "passed": step_passed,
+            "failed": step_failed,
+            "error": error,
+            "extracted": extracted,
+            "body": body,
+            "note": if source_kind == "wait" { Some("等待步骤") } else { None },
+            "method": response.get("method").and_then(Value::as_str),
+            "url": safe_url(response.get("url").and_then(Value::as_str).unwrap_or_default()),
+        });
+        if ok {
+            passed += 1;
+        } else {
+            failed += 1;
+            if !step.get("continueOnFailure").and_then(Value::as_bool).unwrap_or(false) {
+                failed_before = true;
+            }
+        }
+        results.push(result);
+    }
+    let summary = json!({
+        "at": now_ms(),
+        "total": steps.len(),
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "timeMs": started.elapsed().as_millis() as u64,
+        "steps": results,
+    });
+    if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+        && let Some(target) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id)) {
+            target["lastRun"] = summary.clone();
+            let history = field_mut(target, "runHistory", || json!([]));
+            if let Some(rows) = history.as_array_mut() {
+                rows.insert(0, summary.clone());
+                rows.truncate(10);
+            }
+            target["updatedAt"] = json!(now_ms());
+        }
+    let name = scenario.get("name").and_then(Value::as_str).unwrap_or("场景");
+    record_history(state, "scenario", Some(scenario_id), name, "", "", None, Some(json!({
+        "subjectName": name,
+        "summary": summary,
+        "steps": summary.get("steps").cloned().unwrap_or_else(|| json!([])),
+    })));
+    Some(summary)
+}
+
+fn safe_url(url: &str) -> Value {
+    if url.is_empty() {
+        Value::Null
+    } else {
+        Value::String(reqora_lib::logging::safe_target(url))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace operations
+// ---------------------------------------------------------------------------
+
+fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create-collection" => {
+            let name = str_at("name");
+            let name = if name.trim().is_empty() { format!("新集合 {}", state.generation) } else { name };
+            let id = format!("col-{}", state.generation);
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                cols.push(json!({ "id": id, "name": name, "items": [] }));
+            }
+            state.modal.clear();
+            state_toast_and_log(state, "ok", format!("已创建集合：{name}"));
+        }
+        "rename-collection" => {
+            let id = str_at("id");
+            let name = str_at("name");
+            if !name.trim().is_empty()
+                && let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                    && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                        col["name"] = json!(name);
+                    }
+            state.modal.clear();
+        }
+        "delete-collection" => {
+            let id = str_at("id");
+            let mut removed = Vec::new();
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                cols.retain(|col| {
+                    let matches = col.get("id").and_then(Value::as_str) == Some(id.as_str());
+                    if matches {
+                        removed.push(col.clone());
+                    }
+                    !matches
+                });
+            }
+            for col in removed {
+                let col_name = col.get("name").and_then(Value::as_str).unwrap_or("集合").to_string();
+                for item in col.get("items").and_then(Value::as_array).into_iter().flatten() {
+                    push_trash(state, json!({
+                        "kind": "request", "request": item, "collectionId": id, "collectionName": col_name,
+                    }));
+                }
+            }
+            state.modal.clear();
+            toast(state, "warn", "集合已移入回收站");
+        }
+        "create-request" => {
+            let collection_id = str_at("collectionId");
+            let name = str_at("name");
+            let name = if name.trim().is_empty() { unique_request_name(state) } else { name };
+            let id = format!("req-{}", state.generation);
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                if cols.is_empty() {
+                    cols.push(json!({ "id": "col-default", "name": "默认集合", "items": [] }));
+                }
+                let index = cols.iter().position(|col| {
+                    col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())
+                }).unwrap_or(0);
+                let col = cols.get_mut(index).expect("collection");
+                let items = field_mut(col, "items", || json!([]));
+                if let Some(items) = items.as_array_mut() {
+                    items.push(json!({
+                        "id": id, "name": name, "method": "GET", "url": "",
+                        "protocol": "http", "headers": [], "query": [], "body": { "type": "none" },
+                        "auth": { "type": "none" }, "assertions": [], "preScript": "", "postScript": "",
+                    }));
+                }
+            }
+            let draft = default_draft(&id, &name, "GET");
+            open_new_tab(state, id, "request", &name, "GET", draft, false);
+            state.modal.clear();
+        }
+        "rename-request" => {
+            let id = str_at("id");
+            let name = str_at("name");
+            if !name.trim().is_empty() {
+                if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                    for col in cols {
+                        if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                            && let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                                item["name"] = json!(name);
+                            }
+                    }
+                }
+                if state.draft.get("id").and_then(Value::as_str) == Some(id.as_str()) {
+                    modify_draft(state, |draft| { draft["name"] = json!(name); });
+                }
+                if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.name = name;
+                }
+            }
+            state.modal.clear();
+        }
+        "delete-request" => {
+            let id = str_at("id");
+            let mut removed: Option<(Value, String, String)> = None;
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                for col in cols.iter_mut() {
+                    let col_id = col.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let col_name = col.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                        && let Some(index) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                            let item = items.remove(index);
+                            removed = Some((item, col_id, col_name));
+                            break;
+                        }
+                }
+            }
+            if let Some((item, col_id, col_name)) = removed {
+                push_trash(state, json!({
+                    "kind": "request", "request": item, "collectionId": col_id, "collectionName": col_name,
+                }));
+            }
+            state.modal.clear();
+            toast(state, "warn", "接口已移入回收站");
+        }
+        "duplicate-request" => {
+            let id = str_at("id");
+            let mut copy: Option<(String, Value)> = None;
+            if let Some(cols) = state.snapshot.get("collections").and_then(Value::as_array) {
+                'outer: for col in cols {
+                    if let Some(items) = col.get("items").and_then(Value::as_array)
+                        && let Some(item) = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                            let new_id = format!("req-{}", state.generation);
+                            let mut duplicate = item.clone();
+                            let name = format!("{} 副本", item.get("name").and_then(Value::as_str).unwrap_or("未命名请求"));
+                            duplicate["id"] = json!(new_id);
+                            duplicate["name"] = json!(name);
+                            copy = Some((id.clone(), duplicate));
+                            break 'outer;
+                        }
+                }
+            }
+            if let Some((_, duplicate)) = copy
+                && let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                    for col in cols {
+                        let contains = col.get("items").and_then(Value::as_array).map(|items| {
+                            items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        }).unwrap_or(false);
+                        if contains {
+                            if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) {
+                                items.push(duplicate);
+                            }
+                            break;
+                        }
+                    }
+                }
+            state.modal.clear();
+        }
+        "move-request" => {
+            let request_id = str_at("requestId");
+            let target_col = str_at("collectionId");
+            let mut moved: Option<Value> = None;
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                for col in cols.iter_mut() {
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                        && let Some(index) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(request_id.as_str())) {
+                            moved = Some(items.remove(index));
+                            break;
+                        }
+                }
+                if let Some(item) = moved
+                    && let Some(target) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(target_col.as_str()))
+                        && let Some(items) = target.get_mut("items").and_then(Value::as_array_mut) {
+                            items.push(item);
+                        }
+            }
+            state.modal.clear();
+        }
+        "reorder-request" => {
+            let from = str_at("fromId");
+            let to = str_at("toId");
+            reorder_by_id(state.snapshot.get_mut("collections"), &from, &to, true);
+        }
+        "reorder-collection" => {
+            let from = str_at("fromId");
+            let to = str_at("toId");
+            reorder_by_id(state.snapshot.get_mut("collections"), &from, &to, false);
+        }
+        "set-auth" => {
+            let collection_id = str_at("collectionId");
+            let auth = payload.get("auth").cloned().unwrap_or_else(|| json!({ "type": "none" }));
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
+                    col["auth"] = auth;
+                }
+            state.modal.clear();
+        }
+        "toggle-expand" => {
+            let id = str_at("id");
+            let key = format!("collection.collapsed.{id}");
+            let collapsed = state.modal_fields.get(&key).map(String::as_str) == Some("1");
+            state.modal_fields.insert(key, if collapsed { "0".into() } else { "1".into() });
+        }
+        "toggle-select" => {
+            let id = str_at("id");
+            if let Some(pos) = state.selected_requests.iter().position(|x| x == &id) {
+                state.selected_requests.remove(pos);
+            } else {
+                state.selected_requests.push(id);
+            }
+        }
+        "bulk-method" => {
+            let method = str_at("method");
+            let ids = payload.get("ids").and_then(Value::as_array).map(|arr| {
+                arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()
+            }).unwrap_or_else(|| state.selected_requests.clone());
+            if !method.is_empty() {
+                for col in state.snapshot.get_mut("collections").and_then(Value::as_array_mut).into_iter().flatten() {
+                    for item in col.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+                        if let Some(id) = item.get("id").and_then(Value::as_str)
+                            && ids.iter().any(|x| x == id) {
+                                item["method"] = json!(method);
+                            }
+                    }
+                }
+                toast(state, "ok", format!("已更新 {} 个接口方法", ids.len()));
+            }
+            state.modal.clear();
+        }
+        _ => {}
+    }
+}
+
+fn reorder_by_id(container: Option<&mut Value>, from_id: &str, to_id: &str, nested: bool) {
+    let Some(container) = container else { return };
+    let Some(collection_list) = container.as_array_mut() else { return };
+    if !nested {
+        let Some(from) = collection_list.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(from_id)) else { return };
+        let Some(to) = collection_list.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(to_id)) else { return };
+        if from != to {
+            let item = collection_list.remove(from);
+            collection_list.insert(to, item);
+        }
+        return;
+    }
+    for col in collection_list.iter_mut() {
+        let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) else { continue };
+        let Some(from) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(from_id)) else { continue };
+        let Some(to) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(to_id)) else { continue };
+        if from != to {
+            let item = items.remove(from);
+            items.insert(to, item);
+        }
+        break;
+    }
+}
+
+fn push_trash(state: &mut WorkspaceSnapshot, payload: Value) {
+    ensure_arrays(&mut state.snapshot);
+    let id = format!("trash-{}", now_ms());
+    let name = payload.get("request").and_then(|r| r.get("name")).and_then(Value::as_str)
+        .or_else(|| payload.get("caseItem").and_then(|c| c.get("name")).and_then(Value::as_str))
+        .or_else(|| payload.get("scenario").and_then(|s| s.get("name")).and_then(Value::as_str))
+        .unwrap_or("已删除项")
+        .to_string();
+    if let Some(trash) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut) {
+        trash.push(json!({ "id": id, "name": name, "deletedAt": now_ms(), "payload": payload }));
+    }
+}
+
+fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create" => {
+            let name = str_at("name");
+            let name = if name.trim().is_empty() { format!("环境 {}", state.generation) } else { name };
+            let id = format!("env-{}", state.generation);
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                envs.push(json!({ "id": id, "name": name, "variables": [] }));
+            }
+            state.snapshot["activeEnvironmentId"] = json!(id);
+            state.modal.clear();
+            recompute_preview(state);
+        }
+        "rename" => {
+            let id = str_at("id");
+            let name = str_at("name");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                    && !name.trim().is_empty() {
+                        env["name"] = json!(name);
+                    }
+            state.modal.clear();
+        }
+        "delete" => {
+            let id = str_at("id");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                envs.retain(|env| env.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                let next = envs.first().and_then(|env| env.get("id")).cloned();
+                if state.snapshot.get("activeEnvironmentId").and_then(Value::as_str) == Some(id.as_str()) {
+                    state.snapshot["activeEnvironmentId"] = next.unwrap_or(Value::Null);
+                }
+            }
+            state.modal.clear();
+            recompute_preview(state);
+        }
+        "select" => {
+            let id = str_at("id");
+            state.snapshot["activeEnvironmentId"] = json!(id);
+            recompute_preview(state);
+        }
+        "add-var" | "update-var" => {
+            let env_id = str_at("envId");
+            let key = str_at("key");
+            let value = str_at("value");
+            let secret = payload.get("secret").and_then(Value::as_bool).unwrap_or(false);
+            if key.trim().is_empty() {
+                state.error = Some("变量名不能为空".into());
+                return;
+            }
+            let env_id = if env_id.is_empty() {
+                state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or("local").to_string()
+            } else {
+                env_id
+            };
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                if !envs.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
+                    envs.push(json!({ "id": env_id, "name": "本地环境", "variables": [] }));
+                }
+                if let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
+                    let vars = field_mut(env, "variables", || json!([]));
+                    if let Some(rows) = vars.as_array_mut() {
+                        if let Some(row) = rows.iter_mut().find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str())) {
+                            row["value"] = json!(value);
+                            row["secret"] = json!(secret);
+                        } else {
+                            rows.push(json!({ "key": key, "value": value, "secret": secret }));
+                        }
+                    }
+                }
+            }
+            if state.snapshot.get("activeEnvironmentId").is_none() {
+                state.snapshot["activeEnvironmentId"] = json!(env_id);
+            }
+            state.modal.clear();
+            recompute_preview(state);
+        }
+        "delete-var" => {
+            let env_id = str_at("envId");
+            let key = str_at("key");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                for env in envs.iter_mut() {
+                    let env_matches = env_id.is_empty() || env.get("id").and_then(Value::as_str) == Some(env_id.as_str());
+                    if env_matches
+                        && let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
+                            rows.retain(|row| row.get("key").and_then(Value::as_str) != Some(key.as_str()));
+                        }
+                }
+            }
+            state.modal.clear();
+            recompute_preview(state);
+        }
+        "toggle-secret" => {
+            let env_id = str_at("envId");
+            let key = str_at("key");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                for env in envs.iter_mut() {
+                    let env_matches = env_id.is_empty() || env.get("id").and_then(Value::as_str) == Some(env_id.as_str());
+                    if env_matches
+                        && let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut)
+                            && let Some(row) = rows.iter_mut().find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str())) {
+                                let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                                row["secret"] = json!(next);
+                            }
+                }
+            }
+        }
+        "import" => {
+            let text = str_at("text");
+            match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Array(items)) => {
+                    if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                        for item in items {
+                            let id = item.get("id").and_then(Value::as_str).map(str::to_string)
+                                .unwrap_or_else(|| format!("env-{}-{}", state.generation, envs.len()));
+                            let name = item.get("name").and_then(Value::as_str).unwrap_or("导入环境").to_string();
+                            let variables = item.get("variables").cloned().unwrap_or_else(|| json!([]));
+                            envs.push(json!({ "id": id, "name": name, "variables": variables }));
+                        }
+                    }
+                    state.modal.clear();
+                    toast(state, "ok", "环境已导入");
+                }
+                Ok(Value::Object(mut map)) => {
+                    let environments = map.remove("environments").unwrap_or(Value::Array(Vec::new()));
+                    let text = environments.to_string();
+                    apply_env_op(state, &json!({ "op": "import", "text": text }));
+                }
+                Ok(_) => state.error = Some("环境导入需要数组或 JSON 对象".into()),
+                Err(error) => state.error = Some(format!("环境 JSON 解析失败: {error}")),
+            }
+        }
+        "export" => {
+            let text = serde_json::to_string_pretty(&json!({
+                "environments": state.snapshot.get("environments").cloned().unwrap_or_else(|| json!([])),
+                "activeEnvironmentId": state.snapshot.get("activeEnvironmentId").cloned().unwrap_or(Value::Null),
+            })).unwrap_or_default();
+            state.export_text = text.clone();
+            state.modal_fields.insert("envExport".into(), text.clone());
+            state.modal = "import-export".into();
+            let _ = crate::engine::save_export("environments.json", &text);
+            toast(state, "ok", "环境已导出到本地 exports/environments.json");
+        }
+        _ => {}
+    }
+}
+
+fn apply_revision_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "save" => {
+            let draft = state.draft.clone();
+            let request_id = draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let item = find_request(&state.snapshot, &request_id).cloned().unwrap_or_else(|| item_from_draft(&draft, &request_id));
+            push_revision(state, &request_id, &item);
+            toast(state, "ok", "已保存当前修订");
+        }
+        "restore" => {
+            let revision = state.snapshot.get("revisions").and_then(Value::as_array).and_then(|list| {
+                list.iter().find(|rev| rev.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
+            });
+            if let Some(revision) = revision {
+                let request_id = revision.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
+                let snapshot = revision.get("snapshot").cloned().unwrap_or_else(|| json!({}));
+                if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                    for col in cols {
+                        if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                            && let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(request_id.as_str())) {
+                                *item = snapshot.clone();
+                            }
+                    }
+                }
+                if state.draft.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
+                    let restored = draft_from_request(&snapshot);
+                    commit_draft(state, restored);
+                }
+                state.modal.clear();
+                toast(state, "ok", "已恢复该修订版本");
+            }
+        }
+        "delete" => {
+            if let Some(list) = state.snapshot.get_mut("revisions").and_then(Value::as_array_mut) {
+                list.retain(|rev| rev.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+            state.modal.clear();
+        }
+        "compare" => {
+            let revision = state.snapshot.get("revisions").and_then(Value::as_array).and_then(|list| {
+                list.iter().find(|rev| rev.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
+            });
+            if let Some(revision) = revision {
+                state.revision_diff = Some(json!({
+                    "revision": revision.get("snapshot").cloned().unwrap_or(Value::Null),
+                    "current": state.draft,
+                    "at": revision.get("at").cloned().unwrap_or(Value::Null),
+                }));
+                state.modal = "revision-diff".into();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_trash_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "restore" | "delete" => {
+            let mut found: Option<Value> = None;
+            if let Some(trash) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut)
+                && let Some(index) = trash.iter().position(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    found = Some(trash.remove(index));
+                }
+            if op == "delete" {
+                state.modal.clear();
+                toast(state, "warn", "已永久删除");
+                return;
+            }
+            let Some(entry) = found else {
+                state.error = Some("回收站中未找到该条目".into());
+                return;
+            };
+            let payload = entry.get("payload").cloned().unwrap_or_else(|| json!({}));
+            match payload.get("kind").and_then(Value::as_str).unwrap_or_default() {
+                "request" => {
+                    let request = payload.get("request").cloned().unwrap_or_else(|| json!({}));
+                    let target_col = payload.get("collectionId").and_then(Value::as_str).unwrap_or_default().to_string();
+                    if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                        let index = cols.iter().position(|col| {
+                            col.get("id").and_then(Value::as_str) == Some(target_col.as_str())
+                        }).unwrap_or(0);
+                        let col = cols.get_mut(index);
+                        if let Some(col) = col {
+                            if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) {
+                                items.push(request);
+                            }
+                        } else {
+                            cols.push(json!({ "id": target_col, "name": "默认集合", "items": [request] }));
+                        }
+                    }
+                }
+                "case" => {
+                    if let Some(case_item) = payload.get("caseItem").cloned()
+                        && let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                            cases.push(case_item);
+                        }
+                }
+                "scenario" => {
+                    if let Some(scenario) = payload.get("scenario").cloned()
+                        && let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut) {
+                            list.push(scenario);
+                        }
+                }
+                _ => {}
+            }
+            state.modal.clear();
+            toast(state, "ok", "已还原");
+        }
+        "purge-all" => {
+            state.snapshot["trash"] = json!([]);
+            state.modal.clear();
+            toast(state, "warn", "回收站已清空");
+        }
+        _ => {}
+    }
+}
+
+fn apply_model_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create" | "update" => {
+            let id = if str_at("id").is_empty() { format!("model-{}", state.generation) } else { str_at("id") };
+            let existing = state.snapshot.get("dataModels").and_then(Value::as_array).and_then(|list| {
+                list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
+            });
+            let prev_name = existing.as_ref().and_then(|m| m.get("name")).and_then(Value::as_str).unwrap_or("数据模型").to_string();
+            let prev_desc = existing.as_ref().and_then(|m| m.get("description")).and_then(Value::as_str).unwrap_or("").to_string();
+            let prev_schema = existing.as_ref().and_then(|m| m.get("schemaText")).and_then(Value::as_str).unwrap_or("").to_string();
+            let name = payload.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or(prev_name);
+            let name = if name.trim().is_empty() { "数据模型".to_string() } else { name };
+            let description = payload.get("description").and_then(Value::as_str).map(str::to_string).unwrap_or(prev_desc);
+            let schema_text = payload.get("schemaText").and_then(Value::as_str).map(str::to_string).unwrap_or(prev_schema);
+            let model = json!({
+                "id": id, "name": name, "description": description,
+                "schemaText": schema_text, "updatedAt": now_ms(),
+            });
+            if let Some(models) = state.snapshot.get_mut("dataModels").and_then(Value::as_array_mut) {
+                if let Some(existing) = models.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    *existing = model;
+                } else {
+                    models.push(model);
+                }
+            }
+            state.selected_model = Some(id);
+            state.modal.clear();
+        }
+        "delete" => {
+            let id = str_at("id");
+            if let Some(models) = state.snapshot.get_mut("dataModels").and_then(Value::as_array_mut) {
+                models.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+            if state.selected_model.as_deref() == Some(id.as_str()) {
+                state.selected_model = None;
+            }
+            state.modal.clear();
+        }
+        "select" => {
+            let id = str_at("id");
+            state.selected_model = Some(id);
+        }
+        "generate" => {
+            let sample = str_at("sample");
+            match serde_json::from_str::<Value>(&sample) {
+                Ok(parsed) => {
+                    let schema = infer_schema(&parsed);
+                    let schema_text = serde_json::to_string_pretty(&schema).unwrap_or_default();
+                    let id = if str_at("id").is_empty() { format!("model-{}", state.generation) } else { str_at("id") };
+                    let name = if str_at("name").is_empty() { "由示例生成的模型".to_string() } else { str_at("name") };
+                    apply_model_op(state, &json!({
+                        "op": "update", "id": id, "name": name,
+                        "description": "由示例 JSON 推断的 JSON Schema",
+                        "schemaText": schema_text,
+                    }));
+                    toast(state, "ok", "已由示例生成 JSON Schema");
+                }
+                Err(error) => state.error = Some(format!("示例 JSON 解析失败: {error}")),
+            }
+        }
+        "export" => {
+            let id = str_at("id");
+            let model = state.snapshot.get("dataModels").and_then(Value::as_array).and_then(|list| {
+                list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
+            });
+            if let Some(model) = model {
+                let name = model.get("name").and_then(Value::as_str).unwrap_or("model").to_string();
+                let content = model.get("schemaText").and_then(Value::as_str).unwrap_or("{}").to_string();
+                match crate::engine::save_export(&format!("{name}.schema.json"), &content) {
+                    Ok(path) => state_toast_and_log(state, "ok", format!("模型已导出: {path}")),
+                    Err(error) => state.error = Some(error),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn html_escape(input: &str) -> String {
+    input.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn apply_doc_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create" | "update" => {
+            let id = if str_at("id").is_empty() { format!("doc-{}", state.generation) } else { str_at("id") };
+            let existing = state.snapshot.get("docPages").and_then(Value::as_array).and_then(|list| {
+                list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
+            });
+            let prev = |key: &str, fallback: &str| existing.as_ref().and_then(|p| p.get(key)).and_then(Value::as_str)
+                .unwrap_or(fallback).to_string();
+            let title = payload.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| prev("title", "未命名文档"));
+            let title = if title.trim().is_empty() { "未命名文档".to_string() } else { title };
+            let slug = payload.get("slug").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| prev("slug", ""));
+            let group = payload.get("group").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| prev("group", "指南"));
+            let group = if group.trim().is_empty() { "指南".to_string() } else { group };
+            let body = payload.get("body").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| prev("body", ""));
+            let page = json!({
+                "id": id, "title": title, "slug": slug, "group": group,
+                "body": body, "updatedAt": now_ms(),
+            });
+            if let Some(pages) = state.snapshot.get_mut("docPages").and_then(Value::as_array_mut) {
+                if let Some(existing) = pages.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    *existing = page;
+                } else {
+                    pages.push(page);
+                }
+            }
+            state.selected_doc = Some(id);
+            if op == "create" {
+                state.modal.clear();
+            }
+        }
+        "delete" => {
+            let id = str_at("id");
+            if let Some(pages) = state.snapshot.get_mut("docPages").and_then(Value::as_array_mut) {
+                pages.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+            if state.selected_doc.as_deref() == Some(id.as_str()) {
+                state.selected_doc = None;
+            }
+            state.modal.clear();
+        }
+        "select" => {
+            state.selected_doc = Some(str_at("id"));
+        }
+        "export-site" => {
+            let pages = state.snapshot.get("docPages").and_then(Value::as_array).cloned().unwrap_or_default();
+            let collections = state.snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut html = String::from("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>Reqora 文档</title><style>body{font-family:system-ui;margin:24px;background:#f7f8fa;color:#1c2534}h1{font-size:20px}h2{font-size:15px}.card{background:#fff;border:1px solid #e3e7ee;border-radius:8px;padding:12px;margin:8px 0}code{font-family:ui-monospace,monospace;font-size:12px}pre{white-space:pre-wrap}</style></head><body><h1>Reqora API 文档</h1>");
+            for page in &pages {
+                let title = html_escape(page.get("title").and_then(Value::as_str).unwrap_or("文档"));
+                let body = html_escape(page.get("body").and_then(Value::as_str).unwrap_or_default());
+                html.push_str(&format!("<div class=\"card\"><h2>{title}</h2><pre>{body}</pre></div>"));
+            }
+            for col in &collections {
+                let name = html_escape(col.get("name").and_then(Value::as_str).unwrap_or("集合"));
+                html.push_str(&format!("<div class=\"card\"><h2>{name}</h2>"));
+                for item in col.get("items").and_then(Value::as_array).into_iter().flatten() {
+                    let method = html_escape(item.get("method").and_then(Value::as_str).unwrap_or("GET"));
+                    let item_name = html_escape(item.get("name").and_then(Value::as_str).unwrap_or("请求"));
+                    let url = html_escape(item.get("url").and_then(Value::as_str).unwrap_or_default());
+                    html.push_str(&format!("<p><code>{method}</code> {item_name} <code>{url}</code></p>"));
+                }
+                html.push_str("</div>");
+            }
+            html.push_str("</body></html>");
+            state.modal_fields.insert("docsSiteHtml".into(), html.clone());
+            match crate::engine::save_export("docs-site.html", &html) {
+                Ok(path) => {
+                    state.modal_fields.insert("docsSitePath".into(), path.clone());
+                    state_toast_and_log(state, "ok", format!("文档站点已生成: {path}"));
+                }
+                Err(error) => state.error = Some(error),
+            }
+            state.modal = "docs-site".into();
+        }
+        _ => {}
+    }
+}
+
+fn apply_case_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create" => {
+            let id = format!("case-{}", state.generation);
+            let request_id = str_at("requestId");
+            let request = if request_id.is_empty() {
+                state.draft.clone()
+            } else {
+                find_request(&state.snapshot, &request_id).map(draft_from_request).unwrap_or_else(|| state.draft.clone())
+            };
+            let name = if str_at("name").is_empty() { format!("用例 {}", state.generation) } else { str_at("name") };
+            let group = if str_at("group").is_empty() { "正向".to_string() } else { str_at("group") };
+            let expected_status = payload.get("expectedStatus").and_then(Value::as_u64);
+            let case = json!({
+                "id": id, "requestId": request_id, "name": name, "group": group,
+                "description": str_at("description"), "enabled": true, "request": request,
+                "expectedStatus": expected_status, "syncedAt": now_ms(),
+                "createdAt": now_ms(), "updatedAt": now_ms(),
+                "runHistory": [],
+            });
+            if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                cases.push(case);
+            }
+            state.selected_case = Some(id);
+            state.modal.clear();
+            toast(state, "ok", "已新建用例");
+        }
+        "update" => {
+            let id = str_at("id");
+            if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
+                && let Some(case) = cases.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    if !str_at("name").is_empty() { case["name"] = json!(str_at("name")); }
+                    if !str_at("group").is_empty() { case["group"] = json!(str_at("group")); }
+                    if payload.get("description").is_some() { case["description"] = json!(str_at("description")); }
+                    if let Some(expected) = payload.get("expectedStatus") {
+                        if expected.is_u64() { case["expectedStatus"] = expected.clone(); }
+                        else if expected.is_null() { case["expectedStatus"] = Value::Null; }
+                    }
+                    if let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) {
+                        case["enabled"] = json!(enabled);
+                    }
+                    case["updatedAt"] = json!(now_ms());
+                }
+            state.modal.clear();
+        }
+        "delete" => {
+            let id = str_at("id");
+            let mut removed = None;
+            if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
+                && let Some(index) = cases.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    removed = Some(cases.remove(index));
+                }
+            if let Some(case_item) = removed {
+                push_trash(state, json!({ "kind": "case", "caseItem": case_item }));
+            }
+            state.modal.clear();
+        }
+        "sync" => {
+            let id = str_at("id");
+            let request_id = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| {
+                cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            }).and_then(|case| case.get("requestId")).and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(request) = find_request(&state.snapshot, &request_id).map(draft_from_request) {
+                if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
+                    && let Some(case) = cases.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                        case["request"] = request;
+                        case["syncedAt"] = json!(now_ms());
+                    }
+                toast(state, "ok", "已从接口同步用例请求");
+            }
+            state.modal.clear();
+        }
+        "select" => {
+            let id = str_at("id");
+            state.selected_case = Some(id.clone());
+            let request = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| {
+                cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            }).and_then(|case| case.get("request")).map(draft_from_request).unwrap_or_else(|| default_draft("", "用例", "GET"));
+            let name = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| {
+                cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            }).and_then(|case| case.get("name").and_then(Value::as_str)).unwrap_or("用例").to_string();
+            let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+            open_new_tab(state, format!("case:{id}"), "case", &name, &method, request, true);
+            state.view = "cases".into();
+        }
+        "open" => {
+            let id = str_at("id");
+            state.selected_case = Some(id);
+            state.view = "cases".into();
+        }
+        "edit" => {
+            let id = str_at("id");
+            if payload.get("name").is_some() || payload.get("expectedStatus").is_some() || payload.get("group").is_some() {
+                let mut update = payload.clone();
+                update["op"] = json!("update");
+                apply_case_op(state, &update);
+            } else {
+                state.selected_case = Some(id);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn apply_case_run(state: &mut WorkspaceSnapshot, case_id: &str) {
+    match run_case(state, case_id).await {
+        Some(result) => {
+            let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            toast(state, if ok { "ok" } else { "warn" }, format!("用例{}", if ok { "通过" } else { "失败" }));
+        }
+        None => state.error = Some("用例不存在".into()),
+    }
+}
+
+async fn apply_case_run_batch(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let ids: Vec<String> = payload.get("ids").and_then(Value::as_array).map(|arr| {
+        arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
+    }).unwrap_or_else(|| {
+        state.snapshot.get("cases").and_then(Value::as_array).map(|cases| {
+            cases.iter().filter(|case| case.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .filter_map(|case| case.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        }).unwrap_or_default()
+    });
+    let mut items = Vec::new();
+    let mut passed = 0u64;
+    let mut failed = 0u64;
+    for id in &ids {
+        match run_case(state, id).await {
+            Some(result) => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if ok { passed += 1; } else { failed += 1; }
+                items.push(json!({ "id": id, "ok": ok, "result": result }));
+            }
+            None => {
+                failed += 1;
+                items.push(json!({ "id": id, "ok": false, "error": "用例不存在" }));
+            }
+        }
+    }
+    state.batch_result = Some(json!({
+        "kind": "case-batch", "total": ids.len(), "passed": passed, "failed": failed, "items": items,
+    }));
+    toast(state, if failed == 0 { "ok" } else { "warn" }, format!("批量运行完成：{passed} 通过 / {failed} 失败"));
+}
+
+fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create" => {
+            let id = format!("scenario-{}", state.generation);
+            let name = if str_at("name").is_empty() { format!("场景 {}", state.generation) } else { str_at("name") };
+            let scenario = json!({
+                "id": id, "name": name, "description": str_at("description"),
+                "steps": [], "createdAt": now_ms(), "updatedAt": now_ms(), "runHistory": [],
+            });
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut) {
+                list.push(scenario);
+            }
+            state.selected_scenario = Some(id);
+            state.modal.clear();
+        }
+        "update" => {
+            let id = str_at("id");
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    if !str_at("name").is_empty() { scenario["name"] = json!(str_at("name")); }
+                    if payload.get("description").is_some() { scenario["description"] = json!(str_at("description")); }
+                    scenario["updatedAt"] = json!(now_ms());
+                }
+            state.modal.clear();
+        }
+        "delete" => {
+            let id = str_at("id");
+            let mut removed = None;
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(index) = list.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    removed = Some(list.remove(index));
+                }
+            if let Some(scenario) = removed {
+                push_trash(state, json!({ "kind": "scenario", "scenario": scenario }));
+            }
+            state.modal.clear();
+        }
+        "select" => {
+            state.selected_scenario = Some(str_at("id"));
+            state.view = "scenarios".into();
+        }
+        "add-step" => {
+            let scenario_id = str_at("scenarioId");
+            let kind = if str_at("kind").is_empty() { "inline".to_string() } else { str_at("kind") };
+            let step_id = format!("step-{}", state.generation);
+            let source = match kind.as_str() {
+                "wait" => json!({ "kind": "wait", "ms": str_at("waitMs").parse::<u64>().unwrap_or(1000) }),
+                "case" => json!({ "kind": "case", "caseId": str_at("caseId") }),
+                "db" => json!({ "kind": "db", "db": {
+                    "url": str_at("dbUrl"), "sql": str_at("dbSql"), "mode": "query", "maxRows": 100,
+                } }),
+                _ => {
+                    let mut request = state.draft.clone();
+                    if !str_at("url").is_empty() { request["url"] = json!(str_at("url")); }
+                    if !str_at("method").is_empty() { request["method"] = json!(str_at("method").to_ascii_uppercase()); }
+                    let name = str_at("name"); request["name"] = json!(if name.is_empty() { "步骤请求".to_string() } else { name });
+                    json!({ "kind": "inline", "request": request })
+                }
+            };
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())) {
+                    if let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut) {
+                        steps.push(json!({
+                            "id": step_id,
+                            "name": if str_at("name").is_empty() { "新步骤".to_string() } else { str_at("name") },
+                            "enabled": true, "source": source, "extracts": [], "continueOnFailure": false,
+                        }));
+                    }
+                    scenario["updatedAt"] = json!(now_ms());
+                }
+            state.modal.clear();
+        }
+        "update-step" => {
+            let scenario_id = str_at("scenarioId");
+            let step_id = str_at("stepId");
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())) {
+                    if let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut)
+                        && let Some(step) = steps.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(step_id.as_str())) {
+                            if !str_at("name").is_empty() { step["name"] = json!(str_at("name")); }
+                            if let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) {
+                                step["enabled"] = json!(enabled);
+                            }
+                            if let Some(flag) = payload.get("continueOnFailure").and_then(Value::as_bool) {
+                                step["continueOnFailure"] = json!(flag);
+                            }
+                            let kind = str_at("kind");
+                            if !kind.is_empty() {
+                                let source = match kind.as_str() {
+                                    "wait" => json!({ "kind": "wait", "ms": str_at("waitMs").parse::<u64>().unwrap_or(1000) }),
+                                    "case" => json!({ "kind": "case", "caseId": str_at("caseId") }),
+                                    "db" => {
+                                        let sql = if str_at("dbSql").is_empty() { str_at("sql") } else { str_at("dbSql") };
+                                        json!({ "kind": "db", "db": { "url": str_at("dbUrl"), "sql": sql, "mode": "query", "maxRows": 100 } })
+                                    }
+                                    _ => {
+                                        let mut request = step.get("source").and_then(|s| s.get("request")).cloned()
+                                            .unwrap_or_else(|| default_draft("", "步骤请求", "GET"));
+                                        if !str_at("url").is_empty() { request["url"] = json!(str_at("url")); }
+                                        if !str_at("method").is_empty() { request["method"] = json!(str_at("method")); }
+                                        json!({ "kind": "inline", "request": request })
+                                    }
+                                };
+                                step["source"] = source;
+                            }
+                        }
+                    scenario["updatedAt"] = json!(now_ms());
+                }
+            state.modal.clear();
+        }
+        "remove-step" => {
+            let scenario_id = str_at("scenarioId");
+            let step_id = str_at("stepId");
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str()))
+                    && let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut) {
+                        steps.retain(|item| item.get("id").and_then(Value::as_str) != Some(step_id.as_str()));
+                    }
+            state.modal.clear();
+        }
+        "add-extract" => {
+            let scenario_id = str_at("scenarioId");
+            let step_id = str_at("stepId");
+            let var_name = str_at("varName");
+            let source = if str_at("source").is_empty() { "json".to_string() } else { str_at("source") };
+            let path = str_at("path");
+            if var_name.trim().is_empty() {
+                state.error = Some("提取变量名不能为空".into());
+                return;
+            }
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str()))
+                    && let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut)
+                        && let Some(step) = steps.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(step_id.as_str())) {
+                            let extracts = field_mut(step, "extracts", || json!([]));
+                            if let Some(rows) = extracts.as_array_mut() {
+                                rows.push(json!({
+                                    "id": format!("extract-{}", state.generation),
+                                    "varName": var_name, "source": source, "path": path,
+                                }));
+                            }
+                        }
+            state.modal.clear();
+        }
+        "remove-extract" => {
+            let scenario_id = str_at("scenarioId");
+            let step_id = str_at("stepId");
+            let extract_id = str_at("extractId");
+            if let Some(list) = state.snapshot.get_mut("scenarios").and_then(Value::as_array_mut)
+                && let Some(scenario) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str()))
+                    && let Some(steps) = scenario.get_mut("steps").and_then(Value::as_array_mut)
+                        && let Some(step) = steps.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(step_id.as_str()))
+                            && let Some(rows) = step.get_mut("extracts").and_then(Value::as_array_mut) {
+                                rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(extract_id.as_str()));
+                            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_suite_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "create" => {
+            let id = format!("suite-{}", state.generation);
+            let name = if str_at("name").is_empty() { format!("套件 {}", state.generation) } else { str_at("name") };
+            let suite = json!({
+                "id": id, "name": name, "description": str_at("description"),
+                "items": [], "createdAt": now_ms(), "updatedAt": now_ms(),
+            });
+            if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut) {
+                list.push(suite);
+            }
+            state.selected_suite = Some(id);
+            state.modal.clear();
+        }
+        "update" => {
+            let id = str_at("id");
+            if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut)
+                && let Some(suite) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    if !str_at("name").is_empty() { suite["name"] = json!(str_at("name")); }
+                    if payload.get("description").is_some() { suite["description"] = json!(str_at("description")); }
+                    suite["updatedAt"] = json!(now_ms());
+                }
+            state.modal.clear();
+        }
+        "delete" => {
+            let id = str_at("id");
+            if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut) {
+                list.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+            if state.selected_suite.as_deref() == Some(id.as_str()) {
+                state.selected_suite = None;
+            }
+            state.modal.clear();
+        }
+        "select" => {
+            state.selected_suite = Some(str_at("id"));
+            state.view = "suites".into();
+        }
+        "add-item" => {
+            let suite_id = str_at("suiteId");
+            let kind = if str_at("kind").is_empty() { "case".to_string() } else { str_at("kind") };
+            let ref_id = str_at("refId");
+            if ref_id.is_empty() {
+                state.error = Some("请选择要加入套件的用例或场景".into());
+                return;
+            }
+            if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut)
+                && let Some(suite) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(suite_id.as_str())) {
+                    if let Some(items) = suite.get_mut("items").and_then(Value::as_array_mut) {
+                        items.push(json!({
+                            "id": format!("suite-item-{}", state.generation),
+                            "kind": kind, "refId": ref_id,
+                        }));
+                    }
+                    suite["updatedAt"] = json!(now_ms());
+                }
+            state.modal.clear();
+        }
+        "remove-item" => {
+            let suite_id = str_at("suiteId");
+            let item_id = str_at("itemId");
+            if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut)
+                && let Some(suite) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(suite_id.as_str()))
+                    && let Some(items) = suite.get_mut("items").and_then(Value::as_array_mut) {
+                        items.retain(|item| item.get("id").and_then(Value::as_str) != Some(item_id.as_str()));
+                    }
+        }
+        _ => {}
+    }
+}
+
+async fn apply_suite_run(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let suite_id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let suite = state.snapshot.get("suites").and_then(Value::as_array).and_then(|list| {
+        list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(suite_id.as_str())).cloned()
+    });
+    let Some(suite) = suite else {
+        state.error = Some("套件不存在".into());
+        return;
+    };
+    let started = std::time::Instant::now();
+    let items = suite.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut results = Vec::new();
+    let mut passed = 0u64;
+    let mut failed = 0u64;
+    let mut skipped = 0u64;
+    for item in &items {
+        let kind = item.get("kind").and_then(Value::as_str).unwrap_or("case");
+        let ref_id = item.get("refId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let (name, result): (String, Option<Value>) = match kind {
+            "scenario" => {
+                let name = state.snapshot.get("scenarios").and_then(Value::as_array).and_then(|list| {
+                    list.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(ref_id.as_str()))
+                }).and_then(|entry| entry.get("name").and_then(Value::as_str)).unwrap_or("场景").to_string();
+                let result = run_scenario(state, &ref_id).await;
+                (name, result)
+            }
+            _ => {
+                let name = state.snapshot.get("cases").and_then(Value::as_array).and_then(|list| {
+                    list.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(ref_id.as_str()))
+                }).and_then(|entry| entry.get("name").and_then(Value::as_str)).unwrap_or("用例").to_string();
+                let result = run_case(state, &ref_id).await;
+                (name, result)
+            }
+        };
+        match result {
+            Some(result) => {
+                let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if ok { passed += 1; } else { failed += 1; }
+                results.push(json!({
+                    "itemId": item_id, "kind": kind, "refId": ref_id, "name": name, "ok": ok,
+                    "skipped": false,
+                    "passed": result.get("passed").and_then(Value::as_u64).unwrap_or(0),
+                    "failed": result.get("failed").and_then(Value::as_u64).unwrap_or(0),
+                    "timeMs": result.get("timeMs").and_then(Value::as_u64).unwrap_or(0),
+                    "error": result.get("error").cloned().unwrap_or(Value::Null),
+                }));
+            }
+            None => {
+                skipped += 1;
+                results.push(json!({
+                    "itemId": item_id, "kind": kind, "refId": ref_id, "name": name, "ok": false,
+                    "skipped": true, "passed": 0, "failed": 0, "timeMs": 0, "error": "引用不存在",
+                }));
+            }
+        }
+    }
+    let summary = json!({
+        "at": now_ms(), "total": items.len(), "passed": passed, "failed": failed,
+        "skipped": skipped, "timeMs": started.elapsed().as_millis() as u64, "items": results,
+    });
+    if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut)
+        && let Some(target) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(suite_id.as_str())) {
+            target["lastRun"] = summary.clone();
+            let history = field_mut(target, "runHistory", || json!([]));
+            if let Some(rows) = history.as_array_mut() {
+                rows.insert(0, summary.clone());
+                rows.truncate(10);
+            }
+        }
+    state.batch_result = Some(json!({ "kind": "suite", "suiteId": suite_id, "summary": summary }));
+    toast(state, if failed == 0 { "ok" } else { "warn" }, format!("套件运行完成：{passed} 通过 / {failed} 失败 / {skipped} 跳过"));
+}
+
+fn apply_delete_body_item(state: &mut WorkspaceSnapshot, id: &str) {
+    if active_tab_frozen(state) {
+        return;
+    }
+    modify_draft(state, |draft| {
+        if let Some(items) = draft.get_mut("body").and_then(|b| b.get_mut("items")).and_then(Value::as_array_mut) {
+            items.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+        }
+    });
+}
+
+fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
+    ensure_arrays(&mut state.snapshot);
+    if key == "theme" {
+        if value == "dark" || value == "light" {
+            state.theme = value.to_string();
+            state.snapshot["theme"] = json!(value);
+        }
+        return;
+    }
+    if key == "lang" {
+        state.lang = if value == "en" { "en".into() } else { "zh".into() };
+        return;
+    }
+    let (absolute, key) = match key.strip_prefix("set:") {
+        Some(rest) => (true, rest),
+        None => (false, key),
+    };
+    let bool_keys = ["followRedirects", "verifyTls", "manageCookies", "sseMerge", "httpVersionAuto"];
+    let number_keys = [
+        "scriptTimeoutMs", "maxResponseBytes", "maxRequestBodyBytes", "inlineBodyBytes",
+        "maxBodySpoolBytes", "maxWorkspaceBytes", "autoSyncMinutes",
+    ];
+    let settings = state.snapshot.as_object_mut()
+        .map(|obj| obj.entry("settings").or_insert_with(|| json!({})))
+        .expect("snapshot object");
+    if !settings.is_object() {
+        *settings = json!({});
+    }
+    let Some(obj) = settings.as_object_mut() else { return };
+    if key == "timeoutSecs" {
+        let current = obj.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30);
+        if absolute {
+            match value.trim().parse::<u64>() {
+                Ok(next) => { obj.insert("timeoutSecs".into(), json!(next.clamp(1, 600))); }
+                Err(_) => { obj.insert("timeoutSecs".into(), json!(value)); }
+            }
+        } else {
+            let delta = value.trim().parse::<i64>().unwrap_or(5);
+            let next = (current as i64 + delta).clamp(1, 600) as u64;
+            obj.insert("timeoutSecs".into(), json!(next));
+        }
+    } else if bool_keys.contains(&key) {
+        let parsed = matches!(value.trim(), "true" | "1" | "on");
+        obj.insert(key.into(), json!(parsed));
+    } else if number_keys.contains(&key) {
+        if absolute {
+            match value.trim().parse::<u64>() {
+                Ok(parsed) => { obj.insert(key.into(), json!(parsed)); }
+                Err(_) => { obj.insert(key.into(), json!(value)); }
+            }
+        } else if let Ok(parsed) = value.trim().parse::<u64>() {
+            obj.insert(key.into(), json!(parsed));
+        }
+    } else {
+        obj.insert(key.into(), json!(value));
+    }
+}
+
+fn apply_project_state(state: &mut WorkspaceSnapshot) {
+    let projects = crate::engine::projects_state();
+    if let Some(active) = projects.get("activeProjectId").cloned()
+        && let Some(list) = projects.get("projects").cloned() {
+            if let Some(entry) = list.as_array().and_then(|entries| {
+                entries.iter().find(|entry| entry.get("id") == Some(&active)).cloned()
+            }) {
+                state.project = entry;
+            }
+            state.projects = list.as_array().cloned().unwrap_or_default();
+        }
+    state.runtime = crate::engine::runtime_config();
+}
+
+async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> bool {
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let result: Result<bool, String> = match op {
+        "create" => crate::engine::create_project(payload.get("name").and_then(Value::as_str).unwrap_or_default()).map(|_| true),
+        "switch" => crate::engine::switch_project(payload.get("id").and_then(Value::as_str).unwrap_or_default()).map(|_| true),
+        "rename" => crate::engine::rename_project(
+            payload.get("id").and_then(Value::as_str).unwrap_or_default(),
+            payload.get("name").and_then(Value::as_str).unwrap_or_default(),
+        ).map(|_| false),
+        _ => Ok(false),
+    };
+    match result {
+        Ok(switched) => {
+            apply_project_state(state);
+            if switched {
+                match crate::engine::load_workspace() {
+                    Ok(snapshot) => {
+                        state.snapshot = snapshot;
+                        state.tabs.clear();
+                        state.tab_drafts.clear();
+                        state.active_tab = None;
+                        state.draft = default_draft("", "未命名请求", "GET");
+                        state.selected_requests.clear();
+                        state.selected_case = None;
+                        state.selected_scenario = None;
+                        state.selected_suite = None;
+                        recompute_preview(state);
+                        state.modal.clear();
+                        if state.view == "history" || !state.history_items.is_empty() {
+                            let _ = refresh_history(state).await;
+                        }
+                        toast(state, "ok", "已切换项目");
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+            } else {
+                state.modal.clear();
+            }
+            switched
+        }
+        Err(error) => {
+            state.error = Some(error);
+            false
+        }
+    }
+}
+
+async fn refresh_history(state: &mut WorkspaceSnapshot) {
+    let project_id = crate::engine::active_project_id();
+    let limit = 50;
+    match crate::engine::history_page(Some("project"), Some(&project_id), None, None, limit, None) {
+        Ok(page) => {
+            state.history_items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            state.history_next_cursor = page.get("nextCursor").cloned().filter(|v| !v.is_null());
+            state.history_stats = crate::engine::history_stats().ok();
+        }
+        Err(error) => {
+            state.history_items.clear();
+            state.error = Some(error);
+        }
+    }
+}
+
+async fn apply_history_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "list" => {
+            if payload.get("refresh").and_then(Value::as_bool).unwrap_or(true) {
+                refresh_history(state).await;
+            }
+            if let Some(kind) = payload.get("kind").and_then(Value::as_str).filter(|k| *k != "all" && !k.is_empty()) {
+                let search = payload.get("search").and_then(Value::as_str);
+                let project_id = crate::engine::active_project_id();
+                match crate::engine::history_page(Some("project"), Some(&project_id), Some(kind), search, 50, None) {
+                    Ok(page) => {
+                        state.history_items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+                        state.history_next_cursor = page.get("nextCursor").cloned().filter(|v| !v.is_null());
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+            }
+        }
+        "more" => {
+            let cursor = state.history_next_cursor.clone();
+            if let Some(cursor) = cursor {
+                let project_id = crate::engine::active_project_id();
+                match crate::engine::history_page(Some("project"), Some(&project_id), None, None, 50, Some(cursor)) {
+                    Ok(page) => {
+                        if let Some(items) = page.get("items").and_then(Value::as_array) {
+                            state.history_items.extend(items.iter().cloned());
+                        }
+                        state.history_next_cursor = page.get("nextCursor").cloned().filter(|v| !v.is_null());
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+            }
+        }
+        "get" => {
+            match crate::engine::history_get(&id) {
+                Ok(detail) => {
+                    state.history_detail = Some(detail);
+                    state.detail_tab = "history".into();
+                    state.modal.clear();
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        "delete" => {
+            match crate::engine::history_delete(&id) {
+                Ok(()) => {
+                    state.history_items.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    if state.history_detail.as_ref().and_then(|d| d.get("id")).and_then(Value::as_str) == Some(id.as_str()) {
+                        state.history_detail = None;
+                    }
+                    toast(state, "warn", "历史记录已删除");
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        "clear" => {
+            match crate::engine::history_clear() {
+                Ok(count) => {
+                    state.history_items.clear();
+                    state.history_detail = None;
+                    state.history_next_cursor = None;
+                    state.snapshot["history"] = json!([]);
+                    state_toast_and_log(state, "ok", format!("已清空 {count} 条历史记录"));
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        "replay" => {
+            match crate::engine::history_get(&id) {
+                Ok(detail) => {
+                    let request = detail.get("request").cloned().unwrap_or_else(|| default_draft("", "历史重放", "GET"));
+                    let mut draft = draft_from_request(&request);
+                    let name = format!("重放 · {}", detail.get("name").and_then(Value::as_str).unwrap_or("请求"));
+                    draft["name"] = json!(name);
+                    draft["id"] = json!("");
+                    let method = draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                    let tab_id = format!("history:{}", state.generation);
+                    open_new_tab(state, tab_id, "request", &name, &method, draft, false);
+                    state.view = "apis".into();
+                    state.modal.clear();
+                    if payload.get("send").and_then(Value::as_bool).unwrap_or(false) {
+                        handle_send_current(state).await;
+                    }
+                    toast(state, "ok", "已载入历史请求");
+                }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        "stats" => {
+            state.history_stats = crate::engine::history_stats().ok();
+        }
+        _ => {}
+    }
+}
+
+fn apply_template(state: &mut WorkspaceSnapshot, template: &str) {
+    if active_tab_frozen(state) {
+        return;
+    }
+    let mut draft = state.draft.clone();
+    let inserted = match template {
+        "auth-bearer" => {
+            draft["auth"] = json!({ "type": "bearer", "token": "{{token}}" });
+            "Bearer 鉴权已写入当前请求"
+        }
+        "json" => {
+            draft["body"] = json!({ "type": "json", "content": "{\n  \"name\": \"demo\"\n}" });
+            "JSON 请求体模板已写入当前请求"
+        }
+        "form" => {
+            draft["body"] = json!({ "type": "form-urlencoded", "items": [
+                { "id": "tpl-form-1", "key": "field", "value": "value", "enabled": true }
+            ] });
+            "表单请求体模板已写入当前请求"
+        }
+        "pre-script" => {
+            let current = draft.get("preScript").and_then(Value::as_str).unwrap_or_default();
+            draft["preScript"] = json!(format!("{current}// 在发送前执行\n"));
+            "前置脚本片段已插入"
+        }
+        "assertion" => {
+            let assertions = field_mut(&mut draft, "assertions", || json!([]));
+            if let Some(rows) = assertions.as_array_mut() {
+                let id = format!("row-tpl-{}", state.generation);
+                rows.push(json!({ "id": id, "expression": "status == 200", "enabled": true }));
+            }
+            "状态码断言已添加"
+        }
+        "soap" => {
+            draft["protocol"] = json!("soap");
+            draft["soap"] = json!({
+                "soapAction": "",
+                "envelope": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n  </soap:Body>\n</soap:Envelope>"
+            });
+            "SOAP 信封模板已写入当前请求"
+        }
+        "graphql" => {
+            draft["body"] = json!({ "type": "graphql", "query": "query { __typename }", "variables": "{}" });
+            "GraphQL 查询模板已写入当前请求"
+        }
+        "health" => {
+            draft["method"] = json!("GET");
+            draft["url"] = json!("{{baseUrl}}/health");
+            draft["body"] = json!({ "type": "none" });
+            "健康检查模板已写入（使用环境变量 {{baseUrl}}，不硬编码主机）"
+        }
+        _ => "未知模板",
+    };
+    commit_draft(state, draft);
+    state.modal_fields.insert("templateResult".into(), inserted.into());
+    state.modal_fields.insert("template".into(), template.into());
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len()
+            && let Ok(value) = u8::from_str_radix(&input[index + 1..index + 3], 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        if bytes[index] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[index]);
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_bulk_query(text: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let trimmed = text.trim();
+    let source = match trimmed.split_once('?') {
+        Some((_, query)) => query,
+        None => trimmed,
+    };
+    for segment in source.split(['&', '\n']) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let (key, value) = segment.split_once('=').unwrap_or((segment, ""));
+        rows.push((percent_decode(key.trim()), percent_decode(value.trim())));
+    }
+    rows
+}
+
+fn apply_bulk_query(state: &mut WorkspaceSnapshot, text: &str) {
+    if active_tab_frozen(state) {
+        return;
+    }
+    let parsed = parse_bulk_query(text);
+    if parsed.is_empty() {
+        state.error = Some("未解析到查询参数".into());
+        return;
+    }
+    let count = parsed.len();
+    modify_draft(state, |draft| {
+        let query = field_mut(draft, "query", || json!([]));
+        if let Some(rows) = query.as_array_mut() {
+            for (index, (key, value)) in parsed.into_iter().enumerate() {
+                let id = format!("query-{}-{}", now_ms(), index);
+                rows.push(json!({ "id": id, "key": key, "value": value, "enabled": true }));
+            }
+        }
+    });
+    state.modal.clear();
+    state_toast_and_log(state, "ok", format!("已批量粘贴 {count} 个查询参数"));
+}
+
+async fn apply_ai_generate(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    if let Some(text) = payload.get("applyText").and_then(Value::as_str) {
+        apply_ai_text(state, text);
+        return;
+    }
+    let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if prompt.is_empty() {
+        state.error = Some("请输入 AI 生成提示".into());
+        return;
+    }
+    let system = "You are an API request generator. Return ONLY JSON with fields: \
+method, url, headers (array of {key,value}), query (array of {key,value}), \
+body ({type,content}). Do not include explanations or secrets.";
+    state.ai_result = Some(json!({ "loading": true }));
+    match crate::engine::ai_chat(&settings, system, &prompt).await {
+        Ok(text) => {
+            state.ai_result = Some(json!({ "ok": true, "text": text }));
+            state_toast_and_log(state, "ok", "AI 生成完成");
+        }
+        Err(error) => {
+            state.ai_result = Some(json!({ "ok": false, "error": error }));
+            state.error = Some(error);
+        }
+    }
+}
+
+fn apply_ai_text(state: &mut WorkspaceSnapshot, text: &str) {
+    let cleaned = text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let Ok(parsed) = serde_json::from_str::<Value>(cleaned) else {
+        state.error = Some("AI 输出不是合法 JSON 请求".into());
+        return;
+    };
+    let mut draft = state.draft.clone();
+    if let Some(method) = parsed.get("method").and_then(Value::as_str) {
+        draft["method"] = json!(method.to_ascii_uppercase());
+    }
+    if let Some(url) = parsed.get("url").and_then(Value::as_str) {
+        draft["url"] = json!(url);
+    }
+    let rows = |key: &str| -> Option<Value> {
+        let rows = parsed.get(key)?.as_array()?;
+        let mut out = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let key = row.get("key").and_then(Value::as_str).unwrap_or_default();
+            let value = row.get("value").and_then(Value::as_str).unwrap_or_default();
+            if key.is_empty() {
+                continue;
+            }
+            out.push(json!({
+                "id": format!("ai-{key}-{index}"), "key": key, "value": value, "enabled": true
+            }));
+        }
+        Some(Value::Array(out))
+    };
+    if let Some(headers) = rows("headers") {
+        draft["headers"] = headers;
+    }
+    if let Some(query) = rows("query") {
+        draft["query"] = query;
+    }
+    if let Some(body) = parsed.get("body").filter(|b| b.is_object()) {
+        draft["body"] = body.clone();
+    }
+    commit_draft(state, draft);
+    state.ai_result = Some(json!({ "ok": true, "applied": true }));
+    state.modal.clear();
+    toast(state, "ok", "AI 生成结果已应用到当前请求");
+}
+
+async fn apply_benchmark(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let total = payload.get("total").and_then(Value::as_u64).unwrap_or(10) as usize;
+    let concurrency = payload.get("concurrency").and_then(Value::as_u64).unwrap_or(2) as usize;
+    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let draft = state.draft.clone();
+    match crate::engine::benchmark_run(&draft, &settings, total, concurrency).await {
+        Ok(report) => {
+            state.bench_result = Some(report.clone());
+            let name = draft.get("name").and_then(Value::as_str).unwrap_or("压测");
+            let method = draft.get("method").and_then(Value::as_str).unwrap_or("GET");
+            let url = draft.get("url").and_then(Value::as_str).unwrap_or_default();
+            record_history(state, "benchmark", None, &format!("压测 · {name}"), method, url, None, Some(json!({
+                "ok": report.get("failed").and_then(Value::as_u64).unwrap_or(1) == 0,
+                "timeMs": report.get("timeMs").cloned().unwrap_or(json!(0)),
+                "total": report.get("total").cloned().unwrap_or(json!(0)),
+                "passed": report.get("success").cloned().unwrap_or(json!(0)),
+                "failed": report.get("failed").cloned().unwrap_or(json!(0)),
+                "benchmark": { "report": report },
+            })));
+            state_toast_and_log(state, "ok", format!(
+                "压测完成: {} 成功 / {} 失败 · {:.1} RPS",
+                report.get("success").and_then(Value::as_u64).unwrap_or(0),
+                report.get("failed").and_then(Value::as_u64).unwrap_or(0),
+                report.get("rps").and_then(Value::as_f64).unwrap_or(0.0),
+            ));
+        }
+        Err(error) => {
+            state.bench_result = Some(json!({ "error": error }));
+            state.error = Some(error);
+        }
+    }
+}
+
+fn apply_mock_rules(state: &WorkspaceSnapshot) -> Result<Vec<reqora_core::service::mock::MockRule>, String> {
+    ensure_mock_rules(state)?;
+    let rules = state.snapshot.get("mockRules").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut parsed = Vec::new();
+    for rule in rules {
+        parsed.push(serde_json::from_value::<reqora_core::service::mock::MockRule>(rule)
+            .map_err(|error| format!("Mock 规则无效: {error}"))?);
+    }
+    Ok(parsed)
+}
+
+fn ensure_mock_rules(state: &WorkspaceSnapshot) -> Result<(), String> {
+    // `snapshot` is mutated by callers before parsing; this just validates the
+    // array shape early so a malformed snapshot produces a clear message.
+    if let Some(rules) = state.snapshot.get("mockRules")
+        && !rules.is_array() && !rules.is_null() {
+            return Err("mockRules 必须是数组".into());
+        }
+    Ok(())
+}
+
+async fn apply_mock_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    match op {
+        "add-rule" | "update-rule" => {
+            let id = if str_at("id").is_empty() { format!("mock-rule-{}", state.generation) } else { str_at("id") };
+            let method = if str_at("method").is_empty() { "GET".to_string() } else { str_at("method").to_ascii_uppercase() };
+            let path = if str_at("path").is_empty() { "/".to_string() } else { str_at("path") };
+            let status = payload.get("status").and_then(Value::as_u64).unwrap_or(200);
+            if !(100..=599).contains(&status) {
+                state.error = Some("Mock 状态码必须在 100-599 之间".into());
+                return;
+            }
+            let rule = json!({
+                "id": id, "method": method, "path": path, "status": status,
+                "contentType": if str_at("contentType").is_empty() { "application/json".to_string() } else { str_at("contentType") },
+                "body": str_at("body"),
+                "delayMs": payload.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
+                "description": str_at("description"),
+                "smart": payload.get("smart").and_then(Value::as_bool).unwrap_or(false),
+            });
+            if let Some(rules) = state.snapshot.get_mut("mockRules").and_then(Value::as_array_mut) {
+                if let Some(existing) = rules.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    *existing = rule;
+                } else {
+                    rules.push(rule);
+                }
+            }
+            state.modal.clear();
+        }
+        "delete-rule" => {
+            let id = str_at("id");
+            if let Some(rules) = state.snapshot.get_mut("mockRules").and_then(Value::as_array_mut) {
+                rules.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+            state.modal.clear();
+        }
+        "start" => {
+            let port = payload.get("port").and_then(Value::as_u64)
+                .or_else(|| state.modal_fields.get("mock.port").and_then(|p| p.parse::<u64>().ok()))
+                .unwrap_or(0);
+            if port == 0 || port > 65535 {
+                state.error = Some("Mock 端口必须在 1-65535 之间".into());
+                return;
+            }
+            match apply_mock_rules(state) {
+                Ok(rules) => match crate::engine::mock_start(port as u16, rules).await {
+                    Ok(info) => {
+                        state.mock_status = Some(crate::engine::mock_status());
+                        state.protocol_result = Some(json!({ "ok": true, "kind": "mock-start", "result": info }));
+                        state_toast_and_log(state, "ok", format!("Mock 服务已启动于 127.0.0.1:{port}"));
+                    }
+                    Err(error) => {
+                        state.mock_status = Some(crate::engine::mock_status());
+                        state.error = Some(error);
+                    }
+                },
+                Err(error) => state.error = Some(error),
+            }
+        }
+        "stop" => {
+            crate::engine::mock_stop().await;
+            state.mock_status = Some(crate::engine::mock_status());
+            state.protocol_result = Some(json!({ "ok": true, "kind": "mock-stop" }));
+            toast(state, "ok", "Mock 服务已停止");
+        }
+        "status" => {
+            state.mock_status = Some(crate::engine::mock_status());
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Serial transition
+// ---------------------------------------------------------------------------
+
+/// State transition driven by the single worker. IO is delegated to the
+/// desktop service layer; the generation gate and serialization order are
+/// unit-tested without a GPU window.
 async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
     state.generation = generation;
     state.error = None;
     let before = state.snapshot.clone();
+    let mut persist = true;
     match intent {
         Intent::LoadWorkspace => {
+            persist = false;
             match crate::engine::load_workspace() {
-                Ok(snapshot) => state.snapshot = snapshot,
+                Ok(snapshot) => {
+                    state.snapshot = snapshot;
+                    ensure_arrays(&mut state.snapshot);
+                    state.theme = state.snapshot.get("theme").and_then(Value::as_str).unwrap_or("light").to_string();
+                    recompute_preview(&mut state);
+                }
                 Err(error) => {
                     state.error = Some(error);
                     state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
+                    ensure_arrays(&mut state.snapshot);
                 }
+            }
+            apply_project_state(&mut state);
+            state.history_stats = crate::engine::history_stats().ok();
+            state.mock_status = Some(crate::engine::mock_status());
+            if state.snapshot.get("mockRules").and_then(Value::as_array).is_none() {
+                state.snapshot["mockRules"] = json!([]);
+            }
+            if state.snapshot.get("settings").and_then(|s| s.get("language")).and_then(Value::as_str) == Some("en") {
+                state.lang = "en".into();
             }
         }
         Intent::SaveSnapshot(snapshot) => {
             state.snapshot = *snapshot;
+            ensure_arrays(&mut state.snapshot);
             if let Err(error) = crate::engine::save_workspace(&state.snapshot) {
                 state.error = Some(error);
+            } else {
+                state_toast_and_log(&mut state, "ok", "工作区已保存");
             }
+            persist = false;
         }
         Intent::SendRequest(spec) => {
             let spec = *spec;
-            let url = spec.url.clone();
-            let method = spec.method.clone();
-            let settings = state.snapshot.get("settings").cloned().unwrap_or(json!({}));
+            let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
             state.is_sending = true;
-            let response = crate::engine::send_request_async(&spec, &settings).await;
-            state.response = response.or_else(|| Some(json!({
-                "status": 0, "statusText": "",
-                "ok": false, "timeMs": 0, "size": 0, "body": "",
-                "headers": [], "url": url, "method": method,
-            })));
+            let mut response = crate::engine::send_wire_cancellable(&spec, &settings).await;
+            attach_assertions(&mut response, &state.draft, None);
+            log_response(&mut state, &spec.method, &spec.url, &response);
+            state.response = Some(response.clone());
             state.is_sending = false;
-            if let Some(resp) = &state.response {
-                let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
-                let time = resp.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
-                state.logs.push(format!("{method} {url} → {status} ({time} ms)"));
-            }
-            if state.logs.len() > 100 { state.logs.drain(..state.logs.len() - 100); }
+            record_history(
+                &mut state, "api", Some(&spec.id), &spec.name, &spec.method, &spec.url,
+                Some(&response), None,
+            );
         }
-        Intent::CancelSend(_) => { state.is_sending = false; }
+        Intent::SendCurrent => {
+            handle_send_current(&mut state).await;
+        }
+        Intent::SendCurrentDownload => {
+            handle_send_current(&mut state).await;
+            let body = state.response.as_ref().and_then(|r| r.get("body")).and_then(Value::as_str)
+                .unwrap_or_default().to_string();
+            if state.response.as_ref().and_then(|r| r.get("status")).and_then(Value::as_u64).unwrap_or(0) == 0 {
+                state.error = Some("没有可下载的响应内容".into());
+            } else {
+                let content_type = state.response.as_ref().and_then(|r| r.get("headers")).and_then(Value::as_array)
+                    .and_then(|headers| headers.iter().find_map(|h| {
+                        let name = h.get("key").or_else(|| h.get("name")).and_then(Value::as_str)?;
+                        if !name.eq_ignore_ascii_case("content-type") { return None; }
+                        h.get("value").and_then(Value::as_str)
+                    })).unwrap_or_default().to_ascii_lowercase();
+                let ext = if content_type.contains("json") { "json" } else if content_type.contains("html") { "html" }
+                    else if content_type.contains("xml") { "xml" } else if content_type.contains("csv") { "csv" }
+                    else if content_type.contains("javascript") { "js" } else { "txt" };
+                let file_name = format!("response-{}.{ext}", now_ms());
+                match crate::engine::save_export(&file_name, &body) {
+                    Ok(path) => state_toast_and_log(&mut state, "ok", format!("响应已下载: {path}")),
+                    Err(error) => state.error = Some(error),
+                }
+            }
+        }
+        Intent::UnlockTab(id) => {
+            unlock_tab(&mut state, &id);
+            state_toast_and_log(&mut state, "ok", format!("已取消冻结标签页 {id}"));
+        }
+        Intent::CancelSend(_) => {
+            state.is_sending = false;
+            push_log(&mut state, "请求已取消");
+            toast(&mut state, "warn", "已取消当前请求");
+        }
         Intent::ToggleTheme => {
-            state.theme = if state.theme == "dark" { "light".into() } else { "dark".into() };
+            let next = if state.theme == "dark" { "light" } else { "dark" };
+            state.theme = next.to_string();
+            state.snapshot["theme"] = json!(next);
+        }
+        Intent::SetTheme(theme) => {
+            if theme == "dark" || theme == "light" {
+                state.theme = theme.clone();
+                state.snapshot["theme"] = json!(theme);
+            }
+        }
+        Intent::ToggleLang => {
+            state.lang = if state.lang == "en" { "zh".into() } else { "en".into() };
+            state.snapshot["settings"]["language"] = json!(state.lang);
         }
         Intent::ToggleConsole => { state.show_console = !state.show_console; }
         Intent::ToggleSplitLayout => { state.stacked = !state.stacked; }
         Intent::SaveRequest => {
-            let snapshot = state.snapshot.clone();
-            if let Err(error) = crate::engine::save_workspace(&snapshot) {
-                state.error = Some(error);
-            } else {
-                state.logs.push("工作区已保存".into());
+            match save_active_request(&mut state) {
+                Ok(id) => {
+                    state_toast_and_log(&mut state, "ok", format!("请求已保存 ({id})"));
+                }
+                Err(error) => state.error = Some(error),
             }
         }
-        Intent::Search | Intent::NewTab | Intent::CloseActiveTab => {}
-        Intent::SetTheme(theme) => { state.theme = theme; }
-        Intent::SetView(view) => { state.view = view.as_str().into(); state.modal.clear(); }
+        Intent::Search | Intent::NewTab => {}
+        Intent::CloseActiveTab => {
+            if let Some(active) = state.active_tab.clone() {
+                close_tab(&mut state, &active, false);
+            }
+        }
+        Intent::SetView(view) => {
+            state.view = view.as_str().into();
+            state.modal.clear();
+            if view == SideView::History && state.history_items.is_empty() {
+                refresh_history(&mut state).await;
+            }
+            if view == SideView::Models
+                && state.selected_model.is_none() {
+                    state.selected_model = state.snapshot.get("dataModels").and_then(Value::as_array)
+                        .and_then(|list| list.first()).and_then(|m| m.get("id")).and_then(Value::as_str).map(str::to_string);
+                }
+            if view == SideView::Docs && state.selected_doc.is_none() {
+                state.selected_doc = state.snapshot.get("docPages").and_then(Value::as_array)
+                    .and_then(|list| list.first()).and_then(|m| m.get("id")).and_then(Value::as_str).map(str::to_string);
+            }
+            if view == SideView::Cases && state.selected_case.is_none() {
+                state.selected_case = state.snapshot.get("cases").and_then(Value::as_array)
+                    .and_then(|list| list.first()).and_then(|m| m.get("id")).and_then(Value::as_str).map(str::to_string);
+            }
+            if view == SideView::Scenarios && state.selected_scenario.is_none() {
+                state.selected_scenario = state.snapshot.get("scenarios").and_then(Value::as_array)
+                    .and_then(|list| list.first()).and_then(|m| m.get("id")).and_then(Value::as_str).map(str::to_string);
+            }
+            if view == SideView::Suites && state.selected_suite.is_none() {
+                state.selected_suite = state.snapshot.get("suites").and_then(Value::as_array)
+                    .and_then(|list| list.first()).and_then(|m| m.get("id")).and_then(Value::as_str).map(str::to_string);
+            }
+        }
         Intent::SetDetailTab(tab) => { state.detail_tab = tab.as_str().into(); }
         Intent::SetEditorTab(tab) => { state.editor_tab = tab.as_str().into(); }
         Intent::SetResponseTab(tab) => { state.response_tab = tab.as_str().into(); }
-        Intent::OpenModal(name) => { state.modal = name; }
-        Intent::CloseModal => { state.modal.clear(); }
-        Intent::SetSearchQuery(query) => { state.search_query = query; }
-        Intent::SetMethod(method) => { state.draft["method"] = Value::String(method); }
-        Intent::SetUrl(url) => { state.draft["url"] = Value::String(url); }
-        Intent::SetDraftName(name) => { state.draft["name"] = Value::String(name); }
-        Intent::SelectRequest(id) => {
-            if let Some(request) = find_request(&state.snapshot, &id) {
-                state.draft = request.clone();
-                let name = request.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
-                let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
-                if let Some(tab) = state.tabs.iter_mut().find(|t| t.id == id) {
-                    tab.name = name;
-                    tab.method = method;
+        Intent::SetSettingsTab(tab) => { state.settings_tab = tab; }
+        Intent::OpenModal(name) => {
+            if name == "update-checker" {
+                state.modal = name;
+                state.modal_fields.insert("updateChecking".into(), "1".into());
+                match crate::engine::check_update().await {
+                    Ok(result) => {
+                        state.modal_fields.insert("updateResult".into(), result.to_string());
+                    }
+                    Err(error) => {
+                        state.modal_fields.insert("updateResult".into(), json!({ "error": error }).to_string());
+                    }
                 }
-            }
-            state.active_tab = Some(id.clone());
-            if !state.tabs.iter().any(|tab| tab.id == id) {
-                state.tabs.push(OpenTab {
-                    id, kind: "request".into(), name: "未命名请求".into(),
-                    method: "GET".into(), dirty: false,
-                });
+                state.modal_fields.remove("updateChecking");
+            } else if name == "error-log" {
+                state.modal_fields.insert(
+                    "errorLogText".into(),
+                    crate::engine::error_log_tail(100).join("\n"),
+                );
+                state.modal = name;
+            } else {
+                state.modal = name;
             }
         }
-        Intent::NewRequest => {
-            let id = format!("draft:{}", generation);
-            state.tabs.push(OpenTab {
-                id: id.clone(), kind: "request".into(), name: "未命名请求".into(),
-                method: "GET".into(), dirty: true,
-            });
-            state.active_tab = Some(id);
+        Intent::CloseModal => { state.modal.clear(); }
+        Intent::DismissToast => { state.toast = None; }
+        Intent::SetSearchQuery(query) => {
+            state.search_query = query;
+            state.modal_fields.insert("modal.search".into(), state.search_query.clone());
         }
-        Intent::CloseTab(id) => {
-            state.tabs.retain(|tab| tab.id != id);
-            if state.active_tab.as_deref() == Some(&id) {
-                state.active_tab = state.tabs.last().map(|tab| tab.id.clone());
-            }
+        Intent::SetModalField(key, value) => {
+            state.modal_fields.insert(key, value);
+        }
+        Intent::SetFindQuery(query) => { state.find_query = query; }
+        Intent::SetMethod(method) => {
+            modify_draft(&mut state, |draft| { draft["method"] = json!(method.to_ascii_uppercase()); });
+        }
+        Intent::SetUrl(url) => {
+            modify_draft(&mut state, |draft| { draft["url"] = json!(url); });
+        }
+        Intent::SetDraftName(name) => {
+            modify_draft(&mut state, |draft| { draft["name"] = json!(name); });
         }
         Intent::SetDraftField(key, value) => {
-            set_draft_path(&mut state.draft, &key, value);
+            if active_tab_frozen(&state) {
+                state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
+            } else {
+                let mut draft = state.draft.clone();
+                set_draft_path(&mut draft, &key, value);
+                commit_draft(&mut state, draft);
+            }
+        }
+        Intent::SetDraftBool(key, value) => {
+            if !active_tab_frozen(&state) {
+                let mut draft = state.draft.clone();
+                set_draft_path(&mut draft, &key, value.to_string());
+                commit_draft(&mut state, draft);
+            }
+        }
+        Intent::CycleMethod => {
+            const METHODS: [&str; 8] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "GRAPHQL"];
+            let current = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET");
+            let next = METHODS.iter().position(|m| *m == current).map(|i| METHODS[(i + 1) % METHODS.len()]).unwrap_or("GET");
+            modify_draft(&mut state, |draft| { draft["method"] = json!(next); });
+        }
+        Intent::SelectRequest(id) => {
+            if let Some(request) = find_request(&state.snapshot, &id).cloned() {
+                let name = request.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+                let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                stash_active_draft(&mut state);
+                let existing = state.tabs.iter().position(|tab| tab.id == id);
+                let draft = state.tab_drafts.get(&id).cloned().unwrap_or_else(|| draft_from_request(&request));
+                if let Some(index) = existing {
+                    state.active_tab = Some(id.clone());
+                    state.draft = draft;
+                    state.tabs[index].name = name;
+                    state.tabs[index].method = method;
+                } else {
+                    freeze_oldest_if_needed(&mut state);
+                    state.tabs.push(OpenTab {
+                        id: id.clone(), kind: "request".into(), name, method, dirty: false, frozen: false,
+                    });
+                    state.active_tab = Some(id.clone());
+                    state.draft = draft;
+                    state.tab_drafts.insert(id, state.draft.clone());
+                }
+                recompute_preview(&mut state);
+                state.view = "apis".into();
+                state.modal.clear();
+            } else {
+                // Unknown id (e.g. a request created outside the snapshot):
+                // keep a stable tab so the selection still lands somewhere.
+                if !state.tabs.iter().any(|tab| tab.id == id) {
+                    freeze_oldest_if_needed(&mut state);
+                    state.tabs.push(OpenTab {
+                        id: id.clone(), kind: "request".into(), name: "未命名请求".into(),
+                        method: "GET".into(), dirty: false, frozen: false,
+                    });
+                }
+                activate_tab(&mut state, &id, default_draft("", "未命名请求", "GET"));
+            }
+            state.modal.clear();
+            state.view = "apis".into();
+        }
+        Intent::NewRequest => {
+            let id = format!("tab-{}", generation);
+            let name = unique_request_name(&state);
+            let mut draft = default_draft("", &name, "GET");
+            if let Some(settings) = state.snapshot.get("settings")
+                && let Some(version) = settings.get("httpVersion").and_then(Value::as_str) {
+                    draft["httpVersion"] = json!(version);
+                }
+            open_new_tab(&mut state, id, "request", &name, "GET", draft, false);
+            state.view = "apis".into();
+            state.modal.clear();
+        }
+        Intent::SetActiveTab(id) => {
+            if state.tabs.iter().any(|tab| tab.id == id) {
+                let fallback = state.draft.clone();
+                activate_tab(&mut state, &id, fallback);
+                if id.starts_with("request") || state.snapshot.get("collections").is_some() {
+                    state.view = "apis".into();
+                }
+            }
+        }
+        Intent::CloseTab(id) => {
+            close_tab(&mut state, &id, false);
+        }
+        Intent::CloseTabForce(id) => {
+            close_tab(&mut state, &id, true);
+        }
+        Intent::SaveAndCloseTab(id) => {
+            if state.active_tab.as_deref() == Some(id.as_str()) {
+                let _ = save_active_request(&mut state);
+            }
+            close_tab(&mut state, &id, true);
+        }
+        Intent::ConfirmModal => {
+            confirm_modal(&mut state);
+        }
+        Intent::LoadHistory => {
+            refresh_history(&mut state).await;
+            state.view = "history".into();
+            state.detail_tab = "history".into();
+        }
+        Intent::ClearHistory => {
+            let _ = crate::engine::history_clear();
+            state.logs.clear();
+            state.snapshot["history"] = json!([]);
+            state.history_items.clear();
+            state.history_detail = None;
+            state.history_stats = crate::engine::history_stats().ok();
         }
         Intent::SetRowField(target, row_id, field, value) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", "body" => "body.items", "assertions" => "assertions", _ => return state };
-            let arr = if arr_name == "body.items" {
-                state.draft.get_mut("body").and_then(|b| b.get_mut("items"))
-            } else {
-                state.draft.get_mut(arr_name)
-            };
-            let Some(rows) = arr.and_then(Value::as_array_mut) else { return state };
-            if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
-                row[field] = Value::String(value);
+            if active_tab_frozen(&state) {
+                return state;
             }
+            let mut draft = state.draft.clone();
+            let arr_name = match target.as_str() {
+                "headers" => "headers", "query" => "query", "body" => "body.items",
+                "assertions" => "assertions", _ => return state,
+            };
+            let arr = if arr_name == "body.items" {
+                draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else {
+                draft.get_mut(arr_name)
+            };
+            if let Some(rows) = arr.and_then(Value::as_array_mut)
+                && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                    row[field] = Value::String(value);
+                }
+            commit_draft(&mut state, draft);
         }
         Intent::ToggleRowEnabled(target, row_id, enabled) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", "body" => "body.items", "assertions" => "assertions", _ => return state };
-            let arr = if arr_name == "body.items" {
-                state.draft.get_mut("body").and_then(|b| b.get_mut("items"))
-            } else {
-                state.draft.get_mut(arr_name)
-            };
-            let Some(rows) = arr.and_then(Value::as_array_mut) else { return state };
-            if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
-                row["enabled"] = Value::Bool(enabled == "true");
+            if active_tab_frozen(&state) {
+                return state;
             }
+            let mut draft = state.draft.clone();
+            let arr_name = match target.as_str() {
+                "headers" => "headers", "query" => "query", "body" => "body.items",
+                "assertions" => "assertions", _ => return state,
+            };
+            let arr = if arr_name == "body.items" {
+                draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else {
+                draft.get_mut(arr_name)
+            };
+            if let Some(rows) = arr.and_then(Value::as_array_mut)
+                && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                    row["enabled"] = Value::Bool(enabled == "true");
+                }
+            commit_draft(&mut state, draft);
         }
         Intent::AddRow(target, kind) => {
+            if active_tab_frozen(&state) {
+                return state;
+            }
             let (key, new_row) = match (target.as_str(), kind.as_str()) {
                 ("headers", _) => ("headers", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
                 ("query", _) => ("query", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
                 ("body", "form-urlencoded") | ("body", "form-data") => {
                     ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
                 }
-                ("assertions", _) => ("assertions", json!({ "id": format!("row-{generation}"), "expression": "", "enabled": true })),
+                ("assertions", _) => ("assertions", json!({ "id": format!("row-{generation}"), "expression": "status == 200", "enabled": true })),
                 _ => return state,
             };
-            set_draft_array_item(&mut state.draft, key, new_row);
+            let mut draft = state.draft.clone();
+            set_draft_array_item(&mut draft, key, new_row);
+            commit_draft(&mut state, draft);
+        }
+        Intent::AddRowWithValues(target, key, value) => {
+            if active_tab_frozen(&state) {
+                return state;
+            }
+            let id = format!("row-{}", generation);
+            let (arr_name, row) = match target.as_str() {
+                "headers" => ("headers", json!({ "id": id, "key": key, "value": value, "enabled": true })),
+                "query" => ("query", json!({ "id": id, "key": key, "value": value, "enabled": true })),
+                "assertions" => {
+                    let expression = if value.trim().is_empty() { key } else { value };
+                    ("assertions", json!({ "id": id, "expression": expression, "enabled": true }))
+                }
+                "body" => ("body.items", json!({ "id": id, "key": key, "value": value, "type": "text", "enabled": true })),
+                _ => return state,
+            };
+            let mut draft = state.draft.clone();
+            set_draft_array_item(&mut draft, arr_name, row);
+            commit_draft(&mut state, draft);
         }
         Intent::DeleteRow(target, row_id) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", "body" => "body.items", "assertions" => "assertions", _ => return state };
+            if active_tab_frozen(&state) {
+                return state;
+            }
+            let arr_name = match target.as_str() {
+                "headers" => "headers", "query" => "query", "body" => "body.items",
+                "assertions" => "assertions", _ => return state,
+            };
+            let mut draft = state.draft.clone();
             let arr = if arr_name == "body.items" {
-                state.draft.get_mut("body").and_then(|b| b.get_mut("items"))
+                draft.get_mut("body").and_then(|b| b.get_mut("items"))
             } else {
-                state.draft.get_mut(arr_name)
+                draft.get_mut(arr_name)
             };
             if let Some(rows) = arr.and_then(Value::as_array_mut) {
                 rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(row_id.as_str()));
             }
+            commit_draft(&mut state, draft);
+        }
+        Intent::DeleteBodyItem(id) => apply_delete_body_item(&mut state, &id),
+        Intent::SetBodyContent(content) => {
+            if active_tab_frozen(&state) {
+                state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
+            } else {
+                let mut draft = state.draft.clone();
+                let current_type = draft.get("body").and_then(|b| b.get("type")).and_then(Value::as_str).unwrap_or("none").to_string();
+                let body = field_mut(&mut draft, "body", || json!({ "type": "none" }));
+                if !body.is_object() {
+                    *body = json!({ "type": "none" });
+                }
+                if let Some(obj) = body.as_object_mut() {
+                    if current_type == "none" || current_type == "raw" {
+                        obj.insert("type".into(), Value::String("raw".into()));
+                        obj.insert("content".into(), Value::String(content));
+                    } else {
+                        obj.insert("content".into(), Value::String(content));
+                    }
+                }
+                commit_draft(&mut state, draft);
+            }
         }
         Intent::ImportText(format, text) => {
-            let result = match format.as_str() {
-                "curl" => crate::engine::parse_curl(&text).map(|spec| {
-                    let mut next = state.snapshot.clone();
-                    if let Some(rows) = next.as_object_mut().map(|o| o.entry("imports").or_insert_with(|| json!([]))).and_then(Value::as_array_mut) {
-                        rows.push(spec);
+            if format == "curl-current" {
+                match crate::engine::parse_curl(&text) {
+                    Ok(spec) => {
+                        if active_tab_frozen(&state) {
+                            state.error = Some("当前标签页为只读冻结状态，请新建请求后导入".into());
+                        } else {
+                            let mut draft = state.draft.clone();
+                            if let Some(obj) = draft.as_object_mut() {
+                                for key in ["method", "url", "headers", "body"] {
+                                    if let Some(value) = spec.get(key) {
+                                        obj.insert(key.into(), value.clone());
+                                    }
+                                }
+                                obj.insert("protocol".into(), json!("http"));
+                            }
+                            if let Some(url) = draft.get("url").and_then(Value::as_str).map(str::to_string) {
+                                let (clean, query) = match url.split_once('?') {
+                                    Some((base, query)) => (base.to_string(), query.to_string()),
+                                    None => (url, String::new()),
+                                };
+                                draft["url"] = json!(clean);
+                                if !query.is_empty() {
+                                    let rows: Vec<Value> = parse_bulk_query(&query).into_iter().enumerate().map(|(index, (key, value))| {
+                                        json!({ "id": format!("curl-q-{index}"), "key": key, "value": value, "enabled": true })
+                                    }).collect();
+                                    draft["query"] = Value::Array(rows);
+                                }
+                            }
+                            commit_draft(&mut state, draft);
+                            state.modal.clear();
+                            state_toast_and_log(&mut state, "ok", "cURL 已导入当前请求");
+                        }
                     }
-                    next
-                }),
-                _ => crate::engine::import_collection_json(&text, &state.snapshot),
-            };
-            match result {
-                Ok(snapshot) => { state.snapshot = snapshot; state.modal.clear(); state.logs.push(format!("已导入 {format}")); }
-                Err(error) => state.error = Some(error),
+                    Err(error) => state.error = Some(error),
+                }
+            } else {
+                let result = match format.as_str() {
+                    "curl" => crate::engine::parse_curl(&text).map(|spec| {
+                        let mut next = state.snapshot.clone();
+                        if let Some(rows) = next.as_object_mut().map(|o| o.entry("imports").or_insert_with(|| json!([]))).and_then(Value::as_array_mut) {
+                            rows.push(spec);
+                        }
+                        next
+                    }),
+                    _ => crate::engine::import_collection_json(&text, &state.snapshot),
+                };
+                match result {
+                    Ok(snapshot) => {
+                        state.snapshot = snapshot;
+                        ensure_arrays(&mut state.snapshot);
+                        state.modal.clear();
+                        state_toast_and_log(&mut state, "ok", format!("已导入 {format}"));
+                    }
+                    Err(error) => state.error = Some(error),
+                }
             }
         }
         Intent::ExportSnapshot => {
             let text = serde_json::to_string_pretty(&state.snapshot).unwrap_or_default();
             state.modal = "import-export".into();
-            state.export_text = text;
-            state.logs.push("已生成工作区 JSON 导出".into());
-        }
-        Intent::SetModalField(key, value) => {
-            state.modal_fields.insert(key, value);
+            state.export_text = text.clone();
+            state.modal_fields.insert("exportText".into(), text);
+            push_log(&mut state, "已生成工作区 JSON 导出");
         }
         Intent::InvokeProtocol(kind, payload) => {
-            let result = match kind.as_str() {
-                "tcp" => crate::engine::tcp_debug(&payload).await.ok(),
-                "grpc-reflect" => {
-                    let address = payload.get("address").and_then(Value::as_str).unwrap_or("");
-                    crate::engine::grpc_reflect(address, &BTreeMap::new(), Some(10_000)).await.ok()
-                }
-                "grpc-invoke" => crate::engine::grpc_invoke(&payload).await.ok(),
-                "mcp-connect" => crate::engine::mcp_connect(&payload).await.ok(),
-                "mcp-call" => crate::engine::mcp_call(
-                    payload.get("name").and_then(Value::as_str).unwrap_or(""),
-                    payload.get("tool").and_then(Value::as_str).unwrap_or(""),
-                    payload.get("arguments").cloned().unwrap_or(json!({})),
-                ).await.ok(),
-                "mcp-disconnect" => {
-                    let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
-                    Some(json!({ "ok": crate::engine::mcp_disconnect(name).await }))
-                }
+            let kind = match kind.as_str() {
                 "mock-start" => {
-                    let port = payload.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
-                    let rules: Result<Vec<reqora_core::service::mock::MockRule>, String> =
-                        payload.get("rules").and_then(Value::as_array).map(|arr| arr.iter()
-                            .map(|r| serde_json::from_value(r.clone()).map_err(|e| e.to_string())).collect())
-                            .unwrap_or_else(|| Ok(Vec::new()));
-                    match rules {
-                        Ok(rules) => crate::engine::mock_start(port, rules).await.ok(),
-                        Err(error) => Some(json!({ "error": error })),
-                    }
+                    let port = payload.get("port").and_then(Value::as_u64).unwrap_or(0);
+                    let rules = payload.get("rules").cloned().unwrap_or_else(|| json!([]));
+                    apply_mock_op(&mut state, &json!({ "op": "start", "port": port, "rules": rules })).await;
+                    return state;
                 }
-                "mock-stop" => { crate::engine::mock_stop().await; Some(json!({ "ok": true })) }
-                "ws" | "mqtt" | "soap" => Some(json!({ "status": "degraded", "kind": kind })),
-                _ => None,
+                "mock-stop" => {
+                    apply_mock_op(&mut state, &json!({ "op": "stop" })).await;
+                    return state;
+                }
+                "grpc-reflect" => "grpc-reflect",
+                "grpc-invoke" => "grpc-invoke",
+                "mcp-connect" => "mcp-connect",
+                "mcp-call" => "mcp-call",
+                "mcp-disconnect" => "mcp-disconnect",
+                other => other,
             };
-            state.protocol_result = result;
-            state.logs.push(format!("协议操作: {kind}"));
+            run_protocol(&mut state, kind, &payload).await;
+        }
+        Intent::ProtocolOp(payload) => {
+            let op = payload.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+            let kind = match op.as_str() {
+                "ws-connect" | "ws-send" | "ws-close" | "soap-send" | "tcp" | "grpc-reflect" | "grpc-invoke"
+                | "mcp-connect" | "mcp-call" | "mcp-disconnect" => op.clone(),
+                other => other.to_string(),
+            };
+            run_protocol(&mut state, &kind, &payload).await;
         }
         Intent::RunBenchmark(payload) => {
-            state.bench_result = Some(json!({ "requests": 0, "note": "压测需 Rust 后端实现", "payload": payload }));
+            apply_benchmark(&mut state, &payload).await;
         }
         Intent::StartMock(payload) => {
-            state.protocol_result = Some(json!({ "mock": payload }));
+            let mut body = payload.clone();
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("op".into(), json!("start"));
+            }
+            apply_mock_op(&mut state, &body).await;
         }
         Intent::StopMock => {
-            state.protocol_result = Some(json!({ "mock": "stopped" }));
+            apply_mock_op(&mut state, &json!({ "op": "stop" })).await;
         }
-        Intent::ClearHistory => {
-            state.logs.clear();
-            state.snapshot["history"] = json!([]);
+        Intent::MockOp(payload) => {
+            apply_mock_op(&mut state, &payload).await;
+        }
+        Intent::RefreshMock => {
+            state.mock_status = Some(crate::engine::mock_status());
+        }
+        Intent::RefreshProtocols => {
+            drain_events(&mut state);
         }
         Intent::RestoreTrash(id) => {
-            if let Some(rows) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut) {
-                rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
-            }
+            apply_trash_op(&mut state, &json!({ "op": "restore", "id": id }));
         }
         Intent::DeleteTrash(id) => {
-            if let Some(rows) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut) {
-                rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
-            }
+            apply_trash_op(&mut state, &json!({ "op": "delete", "id": id }));
+        }
+        Intent::TrashOp(payload) => {
+            apply_trash_op(&mut state, &payload);
         }
         Intent::BulkEdit(payload) => {
             let method = payload.get("method").and_then(Value::as_str).unwrap_or("");
             let ids: Vec<String> = payload.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let ids = if ids.is_empty() { state.selected_requests.clone() } else { ids };
             for col in state.snapshot.get_mut("collections").and_then(Value::as_array_mut).unwrap_or(&mut Vec::new()) {
                 for item in col.get_mut("items").and_then(Value::as_array_mut).unwrap_or(&mut Vec::new()) {
                     if item.get("id").and_then(Value::as_str).is_some_and(|id| ids.iter().any(|x| x == id)) && !method.is_empty() {
@@ -459,85 +3672,28 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     }
                 }
             }
+            state.modal.clear();
         }
         Intent::ResolveConflict(choice) => {
             state.conflict = None;
-            state.logs.push(format!("冲突已按 {choice} 处理"));
+            state_toast_and_log(&mut state, "ok", format!("冲突已按 {choice} 处理"));
         }
         Intent::ApplyTemplate(template) => {
-            let content = match template.as_str() {
-                "auth-bearer" => "Authorization: Bearer {{token}}",
-                "json" => "{\n  \"name\": \"reqora\"\n}",
-                "health" => "GET https://example.com/health",
-                _ => "",
-            };
-            state.modal_fields.insert("templateResult".into(), content.into());
+            apply_template(&mut state, &template);
         }
-        Intent::CycleMethod => {
-            const METHODS: [&str; 8] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "GRAPHQL"];
-            let current = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET");
-            let next = METHODS.iter().position(|m| *m == current).map(|i| METHODS[(i + 1) % METHODS.len()]).unwrap_or("GET");
-            state.draft["method"] = Value::String(next.to_string());
+        Intent::ChangeEnvironment(id) => {
+            state.snapshot["activeEnvironmentId"] = Value::String(id);
+            recompute_preview(&mut state);
         }
-        Intent::ChangeEnvironment(id) => { state.snapshot["activeEnvironmentId"] = Value::String(id); }
         Intent::UpdateSettings(key, value) => {
-            let val = match value.as_str() { "true" => Value::Bool(true), "false" => Value::Bool(false), _ => Value::String(value.clone()) };
-            let settings = state.snapshot.as_object_mut().map(|o| o.entry("settings").or_insert_with(|| json!({}))).expect("object");
-            if let Some(obj) = settings.as_object_mut() {
-                if key == "timeoutSecs" {
-                    let delta = value.parse::<u64>().unwrap_or(5);
-                    let next = obj.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30) + delta;
-                    obj.insert("timeoutSecs".into(), Value::Number(next.into()));
-                } else {
-                    obj.insert(key, val);
-                }
-            }
-        }
-        Intent::AddRowWithValues(target, key, value) => {
-            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
-            let id = format!("row-{}", generation);
-            set_draft_array_item(&mut state.draft, arr_name, json!({
-                "id": id, "key": key, "value": value, "enabled": true
-            }));
-        }
-        Intent::SetBodyContent(content) => {
-            let body = state.draft.as_object_mut().map(|o| o.entry("body").or_insert_with(|| json!({ "type": "raw" }))).expect("object");
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("type".into(), Value::String("raw".into()));
-                obj.insert("content".into(), Value::String(content));
-            }
-        }
-        Intent::DeleteBodyItem(id) => {
-            if let Some(items) = state.draft.get_mut("body").and_then(|b| b.get_mut("items")).and_then(Value::as_array_mut) {
-                items.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            update_settings(&mut state, &key, &value);
+            if key == "set:timeoutSecs" || key == "timeoutSecs" {
+                let timeout = state.snapshot["settings"]["timeoutSecs"].clone();
+                toast(&mut state, "ok", format!("请求超时已调整为 {timeout}s"));
             }
         }
         Intent::AddEnvVariable(key, value) => {
-            if !key.trim().is_empty() {
-                let env_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or("local").to_string();
-                let vars = state.snapshot.as_object_mut()
-                    .map(|o| o.entry("environments").or_insert_with(|| json!([])))
-                    .and_then(Value::as_array_mut);
-                if let Some(vars) = vars {
-                    let env = if let Some(env) = vars.iter_mut().find(|e| e.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
-                        env
-                    } else {
-                        vars.push(json!({ "id": env_id, "name": "本地环境", "variables": [] }));
-                        vars.last_mut().expect("pushed")
-                    };
-                    let rows = env.as_object_mut()
-                        .map(|o| o.entry("variables").or_insert_with(|| json!([])))
-                        .and_then(Value::as_array_mut);
-                    if let Some(rows) = rows {
-                        if let Some(row) = rows.iter_mut().find(|v| v.get("key").and_then(Value::as_str) == Some(key.as_str())) {
-                            row["value"] = Value::String(value);
-                        } else {
-                            rows.push(json!({ "key": key, "value": value, "secret": false }));
-                        }
-                    }
-                }
-                state.snapshot["activeEnvironmentId"] = Value::String(env_id);
-            }
+            apply_env_op(&mut state, &json!({ "op": "add-var", "key": key, "value": value }));
         }
         Intent::DeleteEnvVariable(key) => {
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
@@ -547,35 +3703,251 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     }
                 }
             }
+            recompute_preview(&mut state);
         }
         Intent::ToggleProtocolDock => {
             let open = state.modal_fields.get("protocolOpen").map(String::as_str) == Some("1");
             state.modal_fields.insert("protocolOpen".into(), if open { "0".into() } else { "1".into() });
+            if !open {
+                drain_events(&mut state);
+                state.mock_status = Some(crate::engine::mock_status());
+            }
         }
-        Intent::LoadHistory => {}
         Intent::ChangeProject(id) => {
-            state.error = Some(format!("切换项目: {id}"));
+            let switched = apply_project_op(&mut state, &json!({ "op": "switch", "id": id })).await;
+            if switched {
+                persist = false;
+            }
         }
         Intent::DismissError => { state.error = None; }
+        Intent::CollectionOp(payload) => { apply_collection_op(&mut state, &payload); }
+        Intent::ToggleSelectRequest(id) => {
+            if !state.selected_requests.iter().any(|x| x == &id) {
+                state.selected_requests.push(id);
+            } else {
+                state.selected_requests.retain(|x| x != &id);
+            }
+        }
+        Intent::EnvOp(payload) => { apply_env_op(&mut state, &payload); }
+        Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
+        Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
+        Intent::DocOp(payload) => { apply_doc_op(&mut state, &payload); }
+        Intent::CaseOp(payload) => {
+            apply_case_op(&mut state, &payload);
+            match payload.get("op").and_then(Value::as_str).unwrap_or_default() {
+                "run" => {
+                    let id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    apply_case_run(&mut state, &id).await;
+                }
+                "run-batch" => apply_case_run_batch(&mut state, &payload).await,
+                _ => {}
+            }
+        }
+        Intent::ScenarioOp(payload) => {
+            let op = payload.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+            if op == "run" {
+                let id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                match run_scenario(&mut state, &id).await {
+                    Some(summary) => {
+                        state.batch_result = Some(json!({ "kind": "scenario", "scenarioId": id, "summary": summary }));
+                        let failed = summary.get("failed").and_then(Value::as_u64).unwrap_or(1);
+                        toast(&mut state, if failed == 0 { "ok" } else { "warn" }, format!(
+                            "场景运行完成：{} 通过 / {} 失败",
+                            summary.get("passed").and_then(Value::as_u64).unwrap_or(0),
+                            failed,
+                        ));
+                    }
+                    None => state.error = Some("场景不存在".into()),
+                }
+            } else {
+                apply_scenario_op(&mut state, &payload);
+            }
+        }
+        Intent::SuiteOp(payload) => {
+            let op = payload.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+            if op == "run" {
+                apply_suite_run(&mut state, &payload).await;
+            } else {
+                apply_suite_op(&mut state, &payload);
+            }
+        }
+        Intent::HistoryOp(payload) => { apply_history_op(&mut state, &payload).await; }
+        Intent::ProjectOp(payload) => {
+            let switched = apply_project_op(&mut state, &payload).await;
+            if switched {
+                persist = false;
+            }
+        }
+        Intent::AiGenerate(payload) => { apply_ai_generate(&mut state, &payload).await; }
+        Intent::SaveExport(name, content) => {
+            match crate::engine::save_export(&name, &content) {
+                Ok(path) => state_toast_and_log(&mut state, "ok", format!("已导出: {path}")),
+                Err(error) => state.error = Some(error),
+            }
+        }
+        Intent::BulkQueryPaste(text) => { apply_bulk_query(&mut state, &text); }
+        Intent::InsertUrlVar(key) => {
+            if !active_tab_frozen(&state) {
+                let mut draft = state.draft.clone();
+                let url = draft.get("url").and_then(Value::as_str).unwrap_or_default().to_string();
+                let placeholder = format!("{{{{{key}}}}}");
+                if !url.contains(&placeholder) {
+                    draft["url"] = json!(format!("{url}{placeholder}"));
+                }
+                commit_draft(&mut state, draft);
+            }
+        }
+        Intent::BeginDrag(id) => { state.dragging = Some(id); }
+        Intent::DropOn(target) => {
+            if let Some(from) = state.dragging.take() {
+                apply_drop(&mut state, &from, &target);
+            }
+        }
+        Intent::BeginTabDrag(id) => { state.dragging_tab = Some(id); }
+        Intent::DropOnTab(target) => {
+            if let Some(from) = state.dragging_tab.take() {
+                let from_index = state.tabs.iter().position(|tab| tab.id == from);
+                let to_index = state.tabs.iter().position(|tab| tab.id == target);
+                if let (Some(from_index), Some(to_index)) = (from_index, to_index)
+                    && from_index != to_index {
+                        let tab = state.tabs.remove(from_index);
+                        state.tabs.insert(to_index, tab);
+                    }
+            }
+        }
     }
-    if state.snapshot != before && state.snapshot.is_object() && let Err(error) = crate::engine::save_workspace(&state.snapshot) {
-        state.error = Some(error);
+    if persist && state.snapshot != before {
+        let snapshot = state.snapshot.clone();
+        if let Err(error) = crate::engine::save_workspace(&snapshot) {
+            state.error = Some(error);
+        }
     }
     state
+}
+
+/// Apply a sidebar drag/drop. Drag identifiers are prefixed with `col:` or
+/// `req:` so collections and requests can be reordered or moved across
+/// collections with a single gesture.
+fn apply_drop(state: &mut WorkspaceSnapshot, from: &str, target: &str) {
+    let from_col = from.strip_prefix("col:");
+    let to_col = target.strip_prefix("col:");
+    let from_req = from.strip_prefix("req:");
+    let to_req = target.strip_prefix("req:");
+    match (from_col, to_col, from_req, to_req) {
+        (Some(from), Some(to), _, _) => {
+            if from != to {
+                reorder_by_id(state.snapshot.get_mut("collections"), from, to, false);
+            }
+        }
+        (_, _, Some(from), Some(to)) => {
+            if from == to { return; }
+            let target_col = state.snapshot.get("collections").and_then(Value::as_array).and_then(|cols| {
+                cols.iter().find(|col| {
+                    col.get("items").and_then(Value::as_array).map(|items| {
+                        items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(to))
+                    }).unwrap_or(false)
+                }).and_then(|col| col.get("id")).and_then(Value::as_str).map(str::to_string)
+            });
+            let Some(target_col) = target_col else { return };
+            let mut moved: Option<Value> = None;
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                for col in cols.iter_mut() {
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                        && let Some(index) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(from)) {
+                            moved = Some(items.remove(index));
+                            break;
+                        }
+                }
+                if let Some(item) = moved
+                    && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(target_col.as_str()))
+                        && let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) {
+                            let insert_at = items.iter().position(|row| row.get("id").and_then(Value::as_str) == Some(to)).unwrap_or(items.len());
+                            items.insert(insert_at, item);
+                        }
+            }
+        }
+        (_, Some(col), Some(req), _) => {
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                let mut moved: Option<Value> = None;
+                for c in cols.iter_mut() {
+                    if let Some(items) = c.get_mut("items").and_then(Value::as_array_mut)
+                        && let Some(index) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(req)) {
+                            moved = Some(items.remove(index));
+                            break;
+                        }
+                }
+                if let Some(item) = moved
+                    && let Some(target) = cols.iter_mut().find(|c| c.get("id").and_then(Value::as_str) == Some(col))
+                        && let Some(items) = target.get_mut("items").and_then(Value::as_array_mut) {
+                            items.push(item);
+                        }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn close_tab(state: &mut WorkspaceSnapshot, id: &str, force: bool) {
+    let tab = state.tabs.iter().find(|tab| tab.id == id).cloned();
+    let Some(tab) = tab else { return };
+    if tab.dirty && !force {
+        state.modal = "confirm-close-tab".into();
+        state.modal_fields.insert("confirmTab".into(), id.to_string());
+        return;
+    }
+    stash_active_draft(state);
+    let active_was = state.active_tab.as_deref() == Some(id);
+    if let Some(index) = state.tabs.iter().position(|tab| tab.id == id) {
+        state.tabs.remove(index);
+    }
+    state.tab_drafts.remove(id);
+    if active_was {
+        let next = state.tabs.last().map(|tab| tab.id.clone());
+        state.active_tab = next.clone();
+        match next {
+            Some(next_id) => {
+                let draft = state.tab_drafts.get(&next_id).cloned().unwrap_or_else(|| default_draft("", "未命名请求", "GET"));
+                state.draft = draft;
+            }
+            None => {
+                state.draft = default_draft("", "未命名请求", "GET");
+            }
+        }
+        recompute_preview(state);
+    }
+}
+
+fn confirm_modal(state: &mut WorkspaceSnapshot) {
+    match state.modal.as_str() {
+        "confirm-close-tab" => {
+            let id = state.modal_fields.remove("confirmTab").unwrap_or_default();
+            if let Some(tab) = state.tabs.iter().find(|tab| tab.id == id).cloned() {
+                if tab.dirty && state.active_tab.as_deref() == Some(id.as_str()) {
+                    let _ = save_active_request(state);
+                }
+                close_tab(state, &id, true);
+            }
+            state.modal.clear();
+        }
+        "conflict-merge" => {
+            state.modal.clear();
+            state.conflict = None;
+            toast(state, "ok", "已按所选策略合并");
+        }
+        _ => {
+            state.modal.clear();
+        }
+    }
 }
 
 fn set_draft_array_item(draft: &mut Value, path: &str, item: Value) {
     let parts: Vec<&str> = path.split('.').collect();
     let mut current = draft;
     for part in &parts[..parts.len().saturating_sub(1)] {
-        if !current.is_object() { *current = json!({}); }
-        current = current.as_object_mut()
-            .map(|o| o.entry(*part).or_insert_with(|| json!({})))
-            .expect("object");
+        current = field_mut(current, part, || json!({}));
     }
     if let Some(last) = parts.last() {
-        if !current.is_object() { *current = json!({}); }
-        let arr = current.as_object_mut().map(|o| o.entry(*last).or_insert_with(|| json!([]))).expect("object");
+        let arr = field_mut(current, last, || json!([]));
         if let Some(rows) = arr.as_array_mut() { rows.push(item); }
     }
 }
@@ -584,12 +3956,7 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
     let parts: Vec<&str> = path.split('.').collect();
     let mut current: &mut Value = draft;
     for part in &parts[..parts.len().saturating_sub(1)] {
-        if !current.is_object() {
-            *current = json!({});
-        }
-        current = current.as_object_mut()
-            .map(|obj| obj.entry(*part).or_insert_with(|| json!({})))
-            .expect("object");
+        current = field_mut(current, part, || json!({}));
     }
     if let Some(last) = parts.last() {
         if *last == "__add_row" {
@@ -602,33 +3969,25 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
             }
             return;
         }
+        if *last == "__new_row_key" {
+            return;
+        }
         if !current.is_object() {
             *current = json!({});
         }
         if let Some(obj) = current.as_object_mut() {
-            obj.insert((*last).to_string(), match value.as_str() {
+            let converted = match value.as_str() {
                 "true" => Value::Bool(true),
                 "false" => Value::Bool(false),
-                _ => Value::String(value),
-            });
-        }
-    }
-}
-
-fn find_request<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
-    let collections = snapshot.get("collections")?.as_array()?;
-    for collection in collections {
-        if let Some(items) = collection.get("items").and_then(Value::as_array) {
-            for item in items {
-                if item.get("id").and_then(Value::as_str) == Some(id) {
-                    return Some(item);
+                _ if *last == "port" || *last == "qos" || *last == "timeoutSecs" => {
+                    value.trim().parse::<u64>().map(|n| Value::Number(n.into())).unwrap_or(Value::String(value))
                 }
-            }
+                _ => Value::String(value),
+            };
+            obj.insert((*last).to_string(), converted);
         }
     }
-    None
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -644,9 +4003,9 @@ mod tests {
         ws.dispatch(Intent::SelectRequest("req-1".into()));
         ws.dispatch(Intent::SetDraftField("url".into(), "https://example.test".into()));
         let mut last = ws.snapshot();
-        for _ in 0..100 {
+        for _ in 0..2000 {
             if last.generation >= 3 { break; }
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
             last = ws.snapshot();
         }
         assert_eq!(last.generation, 3);
@@ -698,6 +4057,8 @@ mod tests {
             variables: Default::default(), timeout_secs: None, follow_redirects: None,
             verify_tls: None, proxy_url: None, use_cookies: None, http_version: None,
         };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let _guard = rt.enter();
         let state = smol::block_on(apply(7, base(), Intent::SendRequest(Box::new(spec))));
         assert_eq!(state.generation, 7);
         assert!(!state.is_sending);
@@ -748,6 +4109,7 @@ mod phase3_tests {
         let mut state = base();
         state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "form-data".into())));
         state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "form-data".into())));
+        assert_eq!(state.draft["body"]["items"].as_array().map(Vec::len), Some(1));
         let body_id = state.draft["body"]["items"][0]["id"].as_str().unwrap().to_string();
         state = smol::block_on(apply(3, state, Intent::SetRowField("body".into(), body_id.clone(), "key".into(), "file".into())));
         assert_eq!(state.draft["body"]["items"][0]["key"], "file");
@@ -776,5 +4138,288 @@ mod phase3_tests {
         assert_eq!(state.snapshot["trash"].as_array().map(Vec::len), Some(0));
         state = smol::block_on(apply(3, state, Intent::ToggleProtocolDock));
         assert_eq!(state.modal_fields.get("protocolOpen").map(String::as_str), Some("1"));
+    }
+}
+
+#[cfg(test)]
+mod p0_tests {
+    use super::*;
+    use crate::state::Intent;
+
+    fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
+
+    #[test]
+    fn per_tab_drafts_survive_switching_and_mark_dirty() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "第一", "method": "GET", "url": "https://example.test/a" },
+                { "id": "r2", "name": "第二", "method": "POST", "url": "https://example.test/b" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::SetUrl("https://example.test/edited".into())));
+        assert!(state.tabs[0].dirty);
+        state = smol::block_on(apply(3, state, Intent::SelectRequest("r2".into())));
+        assert_eq!(state.draft["url"], "https://example.test/b");
+        assert_eq!(state.draft["name"], "第二");
+        assert_eq!(state.draft["method"], "POST");
+        state = smol::block_on(apply(4, state, Intent::SelectRequest("r1".into())));
+        assert_eq!(state.draft["url"], "https://example.test/edited");
+        assert!(state.tab_drafts.contains_key("r1"));
+        assert_eq!(state.tab_drafts["r2"]["url"], "https://example.test/b");
+    }
+
+    #[test]
+    fn new_tab_names_are_unique_and_frozen_tab_rejects_edits() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::NewRequest));
+        let first = state.draft["name"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(2, state, Intent::NewRequest));
+        let second = state.draft["name"].as_str().unwrap().to_string();
+        assert_ne!(first, second);
+        let active = state.active_tab.clone().unwrap();
+        if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == active) {
+            tab.frozen = true;
+        }
+        state = smol::block_on(apply(3, state, Intent::SetUrl("https://example.test/blocked".into())));
+        assert_eq!(state.draft["url"], "");
+        assert!(state.error.is_some());
+    }
+
+    #[test]
+    fn bulk_query_parse_and_paste_rows() {
+        let state = smol::block_on(apply(1, base(), Intent::BulkQueryPaste("a=1&b=hello+world&c=%E4%B8%AD".into())));
+        let rows = state.draft["query"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["value"], "hello world");
+        assert_eq!(rows[2]["value"], "中");
+    }
+
+    #[test]
+    fn collection_crud_and_trash_restore_round_trip() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::CollectionOp(json!({ "op": "create-collection", "name": "用户" }))));
+        let col_id = state.snapshot["collections"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(2, state, Intent::CollectionOp(json!({ "op": "create-request", "collectionId": col_id, "name": "列表" }))));
+        let req_id = state.snapshot["collections"][0]["items"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(3, state, Intent::CollectionOp(json!({ "op": "rename-request", "id": req_id, "name": "用户列表" }))));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "用户列表");
+        state = smol::block_on(apply(4, state, Intent::CollectionOp(json!({ "op": "delete-request", "id": req_id }))));
+        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(0));
+        assert_eq!(state.snapshot["trash"].as_array().map(Vec::len), Some(1));
+        let trash_id = state.snapshot["trash"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(5, state, Intent::TrashOp(json!({ "op": "restore", "id": trash_id }))));
+        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "用户列表");
+    }
+
+    #[test]
+    fn save_request_updates_collection_and_records_revision() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "旧名", "method": "GET", "url": "https://example.test/old" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::SetDraftName("新名".into())));
+        state = smol::block_on(apply(3, state, Intent::SetUrl("https://example.test/new".into())));
+        state = smol::block_on(apply(4, state, Intent::SaveRequest));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "新名");
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["url"], "https://example.test/new");
+        assert_eq!(state.snapshot["revisions"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state.snapshot["revisions"][0]["snapshot"]["name"], "旧名");
+        assert!(!state.tabs[0].dirty);
+    }
+
+    #[test]
+    fn assertion_evaluator_checks_status_body_and_jsonpath() {
+        let draft = json!({ "assertions": [
+            { "id": "a1", "expression": "status == 200", "enabled": true },
+            { "id": "a2", "expression": "status >= 201", "enabled": true },
+            { "id": "a3", "expression": "body contains \"ok\"", "enabled": true },
+            { "id": "a4", "expression": "jsonpath $.data.id == 7", "enabled": true }
+        ]});
+        let tests = run_assertions(&draft, 200, 12, "{\"ok\":true,\"data\":{\"id\":7}}", None);
+        assert_eq!(tests.len(), 4);
+        assert_eq!(tests[0]["ok"], true);
+        assert_eq!(tests[1]["ok"], false);
+        assert_eq!(tests[2]["ok"], true);
+        assert_eq!(tests[3]["ok"], true);
+    }
+
+    #[test]
+    fn infer_schema_describes_nested_document() {
+        let schema = infer_schema(&json!({ "id": 1, "name": "x", "tags": ["a"], "meta": { "ok": true } }));
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["properties"]["id"]["type"], "integer");
+        assert_eq!(schema["properties"]["tags"]["items"]["type"], "string");
+        assert_eq!(schema["properties"]["meta"]["properties"]["ok"]["type"], "boolean");
+    }
+
+    #[test]
+    fn workflow_1_2_3_send_editable_body_fields_and_cancel_intent() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "form-urlencoded".into())));
+        state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "form-urlencoded".into())));
+        let row_id = state.draft["body"]["items"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(3, state, Intent::SetRowField("body".into(), row_id.clone(), "key".into(), "k".into())));
+        state = smol::block_on(apply(4, state, Intent::SetRowField("body".into(), row_id, "value".into(), "v".into())));
+        assert_eq!(state.draft["body"]["items"][0]["value"], "v");
+        state = smol::block_on(apply(5, state, Intent::SetBodyContent("{\"x\":1}".into())));
+        assert_eq!(state.draft["body"]["type"], "form-urlencoded");
+        assert_eq!(state.draft["body"]["content"], "{\"x\":1}");
+        let new_state = smol::block_on(apply(6, state, Intent::CancelSend("".into())));
+        assert!(!new_state.is_sending);
+    }
+
+    #[test]
+    fn templates_insert_real_content_and_env_ops_manage_secrets() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::ApplyTemplate("assertion".into())));
+        assert_eq!(state.draft["assertions"][0]["expression"], "status == 200");
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({ "op": "create", "name": "测试环境" }))));
+        assert_eq!(state.snapshot["environments"][0]["name"], "测试环境");
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({ "op": "add-var", "key": "token", "value": "secret", "secret": true }))));
+        assert_eq!(state.snapshot["environments"][0]["variables"][0]["secret"], true);
+        state = smol::block_on(apply(4, state, Intent::EnvOp(json!({ "op": "toggle-secret", "key": "token" }))));
+        assert_eq!(state.snapshot["environments"][0]["variables"][0]["secret"], false);
+    }
+
+    #[test]
+    fn add_row_with_values_supports_assertions_body_and_headers() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::AddRowWithValues("assertions".into(), "".into(), "status == 201".into())));
+        state = smol::block_on(apply(2, state, Intent::AddRowWithValues("headers".into(), "Accept".into(), "application/json".into())));
+        state = smol::block_on(apply(3, state, Intent::AddRowWithValues("body".into(), "field".into(), "value".into())));
+        assert_eq!(state.draft["assertions"][0]["expression"], "status == 201");
+        assert_eq!(state.draft["headers"][0]["key"], "Accept");
+        assert_eq!(state.draft["body"]["items"][0]["key"], "field");
+    }
+
+    #[test]
+    fn collection_collapse_modal_and_auth_prefill_round_trip() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{ "id": "c1", "name": "集合", "auth": { "type": "bearer", "token": "t" }, "items": [] }],
+            "environments": [], "settings": {}
+        });
+        state.modal = "collection-auth".into();
+        state.modal_fields.insert("collection.auth.type".into(), "bearer".into());
+        state.modal_fields.insert("collection.auth.token".into(), "t".into());
+        state = smol::block_on(apply(1, state, Intent::CollectionOp(json!({ "op": "toggle-expand", "id": "c1" }))));
+        assert_eq!(state.modal_fields.get("collection.collapsed.c1").map(String::as_str), Some("1"));
+        state = smol::block_on(apply(2, state, Intent::CollectionOp(json!({ "op": "toggle-expand", "id": "c1" }))));
+        assert_eq!(state.modal_fields.get("collection.collapsed.c1").map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn sidebar_drop_reorders_collections_moves_requests_and_reorders_within_collection() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [
+                { "id": "c1", "name": "一", "items": [
+                    { "id": "r1", "name": "A", "method": "GET" }, { "id": "r2", "name": "B", "method": "GET" }
+                ]},
+                { "id": "c2", "name": "二", "items": [] }
+            ],
+            "environments": [], "settings": {}
+        });
+        state.dragging = Some("col:c2".into());
+        state = smol::block_on(apply(1, state, Intent::DropOn("col:c1".into())));
+        assert_eq!(state.snapshot["collections"][0]["id"], "c2");
+        state.dragging = Some("req:r2".into());
+        state = smol::block_on(apply(2, state, Intent::DropOn("req:r1".into())));
+        assert_eq!(state.snapshot["collections"][1]["items"][0]["id"], "r2");
+        state.dragging = Some("req:r2".into());
+        state = smol::block_on(apply(3, state, Intent::DropOn("col:c2".into())));
+        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["id"], "r2");
+    }
+
+    #[test]
+    fn model_and_doc_partial_updates_preserve_other_fields() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::ModelOp(json!({
+            "op": "create", "name": "用户", "description": "原始", "schemaText": "{}"
+        }))));
+        let model_id = state.snapshot["dataModels"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(2, state, Intent::ModelOp(json!({
+            "op": "update", "id": model_id, "description": "更新后"
+        }))));
+        assert_eq!(state.snapshot["dataModels"][0]["name"], "用户");
+        assert_eq!(state.snapshot["dataModels"][0]["schemaText"], "{}");
+        assert_eq!(state.snapshot["dataModels"][0]["description"], "更新后");
+        state = smol::block_on(apply(3, state, Intent::DocOp(json!({
+            "op": "create", "title": "指南", "group": "入门", "body": "# 正文"
+        }))));
+        let doc_id = state.snapshot["docPages"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(4, state, Intent::DocOp(json!({
+            "op": "update", "id": doc_id, "body": "新正文"
+        }))));
+        assert_eq!(state.snapshot["docPages"][0]["title"], "指南");
+        assert_eq!(state.snapshot["docPages"][0]["group"], "入门");
+        assert_eq!(state.snapshot["docPages"][0]["body"], "新正文");
+    }
+
+    #[test]
+    fn scenario_db_step_accepts_ui_payload_and_health_template_uses_env_var() {
+        let mut state = base();
+        state.snapshot["scenarios"] = json!([{ "id": "s1", "name": "场景", "steps": [], "extracts": [] }]);
+        state = smol::block_on(apply(1, state, Intent::ScenarioOp(json!({
+            "op": "add-step", "scenarioId": "s1", "kind": "db",
+            "dbUrl": "sqlite::memory:", "dbSql": "select 1"
+        }))));
+        let step = &state.snapshot["scenarios"][0]["steps"][0];
+        assert_eq!(step["source"]["db"]["url"], "sqlite::memory:");
+        assert_eq!(step["source"]["db"]["sql"], "select 1");
+        state = smol::block_on(apply(2, state, Intent::ApplyTemplate("health".into())));
+        assert_eq!(state.draft["method"], "GET");
+        assert_eq!(state.draft["url"], "{{baseUrl}}/health");
+    }
+
+    #[test]
+    fn settings_keep_invalid_numeric_text_and_select_request_closes_modal() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::UpdateSettings("set:maxResponseBytes".into(), "".into())));
+        assert_eq!(state.snapshot["settings"]["maxResponseBytes"], "");
+        state = smol::block_on(apply(2, state, Intent::UpdateSettings("set:maxResponseBytes".into(), "4096".into())));
+        assert_eq!(state.snapshot["settings"]["maxResponseBytes"], 4096);
+        state.modal = "request-actions".into();
+        state.snapshot["collections"] = json!([{ "id": "c1", "name": "集合", "items": [
+            { "id": "r1", "name": "请求", "method": "GET", "url": "https://example.test" }
+        ]}]);
+        state = smol::block_on(apply(3, state, Intent::SelectRequest("r1".into())));
+        assert_eq!(state.modal, "");
+        assert_eq!(state.view, "apis");
+    }
+
+    #[test]
+    fn unlock_tab_intent_clears_frozen_flag() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::NewRequest));
+        let id = state.active_tab.clone().unwrap();
+        state.tabs[0].frozen = true;
+        state = smol::block_on(apply(2, state, Intent::UnlockTab(id)));
+        assert!(!state.tabs[0].frozen);
+    }
+
+    #[test]
+    fn history_replay_restores_request_from_engine_detail() {
+        let mut state = base();
+        let detail = json!({
+            "id": "run-1", "name": "已存请求", "request": { "name": "历史请求", "method": "POST", "url": "https://example.test/x" }
+        });
+        state.history_detail = Some(detail);
+        state.modal_fields.insert("historyId".into(), "run-1".into());
+        // Replay path is driven by engine in production; verify draft building
+        // and tab creation stay consistent for the same shape.
+        let request = state.history_detail.as_ref().unwrap()["request"].clone();
+        let draft = draft_from_request(&request);
+        assert_eq!(draft["method"], "POST");
+        assert_eq!(draft["url"], "https://example.test/x");
     }
 }

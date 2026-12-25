@@ -12,6 +12,7 @@ pub enum SideView {
     Apis,
     Cases,
     Scenarios,
+    Suites,
     Models,
     Docs,
     History,
@@ -21,7 +22,8 @@ impl SideView {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Apis => "apis", Self::Cases => "cases", Self::Scenarios => "scenarios",
-            Self::Models => "models", Self::Docs => "docs", Self::History => "history",
+            Self::Suites => "suites", Self::Models => "models", Self::Docs => "docs",
+            Self::History => "history",
         }
     }
 
@@ -30,6 +32,7 @@ impl SideView {
             Self::Apis => "接口",
             Self::Cases => "用例",
             Self::Scenarios => "场景",
+            Self::Suites => "套件",
             Self::Models => "模型",
             Self::Docs => "文档",
             Self::History => "历史",
@@ -167,6 +170,9 @@ pub struct OpenTab {
     pub name: String,
     pub method: String,
     pub dirty: bool,
+    /// A frozen tab is read-only: the workspace keeps its draft cached but
+    /// rejects edits, and the tab strip shows a read-only badge.
+    pub frozen: bool,
 }
 
 /// Serializable shape of the RequestSpec wire contract
@@ -287,6 +293,7 @@ impl Default for DesktopSnapshot {
     }
 }
 
+#[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 /// Intent emitted by GPUI views. Workspace processes these on a single serial
 /// queue with a monotonic generation and publishes `WorkspaceSnapshot` back.
@@ -295,6 +302,7 @@ pub enum Intent {
     SaveSnapshot(Box<Snapshot>),
     SendRequest(Box<WireRequestSpec>),
     CancelSend(String),
+    UnlockTab(String),
     SetTheme(String),
     ToggleTheme,
     ToggleConsole,
@@ -347,14 +355,65 @@ pub enum Intent {
     DeleteBodyItem(String),
     AddEnvVariable(String, String),
     DeleteEnvVariable(String),
+
+    /// Build a wire spec from the active draft (protocol aware) and send it.
+    SendCurrent,
+    /// Send the active draft and persist the response body into the exports folder.
+    SendCurrentDownload,
+    /// Set a draft boolean (e.g. `useCookies`, `followRedirects`).
+    SetDraftBool(String, bool),
+    /// Switch the active tab without touching its cached draft.
+    SetActiveTab(String),
+    /// Close a tab, discarding unsaved edits.
+    CloseTabForce(String),
+    /// Save the active request into the workspace snapshot and close the tab.
+    SaveAndCloseTab(String),
+    /// Confirm the pending action recorded in `modal_fields`.
+    ConfirmModal,
+    /// Drain protocol event buffers (WS/MQTT frames) into the snapshot.
+    RefreshProtocols,
+    /// Refresh mock server status + access log.
+    RefreshMock,
+    /// Request/collection/sidebar mutations (`op` in the payload).
+    CollectionOp(serde_json::Value),
+    CaseOp(serde_json::Value),
+    ScenarioOp(serde_json::Value),
+    SuiteOp(serde_json::Value),
+    ModelOp(serde_json::Value),
+    DocOp(serde_json::Value),
+    RevisionOp(serde_json::Value),
+    TrashOp(serde_json::Value),
+    MockOp(serde_json::Value),
+    ProtocolOp(serde_json::Value),
+    HistoryOp(serde_json::Value),
+    EnvOp(serde_json::Value),
+    ProjectOp(serde_json::Value),
+    AiGenerate(serde_json::Value),
+    /// Persist text into the local exports folder.
+    SaveExport(String, String),
+    /// Parse `a=1&b=2` / newline pairs into query rows.
+    BulkQueryPaste(String),
+    /// Append `{{variable}}` at the end of the request URL.
+    InsertUrlVar(String),
+    /// Switch UI language between zh and en.
+    ToggleLang,
+    /// Start/end sidebar drag reorder operations.
+    BeginDrag(String),
+    DropOn(String),
+    BeginTabDrag(String),
+    DropOnTab(String),
+    DismissToast,
+    ToggleSelectRequest(String),
+    SetFindQuery(String),
+    SetSettingsTab(String),
 }
 
 impl From<&str> for SideView {
     fn from(value: &str) -> Self {
         match value {
             "cases" => Self::Cases, "scenarios" => Self::Scenarios,
-            "models" => Self::Models, "docs" => Self::Docs,
-            "history" => Self::History, _ => Self::Apis,
+            "suites" => Self::Suites, "models" => Self::Models,
+            "docs" => Self::Docs, "history" => Self::History, _ => Self::Apis,
         }
     }
 }

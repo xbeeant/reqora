@@ -1,0 +1,1239 @@
+//! Modal dialogs. Every dialog maps to a real workspace/service intent; for
+//! capabilities that require a remote service the dialog shows the local
+//! data that exists and labels the boundary instead of faking actions.
+
+use gpui_kit::prelude::*;
+use gpui_kit::{Div, div, px};
+use serde_json::{Value, json};
+
+use crate::state::{DetailTab, Intent, SideView};
+use crate::theme::{method_color, palette};
+
+use super::widgets::ScrollExt;
+use super::Cx;
+use super::protocols;
+use super::settings;
+use super::widgets::{
+    button, chip, clickable, clickable_many, copy_clickable, danger_button, empty_state, field, label, mono,
+    modal_field, pill, primary_button, result_box, section_title,
+};
+
+fn m(cx: &Cx<'_>, key: &str) -> String {
+    cx.snap.modal_fields.get(key).cloned().unwrap_or_default()
+}
+
+fn m_bool(cx: &Cx<'_>, key: &str, default: bool) -> bool {
+    cx.snap.modal_fields.get(key).map(|v| v == "true" || v == "1").unwrap_or(default)
+}
+
+fn cancel_button(cx: &Cx<'_>, id: &'static str) -> Div {
+    div().child(button(cx, id, "取消", || Intent::CloseModal))
+}
+
+fn row_actions(cx: &Cx<'_>, confirm: Div) -> Div {
+    div().flex().items_center().gap(px(6.))
+        .child(div().ml_auto())
+        .child(cancel_button(cx, "modal-cancel"))
+        .child(confirm)
+}
+
+// ---------------------------------------------------------------------------
+// Search / environment / import-export / about / trash
+// ---------------------------------------------------------------------------
+
+fn search_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let q = cx.snap.search_query.to_lowercase();
+    let mut results = div().flex().flex_col().gap(px(3.));
+    let mut count = 0usize;
+    if let Some(cols) = cx.snap.snapshot.get("collections").and_then(Value::as_array) {
+        for col in cols {
+            let col_name = col.get("name").and_then(Value::as_str).unwrap_or("");
+            for item in col.get("items").and_then(Value::as_array).into_iter().flatten() {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                let method = item.get("method").and_then(Value::as_str).unwrap_or("GET");
+                let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+                if !q.is_empty()
+                    && !name.to_lowercase().contains(&q)
+                    && !method.to_lowercase().contains(&q)
+                    && !url.to_lowercase().contains(&q)
+                    && !col_name.to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                count += 1;
+                results = results.child(clickable(cx,
+                    div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+                        .child(pill("接口", p.brand[5], p.brand[0]))
+                        .child(label(method.to_string(), 10., method_color(method, cx.mode)))
+                        .child(label(name.to_string(), 11.5, p.ink))
+                        .child(label(col_name.to_string(), 9.5, p.ink_faint))
+                        .child(mono(url.to_string(), 9.5, p.ink_faint)),
+                    move || Intent::SelectRequest(id.clone())));
+            }
+        }
+    }
+    if let Some(cases) = cx.snap.snapshot.get("cases").and_then(Value::as_array) {
+        for case in cases {
+            let name = case.get("name").and_then(Value::as_str).unwrap_or("");
+            let group = case.get("group").and_then(Value::as_str).unwrap_or("");
+            if !q.is_empty() && !name.to_lowercase().contains(&q) && !group.to_lowercase().contains(&q) {
+                continue;
+            }
+            let id = case.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            count += 1;
+            results = results.child(clickable(cx,
+                div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+                    .child(pill("用例", p.ok, p.ok_soft))
+                    .child(label(name.to_string(), 11.5, p.ink))
+                    .child(label(group.to_string(), 9.5, p.ink_faint)),
+                move || Intent::CaseOp(json!({ "op": "open", "id": id.clone() }))));
+        }
+    }
+    if let Some(scenarios) = cx.snap.snapshot.get("scenarios").and_then(Value::as_array) {
+        for scenario in scenarios {
+            let name = scenario.get("name").and_then(Value::as_str).unwrap_or("");
+            if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                continue;
+            }
+            let id = scenario.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            count += 1;
+            results = results.child(clickable(cx,
+                div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+                    .child(pill("场景", p.warn, p.warn_soft))
+                    .child(label(name.to_string(), 11.5, p.ink)),
+                move || Intent::ScenarioOp(json!({ "op": "select", "id": id.clone() }))));
+        }
+    }
+    if let Some(docs) = cx.snap.snapshot.get("docPages").and_then(Value::as_array) {
+        for doc in docs {
+            let title = doc.get("title").and_then(Value::as_str).unwrap_or("");
+            if !q.is_empty() && !title.to_lowercase().contains(&q) {
+                continue;
+            }
+            let id = doc.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            count += 1;
+            results = results.child(clickable_many(cx,
+                div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+                    .child(pill("文档", p.ink_soft, p.surface))
+                    .child(label(title.to_string(), 11.5, p.ink)),
+                move || vec![
+                    Intent::DocOp(json!({ "op": "select", "id": id.clone(), "view": "docs" })),
+                    Intent::SetView(SideView::Docs),
+                    Intent::CloseModal,
+                ]));
+        }
+    }
+    if count == 0 {
+        results = results.child(empty_state("未找到匹配项", "尝试接口名、方法、URL、用例或文档标题", cx.mode));
+    }
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "search.input", "搜索接口 / 用例 / 场景 / 文档…"))
+        .child(label(format!("{count} 个结果"), 9.5, p.ink_faint))
+        .child(div().h(px(300.)).scroll_y().child(results))
+}
+
+fn environment_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let envs = cx.snap.snapshot.get("environments").and_then(Value::as_array).cloned().unwrap_or_default();
+    let active_id = cx.snap.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut col = div().flex().flex_col().gap(px(6.));
+    let new_name = m(cx, "env.newName");
+    let rename_name = m(cx, "env.renameName");
+    col = col.child(div().flex().items_center().gap(px(6.))
+        .child(div().w(px(160.)).child(field(cx, "modal:env.newName", "新环境名称")))
+        .child(button(cx, "env-create", "新建环境", move || Intent::EnvOp(json!({
+            "op": "create", "name": new_name.clone(),
+        }))))
+        .child(div().w(px(160.)).child(field(cx, "modal:env.renameName", "重命名当前环境")))
+        .child(button(cx, "env-rename", "重命名", {
+            let id = active_id.clone();
+            move || Intent::EnvOp(json!({ "op": "rename", "id": id.clone(), "name": rename_name.clone() }))
+        })));
+    if envs.is_empty() {
+        col = col.child(empty_state("暂无环境", "创建环境后添加变量；值可用 {{变量}} 在 URL/Header/Body 中引用", cx.mode));
+    }
+    let list = div().flex().flex_col().gap(px(5.)).max_h(px(250.)).scroll_y();
+    for env in &envs {
+        let id = env.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = env.get("name").and_then(Value::as_str).unwrap_or("环境").to_string();
+        let active = id == active_id;
+        let switch_id = id.clone();
+        let del_id = id.clone();
+        let head = div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.))
+            .bg(if active { p.brand[0] } else { p.surface_muted })
+            .child(clickable(cx, div().flex().items_center().gap(px(6.))
+                .child(label(if active { "●" } else { "○" }, 10., p.brand[5]))
+                .child(label(name, 11., p.ink)), move || {
+                    let id = switch_id.clone();
+                    Intent::EnvOp(json!({ "op": "select", "id": id }))
+                }))
+            .child(div().ml_auto().flex().items_center().gap(px(4.))
+                .child(button(cx, format!("env-del-{id}"), "删除", move || Intent::EnvOp(json!({
+                    "op": "delete", "id": del_id.clone(),
+                })))));
+        col = col.child(head);
+        if active {
+            let vars = env.get("variables").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut rows = div().flex().flex_col().gap(px(3.));
+            for var in &vars {
+                let key = var.get("key").and_then(Value::as_str).unwrap_or_default().to_string();
+                let secret = var.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                let display = if secret { "••••••••（私密）".to_string() } else { var.get("value").and_then(Value::as_str).unwrap_or("").to_string() };
+                let env_id = id.clone();
+                let k_toggle = key.clone();
+                let k_del = key.clone();
+                let env_toggle = env_id.clone();
+                let env_del = env_id.clone();
+                let input_id = format!("env:{env_id}:{key}");
+                rows = rows.child(div().flex().items_center().gap(px(6.)).pl(px(12.)).py(px(2.))
+                    .child(div().w(px(120.)).child(mono(key, 10.5, p.code_ink)))
+                    .child(div().flex_1().min_w(px(0.)).child(field(cx, &input_id, if secret { "输入新值更新私密变量" } else { "变量值" })))
+                    .child(label(display, 9.5, p.ink_faint))
+                    .child(clickable(cx, div().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(p.surface)
+                        .child(label(if secret { "取消私密" } else { "设为私密" }, 9.5, p.ink_soft)), move || {
+                            Intent::EnvOp(json!({ "op": "toggle-secret", "envId": env_toggle.clone(), "key": k_toggle.clone() }))
+                        }))
+                    .child(clickable(cx, div().px(px(5.)).child(label("×", 12., p.ink_faint)), move || {
+                        Intent::EnvOp(json!({ "op": "delete-var", "envId": env_del.clone(), "key": k_del.clone() }))
+                    })));
+            }
+            let add_key = m(cx, "env.var.key");
+            let add_val = m(cx, "env.var.value");
+            let add_env = id;
+            rows = rows.child(div().flex().items_center().gap(px(6.)).pl(px(12.)).pt(px(3.))
+                .child(div().w(px(120.)).child(field(cx, "modal:env.var.key", "变量名")))
+                .child(div().w(px(150.)).child(field(cx, "modal:env.var.value", "变量值")))
+                .child(button(cx, "env-add-var", "添加变量", move || Intent::EnvOp(json!({
+                    "op": "add-var", "envId": add_env.clone(), "key": add_key.clone(), "value": add_val.clone(),
+                })))));
+            col = col.child(rows);
+        }
+    }
+    col = col.child(div().flex().items_center().gap(px(6.))
+        .child(button(cx, "env-export", "导出环境", || Intent::EnvOp(json!({ "op": "export" }))))
+        .child(label("私密变量仅本机保险库加密保存；导出不包含私密值。", 9.5, p.ink_faint)));
+    let import_text = m(cx, "env.import.text");
+    col = col.child(div().flex().flex_col().gap(px(4.))
+        .child(modal_field(cx, "env.import.text", "导入环境 JSON", "粘贴 environments 数组或含 environments 的对象", Some(80.)))
+        .child(button(cx, "env-import", "导入", move || Intent::EnvOp(json!({
+            "op": "import", "text": import_text.clone(),
+        })))));
+    div().flex().flex_col().gap(px(6.))
+        .child(list)
+        .child(col)
+}
+
+fn import_export_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let text = m(cx, "import.text");
+    let export = cx.snap.export_text.clone();
+    let export_for_save = if export.is_empty() { m(cx, "exportText") } else { export };
+    div().flex().flex_col().gap(px(6.))
+        .child(modal_field(cx, "import.text", "导入内容", "粘贴 Postman / OpenAPI JSON 或 cURL 命令", Some(110.)))
+        .child(div().flex().items_center().gap(px(6.)).flex_wrap()
+            .child(button(cx, "import-curl", "导入 cURL（追加到 imports）", {
+                let text = text.clone();
+                move || Intent::ImportText("curl".into(), text.clone())
+            }))
+            .child(button(cx, "import-json", "导入 Postman / OpenAPI JSON", move || {
+                Intent::ImportText("json".into(), text.clone())
+            }))
+            .child(button(cx, "export-json", "导出工作区 JSON", || Intent::ExportSnapshot))
+            .child(button(cx, "export-save-file", "保存导出到 exports/", {
+                let content = m(cx, "exportText");
+                move || Intent::SaveExport("workspace-export.json".into(), content.clone())
+            }))
+            .child(button(cx, "open-curl-current", "从 cURL 导入当前请求", || Intent::OpenModal("curl-current".into()))))
+        .child(label(format!("导出预览 · {} 字符", export_for_save.chars().count()), 9.5, p.ink_faint))
+        .child(div().h(px(180.)).scroll_y().rounded(px(6.)).border_1().border_color(p.border)
+            .bg(p.code_bg).p(px(8.))
+            .child(mono(if export_for_save.is_empty() { "点击「导出工作区 JSON」生成脱敏快照".into() } else { export_for_save.chars().take(8000).collect::<String>() }, 10., p.code_ink)))
+}
+
+fn about_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let runtime = cx.snap.runtime.clone();
+    let version = runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"));
+    let dir = runtime.get("dataDirectory").and_then(Value::as_str).unwrap_or("-");
+    div().flex().flex_col().gap(px(8.))
+        .child(div().flex().items_center().gap(px(8.))
+            .child(div().w(px(34.)).h(px(34.)).rounded(px(9.)).bg(p.brand[5]).flex().items_center().justify_center()
+                .child(label("驿", 16., gpui_kit::rgb(0xffffff))))
+            .child(div().flex().flex_col()
+                .child(label(format!("Reqora GPUI 原生桌面端 v{version}"), 13., p.ink))
+                .child(label("本地优先 · 多协议 API 工作台", 10.5, p.ink_faint))))
+        .child(label("请求引擎：reqora-core（唯一发送链）", 11., p.ink_soft))
+        .child(label("控制面：请求/用例/场景/套件/压测/历史/模型/文档/Hook 与保险库", 11., p.ink_soft))
+        .child(label(format!("数据目录：{dir}"), 10., p.ink_faint))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(button(cx, "about-update", "检查更新", || Intent::OpenModal("update-checker".into())))
+            .child(button(cx, "about-log", "错误日志", || Intent::OpenModal("error-log".into()))))
+}
+
+fn trash_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let trash = cx.snap.snapshot.get("trash").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut col = div().flex().flex_col().gap(px(4.));
+    if trash.is_empty() {
+        return col.child(empty_state("回收站为空", "删除的接口/用例/场景会保留在此，可还原或永久删除", cx.mode));
+    }
+    let mut list = div().flex().flex_col().gap(px(3.)).max_h(px(300.)).scroll_y();
+    for item in &trash {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("已删除项").to_string();
+        let kind = item.get("payload").and_then(|p| p.get("kind")).and_then(Value::as_str).unwrap_or("item").to_string();
+        let r_id = id.clone();
+        let d_id = id.clone();
+        list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
+            .child(pill(kind, p.brand[5], p.brand[0]))
+            .child(div().flex_1().child(label(name, 11., p.ink)))
+            .child(button(cx, format!("trash-restore-{id}"), "还原", move || Intent::TrashOp(json!({
+                "op": "restore", "id": r_id.clone(),
+            }))))
+            .child(button(cx, format!("trash-delete-{id}"), "永久删除", move || Intent::TrashOp(json!({
+                "op": "delete", "id": d_id.clone(),
+            })))));
+    }
+    col = col.child(list)
+        .child(div().flex().items_center().gap(px(6.))
+            .child(label(format!("共 {} 项", trash.len()), 10., p.ink_faint))
+            .child(div().ml_auto().child(danger_button(cx, "trash-purge-all", "清空回收站", || {
+                Intent::OpenModal("confirm-danger-purge-trash".into())
+            }))));
+    col
+}
+
+// ---------------------------------------------------------------------------
+// Collections / requests / tabs context
+// ---------------------------------------------------------------------------
+
+fn collection_create_body(cx: &Cx<'_>) -> Div {
+    let name = m(cx, "collection.create.name");
+    div().flex().flex_col().gap(px(8.))
+        .child(field(cx, "modal:collection.create.name", "集合名称"))
+        .child(row_actions(cx, div().child(primary_button(cx, "collection-create-submit", "创建集合", move || {
+            Intent::CollectionOp(json!({ "op": "create-collection", "name": name.clone() }))
+        }))))
+}
+
+fn collection_rename_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "collection.rename.id");
+    let name = m(cx, "collection.rename.name");
+    div().flex().flex_col().gap(px(8.))
+        .child(field(cx, "modal:collection.rename.name", "新的集合名称"))
+        .child(row_actions(cx, div().child(primary_button(cx, "collection-rename-submit", "保存", move || {
+            Intent::CollectionOp(json!({ "op": "rename-collection", "id": id.clone(), "name": name.clone() }))
+        }))))
+}
+
+fn confirm_delete_collection_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "collection.delete.id");
+    let name = m(cx, "collection.delete.name");
+    div().flex().flex_col().gap(px(8.))
+        .child(label(format!("将集合「{name}」及其全部接口移入回收站？"), 11., palette(cx.mode).ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "collection-delete-confirm", "删除集合", move || {
+            Intent::CollectionOp(json!({ "op": "delete-collection", "id": id.clone() }))
+        }))))
+}
+
+fn collection_actions_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "collection.ctx.id");
+    let name = m(cx, "collection.ctx.name");
+    let collection_auth = cx.snap.snapshot.get("collections").and_then(Value::as_array)
+        .and_then(|cols| cols.iter().find(|col| col.get("id").and_then(Value::as_str) == Some(id.as_str())))
+        .and_then(|col| col.get("auth")).cloned().unwrap_or_else(|| json!({ "type": "none" }));
+    let auth_field = |key: &str| collection_auth.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let auth_type = collection_auth.get("type").and_then(Value::as_str).unwrap_or("none").to_string();
+    let c1 = id.clone();
+    let c2 = id.clone();
+    let c3 = id.clone();
+    let c4 = id.clone();
+    let c5 = id;
+    let n1 = name.clone();
+    let n2 = name.clone();
+    let auth_prefill = vec![
+        Intent::SetModalField("collection.auth.id".into(), c2),
+        Intent::SetModalField("collection.auth.type".into(), auth_type),
+        Intent::SetModalField("collection.auth.token".into(), auth_field("token")),
+        Intent::SetModalField("collection.auth.username".into(), auth_field("username")),
+        Intent::SetModalField("collection.auth.password".into(), auth_field("password")),
+        Intent::SetModalField("collection.auth.key".into(), auth_field("key")),
+        Intent::SetModalField("collection.auth.value".into(), auth_field("value")),
+        Intent::OpenModal("collection-auth".into()),
+    ];
+    let action_btn = |text: &str| div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border)
+        .bg(p.surface_muted).child(label(text.to_string(), 10., p.ink_soft));
+    div().flex().flex_col().gap(px(6.))
+        .child(label(format!("集合：{name}"), 11., p.ink))
+        .child(div().flex().items_center().gap(px(6.)).flex_wrap()
+            .child(clickable_many(cx, action_btn("重命名"), move || vec![
+                Intent::SetModalField("collection.rename.id".into(), c1.clone()),
+                Intent::SetModalField("collection.rename.name".into(), n1.clone()),
+                Intent::OpenModal("collection-rename".into()),
+            ]))
+            .child(clickable_many(cx, action_btn("鉴权设置"), move || auth_prefill.clone()))
+            .child(clickable_many(cx, action_btn("+ 新建接口"), move || vec![
+                Intent::SetModalField("request.createCollectionId".into(), c3.clone()),
+                Intent::SetModalField("request.create.name".into(), "".into()),
+                Intent::OpenModal("request-create".into()),
+            ]))
+            .child(clickable_many(cx, action_btn("删除集合"), move || vec![
+                Intent::SetModalField("collection.delete.id".into(), c4.clone()),
+                Intent::SetModalField("collection.delete.name".into(), n2.clone()),
+                Intent::OpenModal("confirm-delete-collection".into()),
+            ])))
+        .child(label(format!("集合 ID: {c5}"), 9., p.ink_faint))
+        .child(row_actions(cx, div()))
+}
+
+fn collection_auth_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "collection.auth.id");
+    let auth_type = {
+        let v = m(cx, "collection.auth.type");
+        if v.is_empty() { "none".to_string() } else { v }
+    };
+    let auth_for_save = |cx: &Cx<'_>| {
+        let kind = m(cx, "collection.auth.type");
+        match kind.as_str() {
+            "bearer" => json!({ "type": "bearer", "token": m(cx, "collection.auth.token") }),
+            "basic" => json!({ "type": "basic", "username": m(cx, "collection.auth.username"), "password": m(cx, "collection.auth.password") }),
+            "apiKey" => json!({ "type": "apiKey", "key": m(cx, "collection.auth.key"), "value": m(cx, "collection.auth.value") }),
+            _ => json!({ "type": "none" }),
+        }
+    };
+    let auth = auth_for_save(cx);
+    let cid = id;
+    let mut col = div().flex().flex_col().gap(px(6.));
+    let mut chips = div().flex().items_center().gap(px(5.));
+    for (key, text) in [("none", "无"), ("bearer", "Bearer"), ("basic", "Basic"), ("apiKey", "API Key")] {
+        chips = chips.child(chip(cx, text, auth_type == key, move || Intent::SetModalField("collection.auth.type".into(), key.into())));
+    }
+    col = col.child(chips);
+    match auth_type.as_str() {
+        "bearer" => col = col.child(field(cx, "modal:collection.auth.token", "Token 或 {{token}}")),
+        "basic" => col = col.child(field(cx, "modal:collection.auth.username", "用户名"))
+            .child(field(cx, "modal:collection.auth.password", "密码")),
+        "apiKey" => col = col.child(field(cx, "modal:collection.auth.key", "Header / Query 名"))
+            .child(field(cx, "modal:collection.auth.value", "值")),
+        _ => col = col.child(label("该集合下的请求在「继承集合」鉴权时使用此配置。", 10., p.ink_faint)),
+    }
+    col.child(row_actions(cx, div().child(primary_button(cx, "collection-auth-save", "保存鉴权", move || {
+        Intent::CollectionOp(json!({ "op": "set-auth", "collectionId": cid.clone(), "auth": auth.clone() }))
+    }))))
+}
+
+fn request_create_body(cx: &Cx<'_>) -> Div {
+    let collection_id = m(cx, "request.createCollectionId");
+    let name = m(cx, "request.create.name");
+    div().flex().flex_col().gap(px(8.))
+        .child(field(cx, "modal:request.create.name", "接口名称（留空自动命名）"))
+        .child(label(if collection_id.is_empty() { "将创建到第一个集合".to_string() } else { format!("目标集合: {collection_id}") }, 9.5, palette(cx.mode).ink_faint))
+        .child(row_actions(cx, div().child(primary_button(cx, "request-create-submit", "创建接口", move || {
+            Intent::CollectionOp(json!({ "op": "create-request", "collectionId": collection_id.clone(), "name": name.clone() }))
+        }))))
+}
+
+fn request_actions_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "request.ctx.id");
+    let name = m(cx, "request.ctx.name");
+    let col = m(cx, "request.ctx.collectionId");
+    let move_col = m(cx, "request.move.collectionId");
+    let rename_name = m(cx, "request.rename.name");
+    let open_id = id.clone();
+    let dup_id = id.clone();
+    let ren_id = id.clone();
+    let mov_id = id.clone();
+    let del_id = id.clone();
+    let mut col_choices = div().flex().items_center().gap(px(4.)).flex_wrap();
+    let cols = cx.snap.snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
+    for c in cols {
+        let cid = c.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let cname = c.get("name").and_then(Value::as_str).unwrap_or("集合").to_string();
+        let target = cid.clone();
+        let req_for_move = id.clone();
+        col_choices = col_choices.child(clickable(cx,
+            div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(if cid == col { p.brand[3] } else { p.border })
+                .bg(if cid == col { p.brand[0] } else { p.surface_muted })
+                .child(label(cname, 9.5, p.ink_soft)),
+            move || Intent::CollectionOp(json!({
+                "op": "move-request", "requestId": req_for_move.clone(), "collectionId": target.clone(),
+            }))));
+    }
+    div().flex().flex_col().gap(px(6.))
+        .child(label(format!("接口：{name}"), 11., p.ink))
+        .child(div().flex().items_center().gap(px(5.)).flex_wrap()
+            .child(button(cx, "req-act-open", "打开", move || Intent::SelectRequest(open_id.clone())))
+            .child(button(cx, "req-act-dup", "复制", move || Intent::CollectionOp(json!({
+                "op": "duplicate-request", "id": dup_id.clone(),
+            }))))
+            .child(button(cx, "req-act-del", "移入回收站", move || Intent::CollectionOp(json!({
+                "op": "delete-request", "id": del_id.clone(),
+            })))))
+        .child(label("重命名", 10., p.ink_soft))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(div().flex_1().child(field(cx, "modal:request.rename.name", "新的接口名称")))
+            .child(button(cx, "req-act-rename", "保存名称", move || Intent::CollectionOp(json!({
+                "op": "rename-request", "id": ren_id.clone(), "name": rename_name.clone(),
+            })))))
+        .child(label("移动到集合", 10., p.ink_soft))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(div().flex_1().child(col_choices))
+            .child(button(cx, "req-act-move", "移动", move || Intent::CollectionOp(json!({
+                "op": "move-request", "requestId": mov_id.clone(), "collectionId": move_col.clone(),
+            })))))
+}
+
+fn confirm_delete_case_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "case.delete.id");
+    let name = m(cx, "case.delete.name");
+    div().flex().flex_col().gap(px(8.))
+        .child(label(format!("删除用例「{name}」？删除后可在回收站还原。"), 11., palette(cx.mode).ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "case-delete-confirm", "删除用例", move || {
+            Intent::CaseOp(json!({ "op": "delete", "id": id.clone() }))
+        }))))
+}
+
+fn case_create_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let request_id = m(cx, "case.create.requestId");
+    let name = m(cx, "case.create.name");
+    let group = m(cx, "case.create.group");
+    let desc = m(cx, "case.create.desc");
+    let expected_raw = m(cx, "case.create.expected");
+    let expected: Option<u64> = expected_raw.trim().parse::<u64>().ok();
+    div().flex().flex_col().gap(px(6.))
+        .child(label(if request_id.is_empty() { "基于当前编辑器草稿创建用例".to_string() } else { format!("基于接口 {request_id} 创建用例") }, 10., p.ink_faint))
+        .child(field(cx, "modal:case.create.name", "用例名称"))
+        .child(field(cx, "modal:case.create.group", "分组（如 正向 / 异常 / 边界）"))
+        .child(field(cx, "modal:case.create.expected", "期望状态码（留空不校验状态码）"))
+        .child(field(cx, "modal:case.create.desc", "描述"))
+        .child(row_actions(cx, div().child(primary_button(cx, "case-create-submit", "创建用例", move || {
+            Intent::CaseOp(json!({
+                "op": "create", "requestId": request_id.clone(), "name": name.clone(), "group": group.clone(),
+                "description": desc.clone(), "expectedStatus": expected,
+            }))
+        }))))
+}
+
+fn case_edit_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "case.edit.id");
+    let name = m(cx, "case.edit.name");
+    let group = m(cx, "case.edit.group");
+    let expected_raw = m(cx, "case.edit.expected");
+    let expected: Option<u64> = expected_raw.trim().parse::<u64>().ok();
+    let desc = m(cx, "case.edit.desc");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:case.edit.name", "用例名称"))
+        .child(field(cx, "modal:case.edit.group", "分组"))
+        .child(field(cx, "modal:case.edit.expected", "期望状态码"))
+        .child(field(cx, "modal:case.edit.desc", "描述"))
+        .child(row_actions(cx, div().child(primary_button(cx, "case-edit-submit", "保存用例", move || {
+            Intent::CaseOp(json!({
+                "op": "update", "id": id.clone(), "name": name.clone(), "group": group.clone(),
+                "description": desc.clone(), "expectedStatus": if expected.is_some() { json!(expected) } else { Value::Null },
+            }))
+        }))))
+}
+
+// ---------------------------------------------------------------------------
+// Scenarios / suites
+// ---------------------------------------------------------------------------
+
+fn scenario_create_body(cx: &Cx<'_>) -> Div {
+    let name = m(cx, "scenario.create.name");
+    let desc = m(cx, "scenario.create.desc");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:scenario.create.name", "场景名称"))
+        .child(field(cx, "modal:scenario.create.desc", "描述"))
+        .child(row_actions(cx, div().child(primary_button(cx, "scenario-create-submit", "创建场景", move || {
+            Intent::ScenarioOp(json!({ "op": "create", "name": name.clone(), "description": desc.clone() }))
+        }))))
+}
+
+fn scenario_edit_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "scenario.edit.id");
+    let name = m(cx, "scenario.edit.name");
+    let desc = m(cx, "scenario.edit.desc");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:scenario.edit.name", "场景名称"))
+        .child(field(cx, "modal:scenario.edit.desc", "描述"))
+        .child(row_actions(cx, div().child(primary_button(cx, "scenario-edit-submit", "保存场景", move || {
+            Intent::ScenarioOp(json!({ "op": "update", "id": id.clone(), "name": name.clone(), "description": desc.clone() }))
+        }))))
+}
+
+fn step_edit_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let scenario_id = m(cx, "step.scenarioId");
+    let step_id = m(cx, "step.id");
+    let name = m(cx, "step.name");
+    let kind = {
+        let v = m(cx, "step.kind");
+        if v.is_empty() { "inline".to_string() } else { v }
+    };
+    let case_id = m(cx, "step.caseId");
+    let wait_ms = m(cx, "step.waitMs");
+    let db_url = m(cx, "step.dbUrl");
+    let db_sql = m(cx, "step.dbSql");
+    let url = m(cx, "step.url");
+    let method = m(cx, "step.method");
+    let is_new = step_id.is_empty();
+    let mut kinds = div().flex().items_center().gap(px(5.));
+    for (key, text) in [("inline", "当前接口"), ("case", "引用用例"), ("wait", "等待"), ("db", "数据库查询")] {
+        kinds = kinds.child(chip(cx, text, kind == key, move || Intent::SetModalField("step.kind".into(), key.into())));
+    }
+    let mut col = div().flex().flex_col().gap(px(6.));
+    col = col.child(div().flex().items_center().gap(px(6.))
+        .child(label("步骤类型", 10.5, p.ink_soft)).child(kinds));
+    let mut payload = json!({
+        "scenarioId": scenario_id, "stepId": step_id, "name": name, "kind": kind,
+        "caseId": case_id, "waitMs": wait_ms, "dbUrl": db_url, "dbSql": db_sql,
+        "url": url, "method": method,
+    });
+    if is_new {
+        payload["op"] = json!("add-step");
+    } else {
+        payload["op"] = json!("update-step");
+    }
+    let submit = primary_button(cx, if is_new { "step-add-submit" } else { "step-edit-submit" }, if is_new { "添加步骤" } else { "保存步骤" }, move || {
+        Intent::ScenarioOp(payload.clone())
+    });
+    col = col.child(field(cx, "modal:step.name", "步骤名称"));
+    match kind.as_str() {
+        "wait" => col = col.child(field(cx, "modal:step.waitMs", "等待毫秒数")),
+        "case" => col = col.child(field(cx, "modal:step.caseId", "用例 ID")),
+        "db" => col = col.child(field(cx, "modal:step.dbUrl", "数据库连接串"))
+            .child(modal_field(cx, "step.dbSql", "SQL 查询（只读）", "select 1", Some(80.))),
+        _ => col = col.child(field(cx, "modal:step.url", "请求 URL"))
+            .child(field(cx, "modal:step.method", "方法")),
+    }
+    col.child(row_actions(cx, div().child(submit)))
+}
+
+fn extract_add_body(cx: &Cx<'_>) -> Div {
+    let scenario_id = m(cx, "extract.scenarioId");
+    let step_id = m(cx, "extract.stepId");
+    let var = m(cx, "extract.var");
+    let source = {
+        let v = m(cx, "extract.source");
+        if v.is_empty() { "json".to_string() } else { v }
+    };
+    let path = m(cx, "extract.path");
+    let mut sources = div().flex().items_center().gap(px(5.));
+    for (key, text) in [("json", "JSONPath"), ("header", "响应头"), ("status", "状态码")] {
+        sources = sources.child(chip(cx, text, source == key, move || Intent::SetModalField("extract.source".into(), key.into())));
+    }
+    div().flex().flex_col().gap(px(6.))
+        .child(label("提取到的值会写入场景变量，供后续步骤 {{变量}} 使用", 10., palette(cx.mode).ink_faint))
+        .child(field(cx, "modal:extract.var", "变量名"))
+        .child(div().flex().items_center().gap(px(6.)).child(label("来源", 10.5, palette(cx.mode).ink_soft)).child(sources))
+        .child(field(cx, "modal:extract.path", "路径（JSONPath 如 $.data.id / 响应头名 / 留空）"))
+        .child(row_actions(cx, div().child(primary_button(cx, "extract-add-submit", "添加提取", move || {
+            Intent::ScenarioOp(json!({
+                "op": "add-extract", "scenarioId": scenario_id.clone(), "stepId": step_id.clone(),
+                "varName": var.clone(), "source": source.clone(), "path": path.clone(),
+            }))
+        }))))
+}
+
+fn suite_create_body(cx: &Cx<'_>) -> Div {
+    let name = m(cx, "suite.create.name");
+    let desc = m(cx, "suite.create.desc");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:suite.create.name", "套件名称"))
+        .child(field(cx, "modal:suite.create.desc", "描述"))
+        .child(row_actions(cx, div().child(primary_button(cx, "suite-create-submit", "创建套件", move || {
+            Intent::SuiteOp(json!({ "op": "create", "name": name.clone(), "description": desc.clone() }))
+        }))))
+}
+
+fn suite_edit_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "suite.edit.id");
+    let name = m(cx, "suite.edit.name");
+    let desc = m(cx, "suite.edit.desc");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:suite.edit.name", "套件名称"))
+        .child(field(cx, "modal:suite.edit.desc", "描述"))
+        .child(row_actions(cx, div().child(primary_button(cx, "suite-edit-submit", "保存套件", move || {
+            Intent::SuiteOp(json!({ "op": "update", "id": id.clone(), "name": name.clone(), "description": desc.clone() }))
+        }))))
+}
+
+fn confirm_delete_suite_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "suite.delete.id");
+    div().flex().flex_col().gap(px(8.))
+        .child(label("删除该套件及其成员编排？（不会删除被引用的用例和场景）", 11., p.ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "suite-delete-confirm", "删除套件", move || {
+            Intent::SuiteOp(json!({ "op": "delete", "id": id.clone() }))
+        }))))
+}
+
+// ---------------------------------------------------------------------------
+// Models / docs / revisions / mock rule
+// ---------------------------------------------------------------------------
+
+fn model_generate_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "model.gen.id");
+    let name = m(cx, "model.gen.name");
+    let sample = m(cx, "model.gen.sample");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:model.gen.name", "模型名称"))
+        .child(modal_field(cx, "model.gen.sample", "示例 JSON", "粘贴示例 JSON，自动推断 JSON Schema", Some(140.)))
+        .child(row_actions(cx, div().child(primary_button(cx, "model-generate-submit", "生成 Schema", move || {
+            Intent::ModelOp(json!({
+                "op": "generate", "id": id.clone(), "name": name.clone(), "sample": sample.clone(),
+            }))
+        }))))
+}
+
+fn confirm_delete_model_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "model.delete.id");
+    div().flex().flex_col().gap(px(8.))
+        .child(label("删除该数据模型？", 11., palette(cx.mode).ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "model-delete-confirm", "删除模型", move || {
+            Intent::ModelOp(json!({ "op": "delete", "id": id.clone() }))
+        }))))
+}
+
+fn doc_create_body(cx: &Cx<'_>) -> Div {
+    let title = m(cx, "doc.create.title");
+    let slug = m(cx, "doc.create.slug");
+    let group = m(cx, "doc.create.group");
+    let body = m(cx, "doc.create.body");
+    div().flex().flex_col().gap(px(6.))
+        .child(field(cx, "modal:doc.create.title", "文档标题"))
+        .child(field(cx, "modal:doc.create.slug", "Slug（如 api-guide）"))
+        .child(field(cx, "modal:doc.create.group", "分组（如 指南）"))
+        .child(modal_field(cx, "doc.create.body", "Markdown 正文", "# 标题\n\n内容…", Some(120.)))
+        .child(row_actions(cx, div().child(primary_button(cx, "doc-create-submit", "创建文档", move || {
+            Intent::DocOp(json!({
+                "op": "create", "title": title.clone(), "slug": slug.clone(), "group": group.clone(), "body": body.clone(),
+            }))
+        }))))
+}
+
+fn confirm_delete_doc_body(cx: &Cx<'_>) -> Div {
+    let id = m(cx, "doc.delete.id");
+    div().flex().flex_col().gap(px(8.))
+        .child(label("删除该文档页？生成站点将不再包含此页。", 11., palette(cx.mode).ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "doc-delete-confirm", "删除文档", move || {
+            Intent::DocOp(json!({ "op": "delete", "id": id.clone() }))
+        }))))
+}
+
+fn docs_page_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let pages = cx.snap.snapshot.get("docPages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut col = div().flex().flex_col().gap(px(5.));
+    if pages.is_empty() {
+        col = col.child(empty_state("暂无文档页", "创建文档页后可在文档视图编辑并导出站点", cx.mode));
+    }
+    for page in &pages {
+        let id = page.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let title = page.get("title").and_then(Value::as_str).unwrap_or("文档").to_string();
+        let slug = page.get("slug").and_then(Value::as_str).unwrap_or("").to_string();
+        let select_id = id;
+        col = col.child(clickable_many(cx,
+            div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+                .child(label(title, 11., p.ink))
+                .child(mono(slug, 9.5, p.ink_faint)),
+            move || vec![
+                Intent::DocOp(json!({ "op": "select", "id": select_id.clone() })),
+                Intent::SetView(SideView::Docs),
+                Intent::CloseModal,
+            ]));
+    }
+    col = col.child(row_actions(cx, div().child(primary_button(cx, "docs-page-generate", "生成文档站点", || {
+        Intent::DocOp(json!({ "op": "export-site" }))
+    }))));
+    col
+}
+
+fn docs_site_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let path = m(cx, "docsSitePath");
+    let html = m(cx, "docsSiteHtml");
+    let html_for_copy = html.clone();
+    let copy = copy_clickable(html_for_copy,
+        div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
+            .child(label("复制 HTML", 9.5, p.ink_soft)), &p, "复制");
+    div().flex().flex_col().gap(px(6.))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(label(if path.is_empty() { "尚未生成".to_string() } else { format!("已导出: {path}") }, 10.5, p.ink_soft))
+            .child(div().ml_auto().flex().items_center().gap(px(5.))
+                .child(copy)
+                .child(button(cx, "docs-site-regenerate", "重新生成", || Intent::DocOp(json!({ "op": "export-site" }))))))
+        .child(div().h(px(300.)).scroll_y().rounded(px(6.)).border_1().border_color(p.border)
+            .bg(p.code_bg).p(px(8.))
+            .child(mono(if html.is_empty() { "点击「重新生成」由本地工作区生成只读静态 HTML 文档站点".to_string() } else { html }, 9.5, p.code_ink)))
+}
+
+fn revision_diff_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let Some(diff) = cx.snap.revision_diff.clone() else {
+        return label("暂无比较结果", 11., p.ink_faint);
+    };
+    let rev = diff.get("revision").cloned().unwrap_or(Value::Null);
+    let cur = diff.get("current").cloned().unwrap_or(Value::Null);
+    let mut rows = div().flex().flex_col().gap(px(3.));
+    for key in ["method", "url", "name", "headers", "query", "body", "auth", "assertions"] {
+        let old_v = rev.get(key).cloned().unwrap_or(Value::Null);
+        let new_v = cur.get(key).cloned().unwrap_or(Value::Null);
+        if old_v == new_v { continue; }
+        rows = rows.child(div().flex().flex_col().gap(px(1.)).px(px(6.)).py(px(4.)).rounded(px(5.)).bg(p.surface_muted)
+            .child(label(key.to_string(), 10., p.ink_soft))
+            .child(mono(format!("- {}", old_v), 9.5, p.danger))
+            .child(mono(format!("+ {}", new_v), 9.5, p.ok)));
+    }
+    let revision_id = rev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    div().flex().flex_col().gap(px(6.))
+        .child(label("旧修订 → 当前草稿", 11., p.ink_soft))
+        .child(div().h(px(260.)).scroll_y().child(rows))
+        .child(row_actions(cx, div().child(primary_button(cx, "revision-restore-from-diff", "恢复此修订", move || {
+            Intent::RevisionOp(json!({ "op": "restore", "id": revision_id.clone() }))
+        }))))
+}
+
+fn mock_rule_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "mock.rule.id");
+    let method = {
+        let v = m(cx, "mock.rule.method");
+        if v.is_empty() { "GET".to_string() } else { v }
+    };
+    let path = m(cx, "mock.rule.path");
+    let status = m(cx, "mock.rule.status");
+    let ct = m(cx, "mock.rule.contentType");
+    let body = m(cx, "mock.rule.body");
+    let delay = m(cx, "mock.rule.delayMs");
+    let desc = m(cx, "mock.rule.description");
+    let smart = m_bool(cx, "mock.rule.smart", false);
+    let status_num = status.trim().parse::<u64>().unwrap_or(200);
+    let delay_num = delay.trim().parse::<u64>().unwrap_or(0);
+    let mut methods = div().flex().items_center().gap(px(4.));
+    for mth in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        methods = methods.child(chip(cx, mth, method == mth, move || Intent::SetModalField("mock.rule.method".into(), mth.into())));
+    }
+    div().flex().flex_col().gap(px(6.))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(label("方法", 10.5, p.ink_soft)).child(methods)
+            .child(div().ml_auto().child(chip(cx, if smart { "smart 动态响应 ✓" } else { "smart 动态响应" }, smart, {
+                let next = (!smart).to_string();
+                move || Intent::SetModalField("mock.rule.smart".into(), next.clone())
+            }))))
+        .child(field(cx, "modal:mock.rule.path", "匹配路径，如 /users/1"))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(div().w(px(100.)).child(field(cx, "modal:mock.rule.status", "状态码 100-599")))
+            .child(div().flex_1().child(field(cx, "modal:mock.rule.contentType", "Content-Type")))
+            .child(div().w(px(100.)).child(field(cx, "modal:mock.rule.delayMs", "延迟 ms"))))
+        .child(field(cx, "modal:mock.rule.description", "规则描述"))
+        .child(modal_field(cx, "mock.rule.body", "响应体", "响应内容（smart 模式支持模板动态响应）", Some(110.)))
+        .child(row_actions(cx, div().child(primary_button(cx, "mock-rule-submit", "保存规则", move || {
+            Intent::MockOp(json!({
+                "op": if id.is_empty() { "add-rule" } else { "update-rule" },
+                "id": id.clone(), "method": method.clone(), "path": path.clone(), "status": status_num,
+                "contentType": ct.clone(), "body": body.clone(), "delayMs": delay_num,
+                "description": desc.clone(), "smart": smart,
+            }))
+        }))))
+}
+
+// ---------------------------------------------------------------------------
+// AI / projects / update / boundary dialogs
+// ---------------------------------------------------------------------------
+
+fn ai_generate_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let prompt = m(cx, "ai.prompt");
+    let model = cx.snap.snapshot.get("settings").and_then(|s| s.get("aiModel")).and_then(Value::as_str).unwrap_or("未配置模型").to_string();
+    let base = cx.snap.snapshot.get("settings").and_then(|s| s.get("aiBaseUrl")).and_then(Value::as_str).unwrap_or("未配置端点").to_string();
+    let mut col = div().flex().flex_col().gap(px(6.))
+        .child(label(format!("模型: {model} · 端点: {base}"), 9.5, p.ink_faint))
+        .child(modal_field(cx, "ai.prompt", "描述你想要的请求", "例如：POST JSON 到 /users，字段 name 与 email", Some(90.)))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(button(cx, "ai-generate-run", "生成请求", move || Intent::AiGenerate(json!({ "prompt": prompt.clone() }))))
+            .child(button(cx, "ai-open-settings", "配置 AI", || Intent::OpenModal("settings".into()))));
+    if let Some(result) = cx.snap.ai_result.clone() {
+        if let Some(text) = result.get("text").and_then(Value::as_str) {
+            let apply_text = text.to_string();
+            col = col.child(label("生成结果", 10.5, p.ink_soft))
+                .child(div().max_h(px(150.)).scroll_y().rounded(px(6.))
+                    .border_1().border_color(p.border).bg(p.code_bg).p(px(8.))
+                    .child(mono(text.to_string(), 9.5, p.code_ink)))
+                .child(div().flex().items_center().gap(px(6.))
+                    .child(primary_button(cx, "ai-apply", "应用到当前请求", move || {
+                        Intent::AiGenerate(json!({ "applyText": apply_text.clone() }))
+                    }))
+                    .child(label("应用前请确认方法、URL 与请求体", 9.5, p.ink_faint)));
+        } else if let Some(error) = result.get("error").and_then(Value::as_str) {
+            col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.danger_soft)
+                .child(label(error.to_string(), 10.5, p.danger)));
+        } else if result.get("loading").and_then(Value::as_bool).unwrap_or(false) {
+            col = col.child(label("生成中…", 10.5, p.brand[5]));
+        } else if result.get("applied").and_then(Value::as_bool).unwrap_or(false) {
+            col = col.child(label("已应用到当前请求", 10.5, p.ok));
+        }
+    }
+    col.child(row_actions(cx, div()))
+}
+
+fn project_switcher_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let projects = cx.snap.projects.clone();
+    let active_id = cx.snap.project.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut list = div().flex().flex_col().gap(px(4.));
+    for project in &projects {
+        let id = project.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = project.get("name").and_then(Value::as_str).unwrap_or("未命名项目").to_string();
+        let active = id == active_id;
+        let switch_id = id.clone();
+        list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
+            .bg(if active { p.brand[0] } else { p.surface_muted })
+            .child(label(if active { "●" } else { "○" }, 10., p.brand[5]))
+            .child(div().flex_1().child(label(name, 11., p.ink)))
+            .child(mono(id, 9., p.ink_faint))
+            .when(!active, |el| el.child(button(cx, format!("proj-switch-{switch_id}"), "切换", move || {
+                Intent::ProjectOp(json!({ "op": "switch", "id": switch_id.clone() }))
+            }))));
+    }
+    let new_name = m(cx, "project.newName");
+    let rename_name = m(cx, "project.renameName");
+    let rename_id = active_id;
+    div().flex().flex_col().gap(px(6.))
+        .child(section_title(format!("项目 · {}", projects.len()), &p))
+        .child(div().h(px(180.)).scroll_y().child(list))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(div().flex_1().child(field(cx, "modal:project.newName", "新项目名称")))
+            .child(button(cx, "proj-create", "创建项目", move || Intent::ProjectOp(json!({
+                "op": "create", "name": new_name.clone(),
+            })))))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(div().flex_1().child(field(cx, "modal:project.renameName", "重命名当前项目")))
+            .child(button(cx, "proj-rename", "重命名", move || Intent::ProjectOp(json!({
+                "op": "rename", "id": rename_id.clone(), "name": rename_name.clone(),
+            })))))
+        .child(label("切换项目会重新加载对应项目目录的工作区与历史库；未保存草稿会随旧项目标签清空。", 9.5, p.ink_faint))
+        .child(row_actions(cx, div()))
+}
+
+fn update_checker_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let checking = m(cx, "updateChecking") == "1";
+    let result = m(cx, "updateResult");
+    let runtime = cx.snap.runtime.clone();
+    let configured = runtime.get("updateManifestConfigured").and_then(Value::as_bool).unwrap_or(false);
+    let mut col = div().flex().flex_col().gap(px(6.))
+        .child(label(format!("当前版本 v{}", runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))), 11., p.ink));
+    if checking {
+        col = col.child(label("正在校验更新清单…", 10.5, p.brand[5]));
+    } else if result.is_empty() {
+        col = col.child(label(if configured { "点击「检查更新」校验签名清单".to_string() } else { "未配置更新清单 URL（Config.update_manifest_url）；本地构建不会连接任何外部更新服务。".to_string() }, 10.5, p.ink_faint));
+    } else if let Ok(parsed) = serde_json::from_str::<Value>(&result) {
+        if let Some(err) = parsed.get("error").and_then(Value::as_str) {
+            col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.danger_soft)
+                .child(label(format!("检查失败: {err}"), 10.5, p.danger)));
+        } else {
+            col = col.child(mono(serde_json::to_string_pretty(&parsed).unwrap_or_default(), 10., p.code_ink));
+        }
+    } else {
+        col = col.child(mono(result, 10., p.code_ink));
+    }
+    col.child(row_actions(cx, div().child(button(cx, "update-check-run", "检查更新", || {
+        Intent::OpenModal("update-checker".into())
+    }))))
+}
+
+fn error_log_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let log_text = m(cx, "errorLogText");
+    let mut col = div().flex().flex_col().gap(px(6.));
+    if !log_text.is_empty() {
+        col = col.child(div().h(px(240.)).scroll_y().rounded(px(6.))
+            .border_1().border_color(p.border).bg(p.code_bg).p(px(8.))
+            .child(mono(log_text.clone(), 9.5, p.code_ink)));
+    }
+    if cx.snap.logs.is_empty() && log_text.is_empty() {
+        col = col.child(label("暂无日志", 10.5, p.ink_faint));
+    }
+    if !cx.snap.logs.is_empty() {
+        let mut logs = div().flex().flex_col().gap(px(2.));
+        for line in cx.snap.logs.iter().rev().take(30) {
+            logs = logs.child(label(line.as_str(), 10., p.ink_soft));
+        }
+        col = col.child(div().h(px(120.)).scroll_y().child(logs));
+    }
+    col.child(label("诊断日志写入本机数据目录；错误信息发送前脱敏，不记录密钥与私密变量值。", 9.5, p.ink_faint))
+        .child(row_actions(cx, div()))
+}
+
+fn sync_mode_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let runtime = serde_json::to_string_pretty(&cx.snap.runtime).unwrap_or_default();
+    div().flex().flex_col().gap(px(6.))
+        .child(label("本机存储模式：每个项目使用独立本地目录（WorkspaceStore + 加密历史库）。", 10.5, p.ink_soft ))
+        .child(div().h(px(150.)).scroll_y().rounded(px(6.)).bg(p.code_bg)
+            .border_1().border_color(p.border).p(px(8.)).child(mono(runtime, 9.5, p.code_ink)))
+        .child(label("边界说明：Git 自动同步 / 云端双向同步与外部变更监听需要独立的同步服务层，当前 reqora-lib 未提供该后端，因此本对话框只展示真实的本机运行时配置，不提供伪同步开关。", 10., p.ink_faint))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(button(cx, "sync-open-export", "导出工作区迁移", || Intent::OpenModal("import-export".into())))
+            .child(button(cx, "sync-open-conflict", "冲突合并", || Intent::OpenModal("conflict-merge".into()))))
+        .child(row_actions(cx, div()))
+}
+
+fn cloud_pull_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let project = cx.snap.project.get("name").and_then(Value::as_str).unwrap_or("当前项目").to_string();
+    div().flex().flex_col().gap(px(6.))
+        .child(label(format!("当前项目：{project}"), 11., p.ink))
+        .child(label("边界说明：未配置云端同步服务与远端签名公钥，reqora-lib 中没有云端快照拉取后端；为避免伪造，本对话框不提供拉取按钮。", 10.5, p.ink_soft))
+        .child(label("可用的本机替代：使用「导入 / 导出」在设备间迁移脱敏后的工作区 JSON，或切换到对应本地项目目录。", 10., p.ink_faint))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(button(cx, "cloud-open-import", "打开导入 / 导出", || Intent::OpenModal("import-export".into())))
+            .child(button(cx, "cloud-open-projects", "切换本地项目", || Intent::OpenModal("project-switcher".into()))))
+        .child(row_actions(cx, div()))
+}
+
+fn org_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let projects = cx.snap.projects.len();
+    let project = cx.snap.project.get("name").and_then(Value::as_str).unwrap_or("默认项目").to_string();
+    div().flex().flex_col().gap(px(6.))
+        .child(label(format!("本机组织范围：{project} · 共 {projects} 个本地项目"), 11., p.ink))
+        .child(label("边界说明：成员、角色、权限与审计由服务端 Org 服务管理；当前无 Org 后端，此处只展示真实的本机项目列表。", 10.5, p.ink_soft))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(button(cx, "org-projects", "项目列表", || Intent::OpenModal("project-switcher".into())))
+            .child(button(cx, "org-cloud", "云端拉取说明", || Intent::OpenModal("cloud-pull".into()))))
+        .child(row_actions(cx, div()))
+}
+
+fn conflict_merge_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let detail = cx.snap.conflict.clone().unwrap_or_else(|| "检测到工作区被外部修改，请选择保留本地或采用外部版本。".into());
+    let has_conflict = cx.snap.conflict.is_some();
+    let mut col = div().flex().flex_col().gap(px(6.))
+        .child(label(detail, 11., p.ink_soft));
+    if has_conflict {
+        col = col.child(div().flex().items_center().gap(px(6.))
+            .child(button(cx, "conflict-learned-local", "保留本地草稿并继续保存", || Intent::ResolveConflict("local".into())))
+            .child(button(cx, "conflict-learned-remote", "放弃本地并采用外部版本", || Intent::ResolveConflict("remote".into()))));
+    }
+    col.child(row_actions(cx, div()))
+}
+
+fn bulk_edit_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let selected = cx.snap.selected_requests.clone();
+    let method = m(cx, "bulk.method");
+    let mut chips = div().flex().items_center().gap(px(4.));
+    for mth in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        chips = chips.child(chip(cx, mth, method == mth, move || Intent::SetModalField("bulk.method".into(), mth.into())));
+    }
+    div().flex().flex_col().gap(px(6.))
+        .child(label(format!("已选中 {} 个接口", selected.len()), 11., p.ink))
+        .child(if selected.is_empty() {
+            div().child(label("请先在侧边栏勾选要批量编辑的接口。", 10.5, p.ink_faint))
+        } else {
+            mono(selected.join(", "), 9.5, p.ink_faint)
+        })
+        .child(div().flex().items_center().gap(px(6.)).child(label("统一方法", 10.5, p.ink_soft)).child(chips))
+        .child(label("应用后将批量修改选中接口的 HTTP 方法；变更会随快照持久化。", 9.5, p.ink_faint))
+        .child(row_actions(cx, div().child(primary_button(cx, "bulk-edit-apply", "应用到选中接口", move || {
+            Intent::BulkEdit(json!({ "ids": selected.clone(), "method": m_method_or_empty(&method) }))
+        }))))
+}
+
+fn m_method_or_empty(method: &str) -> String {
+    method.to_string()
+}
+
+fn code_template_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let result = m(cx, "templateResult");
+    let templates: [(&str, &str, &str); 8] = [
+        ("auth-bearer", "Bearer 鉴权", "写入 auth.type=bearer 与 {{token}}"),
+        ("json", "JSON 请求体", "写入 application/json 示例体"),
+        ("form", "表单请求体", "写入 form-urlencoded 示例行"),
+        ("pre-script", "前置脚本片段", "在 preScript 追加注释片段"),
+        ("assertion", "状态码断言", "新增 status == 200 断言"),
+        ("soap", "SOAP 信封", "切换 protocol=soap 并写入信封"),
+        ("graphql", "GraphQL 查询", "写入 query 与 variables"),
+        ("health", "健康检查", "GET {{baseUrl}}/health"),
+    ];
+    let mut grid = div().flex().flex_col().gap(px(4.));
+    for (key, title, hint) in templates {
+        let supported = true;
+        let cell = div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+            .child(label(title, 11., if supported { p.ink } else { p.ink_faint }))
+            .child(label(hint, 9.5, p.ink_faint));
+        grid = grid.child(if supported {
+            clickable(cx, cell, move || Intent::ApplyTemplate(key.into()))
+        } else {
+            cell.opacity(0.6)
+        });
+    }
+    div().flex().flex_col().gap(px(6.))
+        .child(grid)
+        .child(label(if result.is_empty() { "模板会写入当前请求草稿，可在编辑器继续调整后保存。".to_string() } else { format!("最近应用: {result}") }, 10.5, p.ink_soft))
+        .child(row_actions(cx, div()))
+}
+
+fn confirm_close_tab_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "confirmTab");
+    let name = cx.snap.tabs.iter().find(|tab| tab.id == id).map(|tab| tab.name.clone()).unwrap_or_else(|| "当前标签页".into());
+    let save_id = id.clone();
+    let drop_id = id;
+    div().flex().flex_col().gap(px(8.))
+        .child(label(format!("「{name}」有未保存修改，关闭前如何处理？"), 11., p.ink))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(div().ml_auto())
+            .child(cancel_button(cx, "close-tab-cancel"))
+            .child(button(cx, "close-tab-discard", "丢弃并关闭", move || Intent::CloseTabForce(drop_id.clone())))
+            .child(primary_button(cx, "close-tab-save", "保存并关闭", move || Intent::SaveAndCloseTab(save_id.clone()))))
+}
+
+fn confirm_danger_body(cx: &Cx<'_>, kind: &str) -> Div {
+    let p = palette(cx.mode);
+    let (title, confirm_text) = match kind {
+        "clear-cookies" => ("清空 Cookie 罐中的全部会话 Cookie？", "清空 Cookie"),
+        "purge-trash" => ("永久清空回收站？此操作不可恢复。", "永久清空"),
+        _ => ("清空本机加密运行历史库中的全部记录？此操作不可恢复。", "清空历史"),
+    };
+    let kind_owned = kind.to_string();
+    div().flex().flex_col().gap(px(8.))
+        .child(label(title, 11., p.ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "danger-confirm-ok", confirm_text, move || {
+            match kind_owned.as_str() {
+                "clear-cookies" => Intent::ProtocolOp(json!({ "op": "cookie-clear" })),
+                "purge-trash" => Intent::TrashOp(json!({ "op": "purge-all" })),
+                _ => Intent::ClearHistory,
+            }
+        }))))
+}
+
+// ---------------------------------------------------------------------------
+// Generic confirm fallback
+// ---------------------------------------------------------------------------
+
+fn generic_confirm_body(cx: &Cx<'_>, title: &str, hint: &str) -> Div {
+    let p = palette(cx.mode);
+    div().flex().flex_col().gap(px(8.))
+        .child(label(title.to_string(), 11., p.ink))
+        .child(label(hint.to_string(), 10., p.ink_faint))
+        .child(row_actions(cx, div().child(button(cx, "confirm-generic-ok", "确定", || Intent::ConfirmModal))))
+}
+
+// ---------------------------------------------------------------------------
+// Overlay & dispatch
+// ---------------------------------------------------------------------------
+
+pub fn modal_overlay(cx: &Cx<'_>) -> Div {
+    let key = cx.snap.modal.clone();
+    if key.is_empty() {
+        return div();
+    }
+    let p = palette(cx.mode);
+    let (title, hint, width, body): (&str, &str, f32, Div) = match key.as_str() {
+        "search" => ("全局搜索", "搜索集合、接口、用例、场景与文档", 620., search_body(cx)),
+        "environment" => ("环境变量", "管理变量与私密标记（私密值仅本机加密保存，永不出现在导出）", 700., environment_body(cx)),
+        "settings" => ("设置中心", "请求、上限、AI、脚本、数据库、项目、运行时、协作、组织、管理与危险操作", 820., settings::settings_body(cx)),
+        "import-export" => ("导入 / 导出", "支持 cURL、Postman Collection 与 OpenAPI JSON；导出前脱敏", 680., import_export_body(cx)),
+        "curl-current" => ("从 cURL 导入当前请求", "解析 cURL 命令并写入当前编辑器（不执行任何 shell）", 640., {
+            let text = m(cx, "curl.text");
+            div().flex().flex_col().gap(px(6.))
+                .child(modal_field(cx, "curl.text", "cURL 命令", "curl -X POST https://api.example.com/users -H 'Content-Type: application/json' -d '{}'", Some(130.)))
+                .child(row_actions(cx, div().child(primary_button(cx, "curl-import-submit", "导入到当前编辑器", move || {
+                    Intent::ImportText("curl-current".into(), text.clone())
+                }))))
+        }),
+        "bulk-query" => ("批量粘贴查询参数", "支持 a=1&b=2、完整 URL 或每行一组，自动 URL 解码后追加到 Params", 620., {
+            let text = m(cx, "bulk.text");
+            div().flex().flex_col().gap(px(6.))
+                .child(modal_field(cx, "bulk.text", "查询串", "a=1&b=hello+world&c=%E4%B8%AD", Some(120.)))
+                .child(row_actions(cx, div().child(primary_button(cx, "bulk-query-submit", "解析并追加", move || {
+                    Intent::BulkQueryPaste(text.clone())
+                }))))
+        }),
+        "about" => ("关于 Reqora", "本地优先、多协议 API 工作台（GPUI 原生桌面端）", 540., about_body(cx)),
+        "trash" => ("回收站", "还原或永久删除已移除的实体", 620., trash_body(cx)),
+        "mcp" => ("MCP 服务", "通过 reqora-lib MCP 客户端连接 stdio / HTTP 服务并调用工具", 700., {
+            div().flex().flex_col().gap(px(6.)).child(protocols::mcp_panel(cx)).child(result_box(cx))
+        }),
+        "grpc" => ("gRPC 调试", "反射列出服务方法或发起调用（由 reqora-lib gRPC 会话执行）", 700., {
+            div().flex().flex_col().gap(px(6.)).child(protocols::grpc_panel(cx)).child(result_box(cx))
+        }),
+        "error-log" => ("错误日志", "本地诊断日志（外发前脱敏）", 680., error_log_body(cx)),
+        "bulk-edit" => ("批量编辑", "批量修改选中接口的方法", 540., bulk_edit_body(cx)),
+        "conflict-merge" => ("冲突合并", "工作区被外部修改时的冲突处理", 560., conflict_merge_body(cx)),
+        "code-template" => ("代码模板", "插入常用鉴权、请求体、脚本与断言片段到当前请求", 620., code_template_body(cx)),
+        "docs-page" => ("文档总览", "打开文档页或由当前工作区生成只读静态站点", 620., docs_page_body(cx)),
+        "docs-site" => ("文档站点分享", "本地生成的只读 HTML 文档站点（exports/docs-site.html）", 700., docs_site_body(cx)),
+        "cloud-pull" => ("云端拉取", "当前无云端同步后端，仅展示本机可用替代", 560., cloud_pull_body(cx)),
+        "org" => ("组织设置", "本机项目范围与 Org 服务边界", 560., org_body(cx)),
+        "sync-mode" => ("同步模式", "本机存储路径、项目隔离与同步边界", 620., sync_mode_body(cx)),
+        "update-checker" => ("更新检查", "校验更新清单与签名（未配置时不会连接外部服务）", 620., update_checker_body(cx)),
+        "confirm" => ("确认操作", "请确认是否继续", 520., generic_confirm_body(cx, "确认执行该操作？", "此操作不可撤销。")),
+        "confirm-close-tab" => ("未保存修改", "关闭标签页前保存或丢弃草稿", 520., confirm_close_tab_body(cx)),
+        "confirm-danger-clear-history" => ("危险操作", "清空运行历史", 520., confirm_danger_body(cx, "clear-history")),
+        "confirm-danger-clear-cookies" => ("危险操作", "清空 Cookie 罐", 520., confirm_danger_body(cx, "clear-cookies")),
+        "confirm-danger-purge-trash" => ("危险操作", "永久清空回收站", 520., confirm_danger_body(cx, "purge-trash")),
+        "collection-create" => ("新建集合", "集合用于组织接口与集合级鉴权", 520., collection_create_body(cx)),
+        "collection-rename" => ("重命名集合", "修改集合显示名称", 520., collection_rename_body(cx)),
+        "confirm-delete-collection" => ("删除集合", "集合及接口移入回收站", 520., confirm_delete_collection_body(cx)),
+        "collection-actions" => ("集合操作", "右键集合的快捷操作", 560., collection_actions_body(cx)),
+        "collection-auth" => ("集合鉴权", "集合下的请求可选择继承此鉴权配置", 620., collection_auth_body(cx)),
+        "request-create" => ("新建接口", "在集合下创建新请求并打开标签页", 520., request_create_body(cx)),
+        "request-actions" => ("接口操作", "右键接口的快捷操作", 620., request_actions_body(cx)),
+        "case-create" => ("新建用例", "由接口/草稿创建可重复执行的用例", 560., case_create_body(cx)),
+        "case-edit" => ("编辑用例", "修改用例名称、分组与期望状态", 560., case_edit_body(cx)),
+        "confirm-delete-case" => ("删除用例", "移入回收站", 520., confirm_delete_case_body(cx)),
+        "scenario-create" => ("新建场景", "编排跨接口步骤、变量提取与断言", 560., scenario_create_body(cx)),
+        "scenario-edit" => ("编辑场景", "修改场景名称与描述", 560., scenario_edit_body(cx)),
+        "step-edit" => ("编辑步骤", "当前接口 / 用例 / 等待 / 数据库查询", 620., step_edit_body(cx)),
+        "extract-add" => ("添加变量提取", "从步骤响应提取变量供后续步骤使用", 560., extract_add_body(cx)),
+        "suite-create" => ("新建套件", "组合用例与场景批量运行并输出报告", 560., suite_create_body(cx)),
+        "suite-edit" => ("编辑套件", "修改套件名称与描述", 560., suite_edit_body(cx)),
+        "confirm-delete-suite" => ("删除套件", "移入回收站？不会删除被引用用例", 520., confirm_delete_suite_body(cx)),
+        "model-generate" => ("由示例生成模型", "粘贴 JSON 示例，自动推断 JSON Schema", 620., model_generate_body(cx)),
+        "confirm-delete-model" => ("删除模型", "不可恢复", 520., confirm_delete_model_body(cx)),
+        "doc-create" => ("新建文档", "创建 Markdown 文档页", 620., doc_create_body(cx)),
+        "confirm-delete-doc" => ("删除文档", "删除后站点不再包含此页", 520., confirm_delete_doc_body(cx)),
+        "revision-diff" => ("修订比较", "旧修订与当前草稿的差异", 660., revision_diff_body(cx)),
+        "mock-rule" => ("Mock 规则", "规则按顺序匹配方法 + 路径，命中返回响应", 640., mock_rule_body(cx)),
+        "ai-generate" => ("AI 生成请求", "由自然语言生成请求草稿，应用前可确认", 640., ai_generate_body(cx)),
+        "project-switcher" => ("项目切换", "本机项目目录隔离，切换会重新加载工作区", 600., project_switcher_body(cx)),
+        other => ("操作", "请确认", 520., generic_confirm_body(cx, other, "该对话框当前没有可用操作。")),
+    };
+    let close = clickable(cx, div().px(px(7.)).py(px(2.)).rounded(px(5.)).child(label("×", 15., p.ink_faint)), || Intent::CloseModal);
+    div().absolute().inset_0().flex().items_center().justify_center()
+        .child(div().absolute().inset_0().bg(gpui_kit::rgb(0x0b1220)).opacity(0.38))
+        .child(div().w(px(width)).max_h(px(560.)).rounded(px(12.))
+            .border_1().border_color(p.border).bg(p.surface)
+            .p(px(16.)).flex().flex_col().gap(px(8.))
+            .child(div().flex().items_center().gap(px(8.))
+                .child(label(title.to_string(), 14., p.ink))
+                .child(div().ml_auto().child(close)))
+            .child(label(hint.to_string(), 10., p.ink_faint))
+            .child(div().h(px(1.)).bg(p.border))
+            .child(div().flex_1().min_h(px(0.)).child(body))
+    )
+}
+
+#[allow(dead_code)]
+fn _keep(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let _ = section_title("", &p);
+    let _ = close_dummy(cx);
+    let _ = empty_state("", "", cx.mode);
+    let _ = detail_dummy();
+    div()
+}
+
+fn close_dummy(cx: &Cx<'_>) -> Div { div().child(button(cx, "noop", "", || Intent::CloseModal)) }
+fn detail_dummy() -> DetailTab { DetailTab::Debug }
