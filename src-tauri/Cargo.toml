@@ -22,7 +22,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # from the root and builds started inside src-tauri/ see the same config.
 [workspace]
 resolver = "2"
-members = ["crates/reqora-core", "crates/reqora-send"]
+members = ["crates/reqora-core", "crates/reqora-send", "crates/reqora-gpui"]
+default-members = ["crates/reqora-core", "crates/reqora-send", "crates/reqora-gpui"]
 
 # 共享依赖统一在此声明，成员 crate 用 `workspace = true` 引用，避免版本与
 # feature 双处维护漂移（尤其是 reqwest：代理 / TLS / 压缩 / HTTP3 行为必须

@@ -1,0 +1,31 @@
+//! Reqora GPUI native desktop entry point.
+//!
+//! Replaces the Tauri/WebView shell while keeping `reqora-core` as the sole
+//! request engine. Startup config is read once, fail-fast, as in the Tauri shell.
+
+use gpui_kit::*;
+use reqora_gpui::ui::AppView;
+
+fn main() {
+    let _config = match reqora_core::config::Config::from_env() {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("{}", serde_json::json!({
+                "level": "error",
+                "event": "config.invalid",
+                "request_id": "startup",
+                "detail": message,
+            }));
+            std::process::exit(1);
+        }
+    };
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx: &mut App| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppView::new(window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}
