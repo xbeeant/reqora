@@ -205,8 +205,7 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
         .child(label("保存接口或手动保存修订时留存旧版本，可比较与恢复", 10., p.ink_faint))
         .child(div().ml_auto().child(button(cx, "revision-save", "保存当前修订", || Intent::RevisionOp(json!({ "op": "save" }))))));
     let active_id = cx.snap.draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut revisions: Vec<Value> = cx.snap.snapshot.get("revisions").and_then(Value::as_array).cloned().unwrap_or_default();
-    revisions.retain(|rev| active_id.is_empty() || rev.get("requestId").and_then(Value::as_str) == Some(active_id.as_str()));
+    let mut revisions: Vec<Value> = crate::workspace::revisions_for(&cx.snap.snapshot, &active_id);
     revisions.reverse();
     if revisions.is_empty() {
         return col.child(empty_state("暂无修订", "保存当前接口后旧版本会出现在这里，可查看、比较或恢复", cx.mode));

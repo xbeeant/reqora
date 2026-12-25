@@ -111,7 +111,14 @@ impl Default for WorkspaceSnapshot {
     fn default() -> Self {
         Self {
             generation: 0,
-            snapshot: json!({ "collections": [], "environments": [], "seeded": true }),
+            snapshot: {
+                let mut snapshot = json!({
+                    "version": 1, "collections": [], "environments": [], "seeded": false,
+                    "activeEnvironmentId": null,
+                });
+                ensure_arrays(&mut snapshot);
+                snapshot
+            },
             response: None,
             draft: default_draft("", "未命名请求", "GET"),
             tabs: Vec::new(),
@@ -498,18 +505,65 @@ fn ensure_arrays(snapshot: &mut Value) {
         *snapshot = json!({});
     }
     if let Some(obj) = snapshot.as_object_mut() {
+        // The storage layer validates `version == 1`; a fresh workspace used to
+        // omit it, making every autosave fail validation (L5).
+        if obj.get("version").and_then(Value::as_u64) != Some(1) {
+            obj.insert("version".into(), json!(1));
+        }
+        obj.entry("seeded").or_insert_with(|| json!(false));
+        obj.entry("activeEnvironmentId").or_insert(Value::Null);
         for key in [
             "collections", "environments", "cases", "scenarios", "suites", "dataModels",
-            "docPages", "codeTemplates", "revisions", "trash", "mockRules", "imports", "history",
+            "docPages", "codeTemplates", "trash", "mockRules", "imports", "history",
             "scriptLibrary",
         ] {
             obj.entry(key).or_insert_with(|| json!([]));
         }
-        obj.entry("settings").or_insert_with(|| json!({
-            "timeoutSecs": 30, "followRedirects": true, "verifyTls": true,
-            "useCookies": true, "httpVersion": "auto", "aiModel": "",
-        }));
+        // `revisions` is keyed by request id (`Record<string, RequestRevision[]>`)
+        // like the Web snapshot and the storage rows; migrate a legacy flat array.
+        let migrate_array = matches!(obj.get("revisions"), Some(Value::Array(_)));
+        if migrate_array || !matches!(obj.get("revisions"), Some(Value::Object(_))) {
+            let mut map = serde_json::Map::new();
+            if let Some(old) = obj.remove("revisions")
+                && let Some(list) = old.as_array() {
+                    for revision in list {
+                        let request_id = revision.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
+                        if request_id.is_empty() { continue; }
+                        map.entry(request_id).or_insert_with(|| Value::Array(Vec::new()))
+                            .as_array_mut().expect("array").push(revision.clone());
+                    }
+                }
+            obj.insert("revisions".into(), Value::Object(map));
+        }
+        let settings_ok = obj.get("settings").is_some_and(Value::is_object);
+        if !settings_ok {
+            obj.insert("settings".into(), json!({
+                "timeoutSecs": 30, "followRedirects": true, "verifyTls": true,
+                "useCookies": true, "httpVersion": "auto", "aiModel": "",
+            }));
+        }
     }
+}
+
+/// Active environment id: explicit selection, else the first environment, else
+/// the implicit local environment.
+fn active_env_id(state: &WorkspaceSnapshot) -> String {
+    state
+        .snapshot
+        .get("activeEnvironmentId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            state
+                .snapshot
+                .get("environments")
+                .and_then(Value::as_array)
+                .and_then(|list| list.first())
+                .and_then(|env| env.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "local".to_string())
 }
 
 fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
@@ -577,6 +631,7 @@ fn commit_draft(state: &mut WorkspaceSnapshot, draft: Value) -> bool {
         state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
         return false;
     }
+    let was_dirty = active_tab(state).map(|tab| tab.dirty).unwrap_or(true);
     state.draft = draft;
     state.draft["updatedAt"] = json!(now_ms());
     let name = state.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
@@ -590,8 +645,58 @@ fn commit_draft(state: &mut WorkspaceSnapshot, draft: Value) -> bool {
             tab.frozen = false;
         }
     }
+    sync_draft_to_snapshot(state, !was_dirty);
     recompute_preview(state);
     true
+}
+
+fn draft_items_equal(a: &Value, b: &Value) -> bool {
+    let strip = |value: &Value| {
+        let mut value = value.clone();
+        if let Some(obj) = value.as_object_mut() {
+            obj.remove("updatedAt");
+        }
+        value
+    };
+    strip(a) == strip(b)
+}
+
+/// Write the active draft back into `snapshot.collections` so autosave
+/// (`snapshot != before`) persists edits and a restart restores them. The
+/// first edit of a saved request records the previously persisted version as
+/// a revision (`record_revision`).
+fn sync_draft_to_snapshot(state: &mut WorkspaceSnapshot, record_revision: bool) {
+    ensure_arrays(&mut state.snapshot);
+    let draft = state.draft.clone();
+    let id = draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    if id.is_empty() {
+        return;
+    }
+    let mut item = item_from_draft(&draft, &id);
+    let mut old: Option<Value> = None;
+    if let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+        'outer: for collection in collections.iter_mut() {
+            if let Some(items) = collection.get_mut("items").and_then(Value::as_array_mut)
+                && let Some(existing) = items.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    if let (Some(target), Some(prev)) = (item.as_object_mut(), existing.as_object()) {
+                        for key in ["doc", "folder"] {
+                            if let Some(value) = prev.get(key) {
+                                target.entry(key).or_insert_with(|| value.clone());
+                            }
+                        }
+                    }
+                    if draft_items_equal(existing, &item) {
+                        return;
+                    }
+                    old = Some(existing.clone());
+                    *existing = item;
+                    break 'outer;
+                }
+        }
+    }
+    if record_revision && let Some(old) = old {
+        push_revision(state, &id, &old);
+    }
 }
 
 fn modify_draft(state: &mut WorkspaceSnapshot, f: impl FnOnce(&mut Value)) {
@@ -698,19 +803,64 @@ fn item_from_draft(draft: &Value, id: &str) -> Value {
 }
 
 fn push_revision(state: &mut WorkspaceSnapshot, request_id: &str, old_item: &Value) {
-    let mut revision = json!({
+    if request_id.is_empty() {
+        return;
+    }
+    ensure_arrays(&mut state.snapshot);
+    let revision = json!({
         "id": format!("rev-{}-{}", state.generation, now_ms()),
         "requestId": request_id,
         "at": now_ms(),
         "snapshot": old_item,
     });
-    if let Some(list) = state.snapshot.get_mut("revisions").and_then(Value::as_array_mut) {
-        list.push(std::mem::take(&mut revision));
-        if list.len() > 200 {
-            let excess = list.len() - 200;
-            list.drain(..excess);
+    if let Some(map) = state.snapshot.get_mut("revisions").and_then(Value::as_object_mut) {
+        let list = map.entry(request_id.to_string()).or_insert_with(|| json!([]));
+        if let Some(list) = list.as_array_mut() {
+            list.push(revision);
+            if list.len() > 200 {
+                let excess = list.len() - 200;
+                list.drain(..excess);
+            }
         }
     }
+}
+
+/// Flattened revisions for one request (or all when `request_id` is empty),
+/// in stored order. Each revision carries its `requestId`.
+pub(crate) fn revisions_for(snapshot: &Value, request_id: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Some(map) = snapshot.get("revisions").and_then(Value::as_object) {
+        for (owner, list) in map {
+            if !request_id.is_empty() && owner != request_id {
+                continue;
+            }
+            if let Some(list) = list.as_array() {
+                for revision in list {
+                    let mut revision = revision.clone();
+                    if let Some(obj) = revision.as_object_mut() {
+                        obj.entry("requestId").or_insert_with(|| json!(owner));
+                    }
+                    out.push(revision);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn find_revision(snapshot: &Value, revision_id: &str) -> Option<(String, Value)> {
+    let map = snapshot.get("revisions").and_then(Value::as_object)?;
+    for (owner, list) in map {
+        if let Some(list) = list.as_array()
+            && let Some(revision) = list.iter().find(|rev| rev.get("id").and_then(Value::as_str) == Some(revision_id)) {
+                let mut revision = revision.clone();
+                if let Some(obj) = revision.as_object_mut() {
+                    obj.entry("requestId").or_insert_with(|| json!(owner));
+                }
+                return Some((owner.clone(), revision));
+            }
+    }
+    None
 }
 
 /// Save the active draft into the workspace snapshot's collections. Returns
@@ -745,9 +895,10 @@ fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> 
                 }
         }
     }
-    if let Some(old) = old_revision {
-        push_revision(state, &id, &old);
-    }
+    if let Some(old) = old_revision
+        && !draft_items_equal(&old, &item) {
+            push_revision(state, &id, &old);
+        }
     if !found
         && let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
             if collections.is_empty() {
@@ -1812,11 +1963,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 state.error = Some("变量名不能为空".into());
                 return;
             }
-            let env_id = if env_id.is_empty() {
-                state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or("local").to_string()
-            } else {
-                env_id
-            };
+            let env_id = if env_id.is_empty() { active_env_id(state) } else { env_id };
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
                 if !envs.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
                     envs.push(json!({ "id": env_id, "name": "本地环境", "variables": [] }));
@@ -1851,7 +1998,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     }
                 }
             }
-            if state.snapshot.get("activeEnvironmentId").is_none() {
+            if !state.snapshot.get("activeEnvironmentId").is_some_and(Value::is_string) {
                 state.snapshot["activeEnvironmentId"] = json!(env_id);
             }
             recompute_preview(state);
@@ -1859,11 +2006,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         "delete-var" => {
             // Empty envId scopes to the active environment, never every env.
             let env_id = str_at("envId");
-            let env_id = if env_id.is_empty() {
-                state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string()
-            } else {
-                env_id
-            };
+            let env_id = if env_id.is_empty() { active_env_id(state) } else { env_id };
             let key = str_at("key");
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
                 && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
@@ -1874,11 +2017,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         }
         "toggle-secret" => {
             let env_id = str_at("envId");
-            let env_id = if env_id.is_empty() {
-                state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string()
-            } else {
-                env_id
-            };
+            let env_id = if env_id.is_empty() { active_env_id(state) } else { env_id };
             let key = str_at("key");
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
                 && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
@@ -1956,11 +2095,12 @@ fn apply_revision_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             toast(state, "ok", "已保存当前修订");
         }
         "restore" => {
-            let revision = state.snapshot.get("revisions").and_then(Value::as_array).and_then(|list| {
-                list.iter().find(|rev| rev.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
-            });
-            if let Some(revision) = revision {
-                let request_id = revision.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some((owner, revision)) = find_revision(&state.snapshot, &id) {
+                let request_id = revision
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or(owner);
                 let snapshot = revision.get("snapshot").cloned().unwrap_or_else(|| json!({}));
                 if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
                     for col in cols {
@@ -1971,6 +2111,11 @@ fn apply_revision_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     }
                 }
                 if state.draft.get("id").and_then(Value::as_str) == Some(request_id.as_str()) {
+                    // Restoring is not a user edit: do not record the restored
+                    // content itself as a new revision.
+                    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == request_id) {
+                        tab.dirty = true;
+                    }
                     let restored = draft_from_request(&snapshot);
                     commit_draft(state, restored);
                 }
@@ -1979,16 +2124,17 @@ fn apply_revision_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
         }
         "delete" => {
-            if let Some(list) = state.snapshot.get_mut("revisions").and_then(Value::as_array_mut) {
-                list.retain(|rev| rev.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            if let Some(map) = state.snapshot.get_mut("revisions").and_then(Value::as_object_mut) {
+                for list in map.values_mut() {
+                    if let Some(list) = list.as_array_mut() {
+                        list.retain(|rev| rev.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    }
+                }
             }
             state.modal.clear();
         }
         "compare" => {
-            let revision = state.snapshot.get("revisions").and_then(Value::as_array).and_then(|list| {
-                list.iter().find(|rev| rev.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
-            });
-            if let Some(revision) = revision {
+            if let Some((_, revision)) = find_revision(&state.snapshot, &id) {
                 state.revision_diff = Some(json!({
                     "revision": revision.get("snapshot").cloned().unwrap_or(Value::Null),
                     "current": state.draft,
@@ -3524,13 +3670,27 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.view = "apis".into();
         }
         Intent::NewRequest => {
-            let id = format!("tab-{}", generation);
+            ensure_arrays(&mut state.snapshot);
+            let id = format!("req-new-{generation}");
             let name = unique_request_name(&state);
-            let mut draft = default_draft("", &name, "GET");
+            let mut draft = default_draft(&id, &name, "GET");
             if let Some(settings) = state.snapshot.get("settings")
                 && let Some(version) = settings.get("httpVersion").and_then(Value::as_str) {
                     draft["httpVersion"] = json!(version);
                 }
+            // Persist the new request immediately (Web `newRequest` inserts the
+            // empty request into the active collection before editing starts).
+            if let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                if collections.is_empty() {
+                    collections.push(json!({ "id": "col-default", "name": "默认集合", "items": [] }));
+                }
+                if let Some(collection) = collections.first_mut() {
+                    let items = field_mut(collection, "items", || json!([]));
+                    if let Some(items) = items.as_array_mut() {
+                        items.push(item_from_draft(&draft, &id));
+                    }
+                }
+            }
             open_new_tab(&mut state, id, "request", &name, "GET", draft, false);
             state.view = "apis".into();
             state.modal.clear();
@@ -3853,12 +4013,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             apply_env_op(&mut state, &json!({ "op": "add-var", "key": key, "value": value }));
         }
         Intent::DeleteEnvVariable(key) => {
-            let active = state
-                .snapshot
-                .get("activeEnvironmentId")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let active = active_env_id(&state);
             apply_env_op(&mut state, &json!({ "op": "delete-var", "envId": active, "key": key }));
         }
         Intent::ToggleProtocolDock => {
@@ -4435,6 +4590,84 @@ mod p0_tests {
     }
 
     #[test]
+    fn draft_edits_write_back_and_new_requests_persist() {
+        let mut state = base();
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "旧名", "method": "GET", "url": "https://example.test/old" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        let before = state.snapshot.clone();
+        state = smol::block_on(apply(2, state, Intent::SetUrl("https://example.test/new".into())));
+        assert_ne!(state.snapshot, before, "draft edit must mark the snapshot dirty for autosave");
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["url"], "https://example.test/new");
+        state = smol::block_on(apply(3, state, Intent::SetDraftName("新名".into())));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "新名");
+        // One revision captured the last persisted content before the edit began.
+        let revisions = state.snapshot["revisions"]["r1"].as_array().cloned().unwrap_or_default();
+        assert_eq!(revisions.len(), 1);
+        assert_eq!(revisions[0]["snapshot"]["url"], "https://example.test/old");
+        // New request is inserted into the collection immediately and edits persist.
+        state = smol::block_on(apply(4, state, Intent::NewRequest));
+        let new_id = state.draft["id"].as_str().unwrap().to_string();
+        assert!(!new_id.is_empty());
+        let before_new = state.snapshot.clone();
+        state = smol::block_on(apply(5, state, Intent::SetUrl("https://example.test/fresh".into())));
+        assert_ne!(state.snapshot, before_new);
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["id"], new_id);
+        assert_eq!(items[1]["url"], "https://example.test/fresh");
+        // Saved snapshot passes the storage validator (version + arrays present).
+        assert_eq!(state.snapshot["version"], 1);
+        assert!(state.snapshot["history"].is_array());
+    }
+
+    #[test]
+    fn default_and_repaired_snapshots_satisfy_storage_shape() {
+        let state = base();
+        assert_eq!(state.snapshot["version"], 1);
+        assert!(state.snapshot["history"].is_array());
+        let mut snapshot = json!({ "collections": [] });
+        ensure_arrays(&mut snapshot);
+        assert_eq!(snapshot["version"], 1);
+        assert!(snapshot["history"].is_array());
+        assert!(snapshot["revisions"].is_object());
+        // Legacy flat revision arrays migrate to the keyed map shape.
+        let mut legacy = json!({ "revisions": [
+            { "id": "rev1", "requestId": "r1", "at": 1, "snapshot": {} }
+        ] });
+        ensure_arrays(&mut legacy);
+        assert_eq!(legacy["revisions"]["r1"][0]["id"], "rev1");
+    }
+
+    #[test]
+    fn revision_restore_compare_and_delete_use_keyed_map() {
+        let mut state = base();
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "旧名", "method": "GET", "url": "https://example.test/old" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::SetUrl("https://example.test/new".into())));
+        let rev_id = state.snapshot["revisions"]["r1"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(3, state, Intent::RevisionOp(json!({ "op": "compare", "id": rev_id }))));
+        assert_eq!(state.modal, "revision-diff");
+        assert_eq!(state.revision_diff.as_ref().unwrap()["current"]["url"], "https://example.test/new");
+        state = smol::block_on(apply(4, state, Intent::RevisionOp(json!({ "op": "restore", "id": rev_id }))));
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["url"], "https://example.test/old");
+        assert_eq!(state.draft["url"], "https://example.test/old");
+        state = smol::block_on(apply(5, state, Intent::RevisionOp(json!({ "op": "delete", "id": rev_id }))));
+        assert_eq!(state.snapshot["revisions"]["r1"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
     fn save_request_updates_collection_and_records_revision() {
         let mut state = base();
         state.snapshot = json!({
@@ -4449,8 +4682,8 @@ mod p0_tests {
         state = smol::block_on(apply(4, state, Intent::SaveRequest));
         assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "新名");
         assert_eq!(state.snapshot["collections"][0]["items"][0]["url"], "https://example.test/new");
-        assert_eq!(state.snapshot["revisions"].as_array().map(Vec::len), Some(1));
-        assert_eq!(state.snapshot["revisions"][0]["snapshot"]["name"], "旧名");
+        assert_eq!(state.snapshot["revisions"]["r1"].as_array().map(Vec::len), Some(1));
+        assert_eq!(state.snapshot["revisions"]["r1"][0]["snapshot"]["name"], "旧名");
         assert!(!state.tabs[0].dirty);
     }
 
