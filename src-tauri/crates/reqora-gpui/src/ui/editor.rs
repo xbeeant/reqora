@@ -16,8 +16,8 @@ use super::widgets::{
 use super::Cx;
 
 const BODY_TYPES: [(&str, &str); 7] = [
-    ("none", "无"), ("json", "JSON"), ("raw", "Raw"), ("form-urlencoded", "Form URL"),
-    ("form-data", "Form Data"), ("binary", "Binary"), ("graphql", "GraphQL"),
+    ("none", "无"), ("json", "JSON"), ("raw", "Raw"), ("formUrlEncoded", "Form URL"),
+    ("formData", "Form Data"), ("binary", "Binary"), ("graphql", "GraphQL"),
 ];
 const AUTH_TYPES: [(&str, &str); 6] = [
     ("none", "无"), ("inherit", "继承集合"), ("bearer", "Bearer"), ("basic", "Basic"),
@@ -26,10 +26,14 @@ const AUTH_TYPES: [(&str, &str); 6] = [
 const PROTOCOLS: [(&str, &str); 5] = [
     ("http", "HTTP"), ("ws", "WebSocket"), ("mqtt", "MQTT"), ("soap", "SOAP"), ("grpc", "gRPC"),
 ];
-const HTTP_VERSIONS: [(&str, &str); 3] = [("auto", "自动"), ("http1.1", "HTTP/1.1"), ("http2", "HTTP/2")];
+const HTTP_VERSIONS: [(&str, &str); 4] = [("auto", "自动"), ("http1", "HTTP/1.1"), ("http2", "HTTP/2"), ("http3", "HTTP/3")];
 
 fn body_type(draft: &Value) -> String {
-    draft.get("body").and_then(|b| b.get("type")).and_then(Value::as_str).unwrap_or("none").to_string()
+    match draft.get("body").and_then(|b| b.get("type")).and_then(Value::as_str).unwrap_or("none") {
+        "form-urlencoded" => "formUrlEncoded".into(),
+        "form-data" => "formData".into(),
+        other => other.to_string(),
+    }
 }
 
 fn auth_type(draft: &Value) -> String {
@@ -372,13 +376,13 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                             .child(label(if kind == "json" { "application/json · 支持 {{变量}}；发送后响应按 JSON 树展示" } else { "原始文本 · 由 reqora-core 原样发送" }, 10., p.ink_faint))
                             .child(div().ml_auto().child(button(cx, "body-format-hint", "JSON 模板", || Intent::ApplyTemplate("json".into())))));
                 }
-                "form-urlencoded" | "form-data" => {
+                "formUrlEncoded" | "formData" => {
                     let items = body.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
                     let mut table = div().flex().flex_col().gap(px(4.));
                     table = table.child(
                         div().flex().items_center().gap(px(8.)).px(px(4.)).py(px(4.)).border_b_1().border_color(p.border)
-                            .child(div().flex_1().child(label(if kind == "form-data" { "字段名" } else { "键" }, 10., p.ink_faint)))
-                            .child(div().flex_1().child(label(if kind == "form-data" { "值 / 文件" } else { "值" }, 10., p.ink_faint)))
+                            .child(div().flex_1().child(label(if kind == "formData" { "字段名" } else { "键" }, 10., p.ink_faint)))
+                            .child(div().flex_1().child(label(if kind == "formData" { "值 / 文件" } else { "值" }, 10., p.ink_faint)))
                             .child(div().w(px(26.))),
                     );
                     for row in &items {
@@ -401,7 +405,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                     let add_kind = kind.clone();
                     col = col.child(table).child(div().flex().items_center().gap(px(6.))
                         .child(button(cx, "body-add-item", "+ 新增字段", move || Intent::AddRow("body".into(), add_kind.clone())))
-                        .child(label(if kind == "form-data" { "multipart/form-data · 文件字段以本地路径/内容送入 core" } else { "application/x-www-form-urlencoded" }, 10., p.ink_faint)));
+                        .child(label(if kind == "formData" { "multipart/form-data · 文件字段以本地路径/内容送入 core" } else { "application/x-www-form-urlencoded" }, 10., p.ink_faint)));
                 }
                 "graphql" => {
                     col = col.child(label("查询（Query / Mutation）", 10.5, p.ink_soft))

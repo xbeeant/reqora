@@ -6,7 +6,7 @@
 
 - `src-tauri/crates/reqora-core` 是桌面端与 sidecar 共用的请求引擎：变量解析、鉴权、代理、TLS、重定向、Cookie Jar、分段计时、响应解码。
 - `reqora-send` sidecar 通过 NDJSON 调用同一 crate，不存在第二套发送逻辑。
-- `src/lib/wireSpec.ts` 是 `RequestSpec` 的唯一构造出口，桌面 / CLI / MCP 共用。
+- `src/lib/wireSpec.ts` 是 Web / CLI / MCP 的 `RequestSpec` 构造出口（桌面 Tauri 与 sidecar 共用）；GPUI 桌面端使用 `src-tauri/crates/reqora-gpui/src/engine.rs::spec_from_draft` 作为唯一 Rust 构造器，语义镜像 `wireSpec.ts`，双端共同断言 `test/fixtures/dual/wire-spec-vectors.json`（TS：`test/dualImplementation.test.mjs`，Rust：`wire_spec_golden_vectors_match_typescript`）。
 - `src/lib/wireContract.gen.ts` 由 Rust 模型生成，`contract:check` 校验漂移。
 
 ## 镜像实现（双份语义，需对称约束）
@@ -18,6 +18,7 @@
 | 模板变量解析 | `src/lib/template.ts` | `reqora-core/src/service/template.rs` | 共享 golden vectors，见 `test/dualImplementation.test.mjs` 与 `template.rs` 的 `shared_golden_vectors_match_typescript` |
 | 动态变量 | `src/lib/dynamic.ts` | `reqora-core/src/service/dynamic.rs`（复用 mock 生成器） | token 集合由 `dynamicPostman.ts` 目录约束；随机值天然独立，不做逐值比对 |
 | 请求预处理 | `src/lib/resolveRequest.ts` | `reqora-core/src/service/http.rs` | 行为镜像，改动需双侧评审 |
+| Wire Spec 构造 | `src/lib/wireSpec.ts::toWireSpec` | `reqora-gpui/src/engine.rs::spec_from_draft`（GPUI 桌面端） | 共享 golden vectors `test/fixtures/dual/wire-spec-vectors.json`，TS 与 Rust 测试同时断言 |
 | SigV4 签名 | `src/lib/authProviders.ts` | `reqora-core/src/service/auth.rs` | 行为镜像，改动需双侧评审 |
 
 **规则**：修改上表任一实现时，必须同步检查对侧；能写成 golden vector 的优先写入 `test/fixtures/dual/`，让两侧测试同时读取同一份期望。只在注释里写 "mirrored / keep in sync" 不算约束。

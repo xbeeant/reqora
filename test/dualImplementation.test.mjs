@@ -16,9 +16,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { missingVariables, substitute } from "../src/lib/template.ts";
+import { toWireSpec } from "../src/lib/wireSpec.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VECTORS = path.join(ROOT, "test/fixtures/dual/template-vectors.json");
+const WIRE_VECTORS = path.join(ROOT, "test/fixtures/dual/wire-spec-vectors.json");
 
 function loadVectors() {
   const doc = JSON.parse(fs.readFileSync(VECTORS, "utf8"));
@@ -42,6 +44,21 @@ test("模板解析与 Rust 实现共享 golden vectors", () => {
       [...missing].sort(),
       [...c.missing].sort(),
       `missingVariables：${c.name}`,
+    );
+  }
+});
+
+test("wire spec 与 Rust 单构造器共享 golden vectors", () => {
+  const doc = JSON.parse(fs.readFileSync(WIRE_VECTORS, "utf8"));
+  assert.ok(Array.isArray(doc.cases) && doc.cases.length > 0, "wire vector 文件必须含 cases[]");
+  for (const c of doc.cases) {
+    const actual = JSON.parse(JSON.stringify(
+      toWireSpec(c.draft, { variables: c.variables ?? {}, settings: c.settings ?? {} }),
+    ));
+    assert.deepEqual(
+      actual,
+      c.expected,
+      `toWireSpec：${c.name}`,
     );
   }
 });

@@ -116,7 +116,7 @@ pub fn settings_body(cx: &Cx<'_>) -> Div {
 fn request_tab(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     div().flex().flex_col().gap(px(8.))
-        .child(setting_row(cx, "请求超时 (秒)", "timeoutSecs", "1-600，单请求可在编辑器设置覆盖", "30"))
+        .child(setting_row(cx, "请求超时 (秒)", "timeoutSecs", "1-300，单请求可在编辑器设置覆盖", "30"))
         .child(setting_row(cx, "代理 URL", "proxyUrl", "留空直连；支持 http:// 与 socks5://", "代理地址"))
         .child(toggle_setting(cx, "跟随重定向", "关闭后 3xx 直接作为响应返回", "followRedirects", setting_bool(cx, "followRedirects", true)))
         .child(toggle_setting(cx, "校验 TLS 证书", "仅调试自签证书时关闭", "verifyTls", setting_bool(cx, "verifyTls", true)))

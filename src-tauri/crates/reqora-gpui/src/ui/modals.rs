@@ -1064,7 +1064,7 @@ fn code_template_body(cx: &Cx<'_>) -> Div {
     let templates: [(&str, &str, &str); 8] = [
         ("auth-bearer", "Bearer 鉴权", "写入 auth.type=bearer 与 {{token}}"),
         ("json", "JSON 请求体", "写入 application/json 示例体"),
-        ("form", "表单请求体", "写入 form-urlencoded 示例行"),
+        ("form", "表单请求体", "写入 formUrlEncoded 示例行"),
         ("pre-script", "前置脚本片段", "在 preScript 追加注释片段"),
         ("assertion", "状态码断言", "新增 status == 200 断言"),
         ("soap", "SOAP 信封", "切换 protocol=soap 并写入信封"),

@@ -627,12 +627,12 @@ pub fn draft_to_curl(draft: &Value) -> String {
             parts.push("-H 'Content-Type: application/json'".into());
             parts.push(format!("-d '{}'", payload.to_string().replace('\'', "'\\''")));
         }
-        "form-urlencoded" | "form-data" => {
+        "formUrlEncoded" | "formData" | "form-urlencoded" | "form-data" => {
             for row in body.get("items").and_then(Value::as_array).into_iter().flatten() {
                 let key = row.get("key").and_then(Value::as_str).unwrap_or("");
                 let value = row.get("value").and_then(Value::as_str).unwrap_or("");
                 if key.is_empty() { continue; }
-                if kind == "form-data" {
+                if kind == "formData" || kind == "form-data" {
                     parts.push(format!("-F '{}'", format!("{key}={value}").replace('\'', "'\\''")));
                 } else {
                     parts.push("--data-urlencode".into());

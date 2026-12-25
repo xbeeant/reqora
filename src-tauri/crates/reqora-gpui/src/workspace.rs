@@ -174,7 +174,6 @@ fn default_draft(id: &str, name: &str, method: &str) -> Value {
         "method": method,
         "url": "",
         "protocol": "http",
-        "httpVersion": "auto",
         "headers": [],
         "query": [],
         "body": { "type": "none" },
@@ -539,7 +538,7 @@ fn ensure_arrays(snapshot: &mut Value) {
         if !settings_ok {
             obj.insert("settings".into(), json!({
                 "timeoutSecs": 30, "followRedirects": true, "verifyTls": true,
-                "useCookies": true, "httpVersion": "auto", "aiModel": "",
+                "manageCookies": true, "httpVersion": "auto", "aiModel": "",
             }));
         }
     }
@@ -577,7 +576,10 @@ fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
     });
     if let Some(env) = active {
         for row in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
-            let key = row.get("key").and_then(Value::as_str).unwrap_or_default();
+            if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                continue;
+            }
+            let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
             let value = row.get("value").and_then(Value::as_str).unwrap_or_default();
             if !key.is_empty() {
                 vars.insert(key.to_string(), value.to_string());
@@ -1185,28 +1187,6 @@ fn record_history(
     }
 }
 
-fn effective_soap_draft(draft: &Value) -> Value {
-    let mut sendable = draft.clone();
-    let action = draft.get("soap").and_then(|s| s.get("soapAction")).and_then(Value::as_str).unwrap_or_default().to_string();
-    let envelope = draft.get("soap").and_then(|s| s.get("envelope")).and_then(Value::as_str).unwrap_or_default().to_string();
-    if let Some(obj) = sendable.as_object_mut() {
-        obj.insert("method".into(), json!("POST"));
-        let headers = obj.entry("headers").or_insert_with(|| json!([]));
-        if let Some(rows) = headers.as_array_mut() {
-            rows.retain(|row| {
-                let key = row.get("key").and_then(Value::as_str).unwrap_or_default();
-                !key.eq_ignore_ascii_case("content-type") && !key.eq_ignore_ascii_case("soapaction")
-            });
-            rows.push(json!({ "id": "soap-ct", "key": "Content-Type", "value": "text/xml; charset=utf-8", "enabled": true }));
-            if !action.is_empty() {
-                rows.push(json!({ "id": "soap-action", "key": "SOAPAction", "value": format!("\"{action}\""), "enabled": true }));
-            }
-        }
-        obj.insert("body".into(), json!({ "type": "raw", "content": envelope, "contentType": "text/xml" }));
-    }
-    sendable
-}
-
 fn collection_auth_for_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value {
     let auth_type = draft.get("auth").and_then(|a| a.get("type")).and_then(Value::as_str).unwrap_or("none");
     if auth_type != "none" && auth_type != "inherit" {
@@ -1231,10 +1211,43 @@ fn collection_auth_for_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value 
     }
 }
 
+/// Merge request-level settings overrides (GPUI editor settings tab) into the
+/// workspace settings view read by the single wire builder. Only fields the
+/// draft explicitly carries override global settings.
+fn request_settings(draft: &Value, settings: &Value) -> Value {
+    let mut merged = settings.clone();
+    if !merged.is_object() {
+        merged = json!({});
+    }
+    if let Some(obj) = merged.as_object_mut() {
+        if let Some(value) = draft.get("timeoutSecs").and_then(Value::as_u64) {
+            obj.insert("timeoutSecs".into(), json!(value));
+        }
+        for key in ["followRedirects", "verifyTls"] {
+            if let Some(value) = draft.get(key).and_then(Value::as_bool) {
+                obj.insert(key.into(), json!(value));
+            }
+        }
+        if let Some(proxy) = draft.get("proxyUrl").and_then(Value::as_str).map(str::trim).filter(|proxy| !proxy.is_empty()) {
+            obj.insert("proxyUrl".into(), json!(proxy));
+        }
+        if let Some(value) = draft.get("useCookies").and_then(Value::as_bool) {
+            obj.insert("manageCookies".into(), json!(value));
+        }
+    }
+    merged
+}
+
 async fn send_http_draft(state: &mut WorkspaceSnapshot, draft: Value, expected_status: Option<u16>) -> Value {
-    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let variables = env_variables(state);
     let effective = collection_auth_for_draft(state, &draft);
-    let mut response = crate::engine::send_draft_cancellable(&effective, &settings).await;
+    let settings = request_settings(&effective, &base_settings);
+    let mut response = crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await;
+    if response.get("errorCode").and_then(Value::as_str) == Some("invalid_input") {
+        let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求参数校验失败");
+        state.error = Some(format!("无法发送: {message}"));
+    }
     truncate_body(&mut response);
     attach_assertions(&mut response, &draft, expected_status);
     let method = effective.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
@@ -1302,15 +1315,17 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
             run_protocol(state, "grpc-invoke", &payload).await;
         }
         _ => {
-            let sendable = if protocol == "soap" { effective_soap_draft(&draft) } else { draft.clone() };
-            let response = send_http_draft(state, sendable, None).await;
+            let response = send_http_draft(state, draft.clone(), None).await;
             let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
             let bytes = response.get("size").and_then(Value::as_u64).unwrap_or(0);
             push_log(state, format!("响应 {status} · {} B", bytes));
             let subject = draft.get("id").and_then(Value::as_str).map(str::to_string);
             let expected = None;
             record_history(state, "api", subject.as_deref(), &name, &method, &url, Some(&response), expected);
-            if status != 0 {
+            if let Some(code) = response.get("errorCode").and_then(Value::as_str) {
+                let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求失败");
+                toast(state, "warn", format!("{code}: {message}"));
+            } else if status != 0 {
                 toast(state, if response.get("ok").and_then(Value::as_bool).unwrap_or(false) { "ok" } else { "warn" }, format!("{method} {} → {status}", crate::redact::redact_free_text(&url)));
             }
         }
@@ -1374,9 +1389,14 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
         }
         "soap-send" => {
             let draft = payload.get("draft").cloned().unwrap_or_else(|| state.draft.clone());
-            let sendable = effective_soap_draft(&draft);
-            let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
-            let mut response = crate::engine::send_draft_cancellable(&sendable, &settings).await;
+            let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+            let settings = request_settings(&draft, &base_settings);
+            let variables = env_variables(state);
+            let mut response = crate::engine::send_draft_cancellable_with_variables(&draft, &settings, &variables).await;
+            if response.get("errorCode").and_then(Value::as_str) == Some("invalid_input") {
+                let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求参数校验失败");
+                state.error = Some(format!("无法发送: {message}"));
+            }
             truncate_body(&mut response);
             attach_assertions(&mut response, &draft, None);
             let method = "POST";
@@ -2881,18 +2901,23 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
     if !settings.is_object() {
         *settings = json!({});
     }
+    let mut validation_error: Option<String> = None;
     let Some(obj) = settings.as_object_mut() else { return };
     if key == "timeoutSecs" {
         let current = obj.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30);
         if absolute {
-            match value.trim().parse::<u64>() {
-                Ok(next) => { obj.insert("timeoutSecs".into(), json!(next.clamp(1, 600))); }
-                Err(_) => { obj.insert("timeoutSecs".into(), json!(value)); }
+            match value.trim().parse::<i64>() {
+                Ok(next) => { obj.insert("timeoutSecs".into(), json!(next.clamp(1, 300))); }
+                Err(_) => validation_error = Some("超时时间必须是 1–300 的整数秒".into()),
             }
         } else {
-            let delta = value.trim().parse::<i64>().unwrap_or(5);
-            let next = (current as i64 + delta).clamp(1, 600) as u64;
-            obj.insert("timeoutSecs".into(), json!(next));
+            match value.trim().parse::<i64>() {
+                Ok(delta) => {
+                    let next = current.saturating_add_signed(delta).clamp(1, 300);
+                    obj.insert("timeoutSecs".into(), json!(next));
+                }
+                Err(_) => validation_error = Some("超时时间增量必须是整数秒".into()),
+            }
         }
     } else if bool_keys.contains(&key) {
         let parsed = matches!(value.trim(), "true" | "1" | "on");
@@ -2908,6 +2933,9 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
         }
     } else {
         obj.insert(key.into(), json!(value));
+    }
+    if let Some(message) = validation_error {
+        state.error = Some(message);
     }
 }
 
@@ -3100,7 +3128,7 @@ fn apply_template(state: &mut WorkspaceSnapshot, template: &str) {
             "JSON 请求体模板已写入当前请求"
         }
         "form" => {
-            draft["body"] = json!({ "type": "form-urlencoded", "items": [
+            draft["body"] = json!({ "type": "formUrlEncoded", "items": [
                 { "id": "tpl-form-1", "key": "field", "value": "value", "enabled": true }
             ] });
             "表单请求体模板已写入当前请求"
@@ -3278,9 +3306,11 @@ fn apply_ai_text(state: &mut WorkspaceSnapshot, text: &str) {
 async fn apply_benchmark(state: &mut WorkspaceSnapshot, payload: &Value) {
     let total = payload.get("total").and_then(Value::as_u64).unwrap_or(10) as usize;
     let concurrency = payload.get("concurrency").and_then(Value::as_u64).unwrap_or(2) as usize;
-    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
     let draft = state.draft.clone();
-    match crate::engine::benchmark_run(&draft, &settings, total, concurrency).await {
+    let settings = request_settings(&draft, &base_settings);
+    let variables = env_variables(state);
+    match crate::engine::benchmark_run_with_variables(&draft, &settings, &variables, total, concurrency).await {
         Ok(report) => {
             state.bench_result = Some(report.clone());
             let name = draft.get("name").and_then(Value::as_str).unwrap_or("压测");
@@ -3457,8 +3487,13 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::SendRequest(spec) => {
             let spec = *spec;
             let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+            let variables = env_variables(&state);
             state.is_sending = true;
-            let mut response = crate::engine::send_wire_cancellable(&spec, &settings).await;
+            let mut response = crate::engine::send_wire_cancellable_with_variables(&spec, &settings, &variables).await;
+            if response.get("errorCode").and_then(Value::as_str) == Some("invalid_input") {
+                let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求参数校验失败");
+                state.error = Some(format!("无法发送: {message}"));
+            }
             attach_assertions(&mut response, &state.draft, None);
             log_response(&mut state, &spec.method, &spec.url, &response);
             state.response = Some(response.clone());
@@ -3779,13 +3814,23 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             let (key, new_row) = match (target.as_str(), kind.as_str()) {
                 ("headers", _) => ("headers", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
                 ("query", _) => ("query", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
-                ("body", "form-urlencoded") | ("body", "form-data") => {
+                ("body", "formUrlEncoded") | ("body", "form-urlencoded") => {
+                    ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
+                }
+                ("body", "formData") | ("body", "form-data") => {
                     ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
                 }
                 ("assertions", _) => ("assertions", json!({ "id": format!("row-{generation}"), "expression": "status == 200", "enabled": true })),
                 _ => return state,
             };
             let mut draft = state.draft.clone();
+            if target == "body" {
+                let canonical = if kind == "formData" || kind == "form-data" { "formData" } else { "formUrlEncoded" };
+                let body = field_mut(&mut draft, "body", || json!({ "type": canonical }));
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("type".into(), Value::String(canonical.into()));
+                }
+            }
             set_draft_array_item(&mut draft, key, new_row);
             commit_draft(&mut state, draft);
         }
@@ -4287,13 +4332,21 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
             *current = json!({});
         }
         if let Some(obj) = current.as_object_mut() {
-            let converted = match value.as_str() {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
-                _ if *last == "port" || *last == "qos" || *last == "timeoutSecs" => {
-                    value.trim().parse::<u64>().map(|n| Value::Number(n.into())).unwrap_or(Value::String(value))
-                }
-                _ => Value::String(value),
+            // Only known boolean/number leaves are coerced; credential and
+            // script fields keep literal strings like `"true"`/`"false"`.
+            let leaf = path.rsplit('.').next().unwrap_or(*last);
+            let bool_leaf = matches!(
+                leaf,
+                "followRedirects" | "verifyTls" | "useCookies" | "wsSecurity" | "useTls"
+                    | "retain" | "cleanSession" | "insecure" | "skipTlsVerify"
+            );
+            let number_leaf = matches!(leaf, "port" | "qos" | "timeoutSecs" | "expiresIn" | "maxRedirects");
+            let converted = if bool_leaf && matches!(value.as_str(), "true" | "false") {
+                Value::Bool(value == "true")
+            } else if number_leaf {
+                value.trim().parse::<u64>().map(|n| Value::Number(n.into())).unwrap_or(Value::String(value))
+            } else {
+                Value::String(value)
             };
             obj.insert((*last).to_string(), converted);
         }
@@ -4481,8 +4534,8 @@ mod phase3_tests {
     #[test]
     fn body_items_assertions_and_env_variables_round_trip() {
         let mut state = base();
-        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "form-data".into())));
-        state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "form-data".into())));
+        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "formData".into())));
+        state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "formData".into())));
         assert_eq!(state.draft["body"]["items"].as_array().map(Vec::len), Some(1));
         let body_id = state.draft["body"]["items"][0]["id"].as_str().unwrap().to_string();
         state = smol::block_on(apply(3, state, Intent::SetRowField("body".into(), body_id.clone(), "key".into(), "file".into())));
@@ -4715,14 +4768,14 @@ mod p0_tests {
     #[test]
     fn workflow_1_2_3_send_editable_body_fields_and_cancel_intent() {
         let mut state = base();
-        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "form-urlencoded".into())));
-        state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "form-urlencoded".into())));
+        state = smol::block_on(apply(1, state, Intent::SetDraftField("body.type".into(), "formUrlEncoded".into())));
+        state = smol::block_on(apply(2, state, Intent::AddRow("body".into(), "formUrlEncoded".into())));
         let row_id = state.draft["body"]["items"][0]["id"].as_str().unwrap().to_string();
         state = smol::block_on(apply(3, state, Intent::SetRowField("body".into(), row_id.clone(), "key".into(), "k".into())));
         state = smol::block_on(apply(4, state, Intent::SetRowField("body".into(), row_id, "value".into(), "v".into())));
         assert_eq!(state.draft["body"]["items"][0]["value"], "v");
         state = smol::block_on(apply(5, state, Intent::SetBodyContent("{\"x\":1}".into())));
-        assert_eq!(state.draft["body"]["type"], "form-urlencoded");
+        assert_eq!(state.draft["body"]["type"], "formUrlEncoded");
         assert_eq!(state.draft["body"]["content"], "{\"x\":1}");
         let new_state = smol::block_on(apply(6, state, Intent::CancelSend("".into())));
         assert!(!new_state.is_sending);
@@ -4932,5 +4985,63 @@ mod p0_tests {
         let draft = draft_from_request(&request);
         assert_eq!(draft["method"], "POST");
         assert_eq!(draft["url"], "https://example.test/x");
+    }
+
+    #[test]
+    fn settings_timeout_bounds_and_typed_draft_fields_keep_strings() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::UpdateSettings("set:timeoutSecs".into(), "9999".into())));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 300);
+        state = smol::block_on(apply(2, state, Intent::UpdateSettings("set:timeoutSecs".into(), "0".into())));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 1);
+        state = smol::block_on(apply(3, state, Intent::UpdateSettings("set:timeoutSecs".into(), "not-a-number".into())));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 1);
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("超时时间")));
+        state = smol::block_on(apply(4, state, Intent::UpdateSettings("timeoutSecs".into(), "999999999999999999999".into())));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 1);
+
+        state = smol::block_on(apply(5, state, Intent::SetDraftField("auth.token".into(), "true".into())));
+        assert_eq!(state.draft["auth"]["token"], "true");
+        state = smol::block_on(apply(6, state, Intent::SetDraftField("preScript".into(), "false".into())));
+        assert_eq!(state.draft["preScript"], "false");
+        state = smol::block_on(apply(7, state, Intent::SetDraftField("mqtt.port".into(), "1884".into())));
+        assert_eq!(state.draft["mqtt"]["port"], 1884);
+        state = smol::block_on(apply(8, state, Intent::SetDraftField("soap.wsSecurity".into(), "true".into())));
+        assert_eq!(state.draft["soap"]["wsSecurity"], true);
+        state = smol::block_on(apply(9, state, Intent::SetDraftField("mqtt.retain".into(), "false".into())));
+        assert_eq!(state.draft["mqtt"]["retain"], false);
+    }
+
+    #[test]
+    fn request_settings_merge_and_env_variables_skip_disabled_rows() {
+        let settings = json!({
+            "timeoutSecs": 30, "followRedirects": true, "verifyTls": true,
+            "manageCookies": true, "proxyUrl": "http://global.test:8080", "httpVersion": "auto",
+        });
+        let draft = json!({
+            "timeoutSecs": 12, "followRedirects": false, "verifyTls": false,
+            "useCookies": false, "proxyUrl": "  http://local.test:9090  ",
+        });
+        let merged = request_settings(&draft, &settings);
+        assert_eq!(merged["timeoutSecs"], 12);
+        assert_eq!(merged["followRedirects"], false);
+        assert_eq!(merged["verifyTls"], false);
+        assert_eq!(merged["manageCookies"], false);
+        assert_eq!(merged["proxyUrl"], "http://local.test:9090");
+
+        let mut state = base();
+        state.snapshot["environments"] = json!([{
+            "id": "env-1", "name": "dev",
+            "variables": [
+                { "id": "v1", "key": " base ", "value": "https://api.test", "enabled": true },
+                { "id": "v2", "key": "off", "value": "x", "enabled": false },
+                { "id": "v3", "key": "secret", "value": "s3", "enabled": true, "secret": true },
+            ],
+        }]);
+        state.snapshot["activeEnvironmentId"] = json!("env-1");
+        let vars = env_variables(&state);
+        assert_eq!(vars.get("base").map(String::as_str), Some("https://api.test"));
+        assert_eq!(vars.get("secret").map(String::as_str), Some("s3"));
+        assert!(!vars.contains_key("off"));
     }
 }
