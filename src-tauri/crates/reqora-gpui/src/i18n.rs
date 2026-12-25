@@ -374,8 +374,8 @@ mod tests {
         );
         assert_eq!(localize_text("备份并覆盖"), "Back up and overwrite");
         assert_eq!(
-            localize_text("云端 / Git 自动同步间隔设置；当前无对应后端，仅保存配置；本机外部写入监听固定 2 秒 + 窗口聚焦"),
-            "Cloud / Git auto-sync interval setting; no backend is available yet, so only the value is saved. Local external-write watching always runs every 2 seconds and on window focus"
+            localize_text("仅保存配置；当前 GPUI 提供手动 Git 同步与外部写入监听（2 秒 + 聚焦），不伪造后台定时或云端同步"),
+            "Saved as configuration only; GPUI currently offers manual Git sync and external-write watching (2s + focus), without faking background timers or cloud sync"
         );
         assert_eq!(localize_text("https://api.test"), "https://api.test");
         assert_eq!(localize_text("自定义项目名"), "自定义项目名");
