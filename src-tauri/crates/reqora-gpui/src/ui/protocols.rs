@@ -305,9 +305,9 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
         .child(div().flex().items_center().gap(px(6.))
             .child(div().w(px(170.)).child(field(cx, "modal:mcp.tool", "工具名")))
             .child(div().ml_auto().child(button(cx, "proto-mcp-call", "调用工具", move || {
-                let parsed_args: Value = serde_json::from_str(&args).unwrap_or_else(|_| json!({}));
                 Intent::ProtocolOp(json!({
-                    "op": "mcp-call", "name": name_for_call.clone(), "tool": tool.clone(), "arguments": parsed_args,
+                    "op": "mcp-call", "name": name_for_call.clone(), "tool": tool.clone(),
+                    "argumentsText": args.clone(),
                 }))
             }))))
         .child(label("工具参数 JSON", 10., p.ink_soft))

@@ -354,8 +354,24 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             // monotonic generation ordering.
             let shared2 = shared.clone();
             let base = previous.clone();
+            let cancellable = matches!(
+                &task.intent,
+                Intent::SendRequest(_) | Intent::SendCurrent | Intent::SendCurrentDownload
+            );
+            let cancel_token = cancellable.then(crate::engine::arm_cancel_scope);
             tokio::spawn(async move {
-                let result = apply(task.generation, previous, task.intent).await;
+                let result = match cancel_token {
+                    Some(token) => {
+                        let scoped = token.clone();
+                        let value = crate::engine::with_cancel_scope(
+                            scoped,
+                            apply(task.generation, previous, task.intent),
+                        ).await;
+                        crate::engine::clear_cancel_scope(&token);
+                        value
+                    }
+                    None => apply(task.generation, previous, task.intent).await,
+                };
                 let (lock, condvar) = &*shared2;
                 {
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -783,12 +799,44 @@ fn activate_tab(state: &mut WorkspaceSnapshot, id: &str, fallback: Value) {
     recompute_preview(state);
 }
 
+fn find_request_in_items<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
+    for item in items {
+        if item.get("id").and_then(Value::as_str) == Some(id) {
+            return Some(item);
+        }
+        for key in ["items", "children", "folders"] {
+            if let Some(nested) = item.get(key).and_then(Value::as_array)
+                && let Some(found) = find_request_in_items(nested, id) {
+                    return Some(found);
+                }
+        }
+    }
+    None
+}
+
 fn find_request<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
-    snapshot.get("collections")?.as_array()?.iter().find_map(|collection| {
-        collection.get("items")?.as_array()?.iter().find(|item| {
-            item.get("id").and_then(Value::as_str) == Some(id)
-        })
-    })
+    for collection in snapshot.get("collections")?.as_array()? {
+        if let Some(items) = collection.get("items").and_then(Value::as_array)
+            && let Some(found) = find_request_in_items(items, id) {
+                return Some(found);
+            }
+    }
+    None
+}
+
+/// Resolve a request id against persisted collection items first, then open
+/// draft tabs, so selecting or saving a draft tab works before it hits disk.
+fn resolve_request(state: &WorkspaceSnapshot, id: &str) -> Option<Value> {
+    if let Some(request) = find_request(&state.snapshot, id) {
+        return Some(request.clone());
+    }
+    if let Some(draft) = state.tab_drafts.get(id) {
+        return Some(draft.clone());
+    }
+    if state.draft.get("id").and_then(Value::as_str) == Some(id) {
+        return Some(state.draft.clone());
+    }
+    None
 }
 
 /// Request item projection written into collections.
@@ -1380,8 +1428,17 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
         "mcp-call" => {
             let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
             let tool = payload.get("tool").and_then(Value::as_str).unwrap_or_default();
-            let args = payload.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            crate::engine::mcp_call(name, tool, args).await.map_err(|error| crate::engine::sanitize_message(&error))
+            let args = match payload.get("argumentsText").and_then(Value::as_str) {
+                Some(text) => serde_json::from_str::<Value>(text)
+                    .map_err(|error| format!("MCP 工具参数不是合法 JSON: {error}")),
+                None => Ok(payload.get("arguments").cloned().unwrap_or_else(|| json!({}))),
+            };
+            match args {
+                Ok(args) => crate::engine::mcp_call(name, tool, args)
+                    .await
+                    .map_err(|error| crate::engine::sanitize_message(&error)),
+                Err(error) => Err(error),
+            }
         }
         "mcp-disconnect" => {
             let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -1416,6 +1473,8 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
         Err(error) => {
             state.protocol_result = Some(json!({ "ok": false, "kind": kind, "error": error }));
             push_log(state, format!("协议操作失败: {kind} — {error}"));
+            state.error = Some(format!("协议操作失败: {kind} — {error}"));
+            toast(state, "warn", format!("{kind} 失败"));
         }
     }
     drain_events(state);
@@ -3534,6 +3593,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state_toast_and_log(&mut state, "ok", format!("已取消冻结标签页 {id}"));
         }
         Intent::CancelSend(_) => {
+            // The queue may process `CancelSend` before the spawned send future
+            // is first polled; arm/notify the active token again here so
+            // cancellation cannot be lost to scheduling order.
+            crate::engine::cancel_current();
             state.is_sending = false;
             push_log(&mut state, "请求已取消");
             toast(&mut state, "warn", "已取消当前请求");
@@ -3563,7 +3626,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 Err(error) => state.error = Some(error),
             }
         }
-        Intent::Search | Intent::NewTab => {}
+        Intent::Search => {
+            state.modal = "search".into();
+        }
         Intent::CloseActiveTab => {
             if let Some(active) = state.active_tab.clone() {
                 close_tab(&mut state, &active, false);
@@ -3628,10 +3693,15 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::DismissToast => { state.toast = None; }
         Intent::SetSearchQuery(query) => {
             state.search_query = query;
-            state.modal_fields.insert("modal.search".into(), state.search_query.clone());
+            state.modal_fields.insert("search.input".into(), state.search_query.clone());
         }
         Intent::SetModalField(key, value) => {
-            state.modal_fields.insert(key, value);
+            state.modal_fields.insert(key.clone(), value.clone());
+            match key.as_str() {
+                "search.input" => state.search_query = value,
+                "import.text" => state.export_text.clear(),
+                _ => {}
+            }
         }
         Intent::SetFindQuery(query) => { state.find_query = query; }
         Intent::SetMethod(method) => {
@@ -3666,7 +3736,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             modify_draft(&mut state, |draft| { draft["method"] = json!(next); });
         }
         Intent::SelectRequest(id) => {
-            if let Some(request) = find_request(&state.snapshot, &id).cloned() {
+            if let Some(request) = resolve_request(&state, &id) {
                 let name = request.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
                 let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
                 stash_active_draft(&mut state);
@@ -3704,7 +3774,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.modal.clear();
             state.view = "apis".into();
         }
-        Intent::NewRequest => {
+        Intent::NewRequest | Intent::NewTab => {
             ensure_arrays(&mut state.snapshot);
             let id = format!("req-new-{generation}");
             let name = unique_request_name(&state);
@@ -4262,7 +4332,9 @@ fn close_tab(state: &mut WorkspaceSnapshot, id: &str, force: bool) {
         state.active_tab = next.clone();
         match next {
             Some(next_id) => {
-                let draft = state.tab_drafts.get(&next_id).cloned().unwrap_or_else(|| default_draft("", "未命名请求", "GET"));
+                let draft = state.tab_drafts.get(&next_id).cloned()
+                    .or_else(|| find_request(&state.snapshot, &next_id).map(draft_from_request))
+                    .unwrap_or_else(|| default_draft("", "未命名请求", "GET"));
                 state.draft = draft;
             }
             None => {
@@ -5043,5 +5115,134 @@ mod p0_tests {
         assert_eq!(vars.get("base").map(String::as_str), Some("https://api.test"));
         assert_eq!(vars.get("secret").map(String::as_str), Some("s3"));
         assert!(!vars.contains_key("off"));
+    }
+
+    #[test]
+    fn search_and_new_tab_intents_are_real_transitions() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::Search));
+        assert_eq!(state.modal, "search");
+        state = smol::block_on(apply(2, state, Intent::NewTab));
+        assert_eq!(state.tabs.len(), 1);
+        let first_name = state.draft["name"].as_str().unwrap_or_default().to_string();
+        assert!(!first_name.is_empty());
+        state = smol::block_on(apply(3, state, Intent::NewTab));
+        assert_eq!(state.tabs.len(), 2);
+        let second_name = state.draft["name"].as_str().unwrap_or_default().to_string();
+        assert_ne!(first_name, second_name);
+        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn find_request_scans_nested_folders_and_selects_open_draft_tabs() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{
+                "id": "c1", "name": "集合",
+                "items": [{
+                    "id": "folder-1", "name": "用户", "children": [{
+                        "id": "nested-req", "name": "嵌套接口", "method": "POST",
+                        "url": "https://nested.example.test", "headers": []
+                    }]
+                }]
+            }],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("nested-req".into())));
+        assert_eq!(state.draft["url"], "https://nested.example.test");
+        assert_eq!(state.draft["method"], "POST");
+        assert_eq!(state.active_tab.as_deref(), Some("nested-req"));
+
+        state.tab_drafts.insert("draft-only".into(), json!({
+            "id": "draft-only", "name": "未保存草稿", "method": "PUT",
+            "url": "https://draft.example.test", "headers": [],
+        }));
+        state = smol::block_on(apply(2, state, Intent::SelectRequest("draft-only".into())));
+        assert_eq!(state.draft["url"], "https://draft.example.test");
+        assert_eq!(state.draft["method"], "PUT");
+        assert!(state.tabs.iter().any(|tab| tab.id == "draft-only"));
+    }
+
+    #[test]
+    fn closing_active_tab_loads_neighbour_cached_draft() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "第一", "method": "GET", "url": "https://example.test/a" },
+                { "id": "r2", "name": "第二", "method": "POST", "url": "https://example.test/b" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::SetUrl("https://example.test/a-edited".into())));
+        state = smol::block_on(apply(3, state, Intent::SelectRequest("r2".into())));
+        state = smol::block_on(apply(4, state, Intent::SetUrl("https://example.test/b-edited".into())));
+        state = smol::block_on(apply(5, state, Intent::SetActiveTab("r1".into())));
+        assert_eq!(state.draft["url"], "https://example.test/a-edited");
+        state = smol::block_on(apply(6, state, Intent::CloseTabForce("r1".into())));
+        assert_eq!(state.active_tab.as_deref(), Some("r2"));
+        assert_eq!(state.draft["url"], "https://example.test/b-edited");
+        assert_eq!(state.draft["name"], "第二");
+    }
+
+    #[test]
+    fn cancel_send_aborts_inflight_loopback_request() {
+        use std::io::{Read, Write};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (hit_tx, hit_rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = hit_tx.send(());
+                std::thread::sleep(Duration::from_secs(4));
+                let body = "ok";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let workspace = Workspace::start();
+        let receiver = workspace.subscribe();
+        let url = format!("http://{addr}/slow");
+        workspace.dispatch(Intent::SetUrl(url));
+        workspace.dispatch(Intent::SendCurrent);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_sending = false;
+        while Instant::now() < deadline {
+            let snapshot = workspace.snapshot();
+            if snapshot.is_sending && snapshot.response.is_none() {
+                saw_sending = true;
+                break;
+            }
+            let _ = receiver.recv_timeout(Duration::from_millis(50));
+        }
+        assert!(saw_sending, "is_sending must be published before the send await finishes");
+        hit_rx.recv_timeout(Duration::from_secs(5)).expect("request reached loopback server");
+
+        let cancel_at = Instant::now();
+        workspace.dispatch(Intent::CancelSend(String::new()));
+        let mut settled = None;
+        while Instant::now() < cancel_at + Duration::from_secs(3) {
+            let snapshot = workspace.snapshot();
+            let cancelled = snapshot.response.as_ref()
+                .and_then(|response| response.get("cancelled"))
+                .and_then(Value::as_bool) == Some(true);
+            if cancelled && !snapshot.is_sending {
+                settled = Some(snapshot);
+                break;
+            }
+            let _ = receiver.recv_timeout(Duration::from_millis(50));
+        }
+        let elapsed = cancel_at.elapsed();
+        let snapshot = settled.expect("cancelled response must settle before the slow server replies");
+        assert!(elapsed < Duration::from_secs(2), "cancel should abort promptly, took {elapsed:?}");
+        assert_eq!(snapshot.response.unwrap()["errorCode"], "cancelled");
     }
 }

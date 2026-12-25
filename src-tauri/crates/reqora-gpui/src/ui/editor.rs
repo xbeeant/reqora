@@ -85,8 +85,8 @@ fn row_table(cx: &Cx<'_>, target: &str, rows: &[Value], title: &str, value_label
     for row in rows {
         let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let key_id = format!("{target}:{id}:key");
-        let value_id = format!("{target}:{id}:value");
+        let key_id = super::row_input_id(target, &id, "key");
+        let value_id = super::row_input_id(target, &id, "value");
         let t_toggle = target_owned.clone();
         let id_toggle = id.clone();
         let t_del = target_owned.clone();
@@ -388,8 +388,8 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                     for row in &items {
                         let row_id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
                         let del_id = row_id.clone();
-                        let key_id = format!("body:{row_id}:key");
-                        let val_id = format!("body:{row_id}:value");
+                        let key_id = super::row_input_id("body", &row_id, "key");
+                        let val_id = super::row_input_id("body", &row_id, "value");
                         table = table.child(
                             div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
                                 .child(div().flex_1().min_w(px(0.)).child(field(cx, &key_id, "字段名")))
@@ -502,7 +502,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                             div().w(px(32.)).flex().items_center().justify_center()
                                 .child(label(if enabled { "☑" } else { "☐" }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
                             move || Intent::ToggleRowEnabled("assertions".into(), id_toggle.clone(), (!enabled).to_string())))
-                        .child(div().flex_1().min_w(px(0.)).child(field(cx, &format!("assertions:{id}:expression"), "status == 200")))
+                        .child(div().flex_1().min_w(px(0.)).child(field(cx, &super::row_input_id("assertions", &id, "expression"), "status == 200")))
                         .child(clickable(cx,
                             div().w(px(26.)).flex().items_center().justify_center().child(label("×", 13., p.ink_faint)),
                             move || Intent::DeleteRow("assertions".into(), id_del.clone()))),

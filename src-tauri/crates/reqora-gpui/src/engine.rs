@@ -624,29 +624,79 @@ fn soap_projection(draft: &Value) -> SoapProjected {
 // Cancellation
 // ---------------------------------------------------------------------------
 
-static CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
-static CANCEL_NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+/// One abort signal for a workspace-driven operation. Holding a scope-local
+/// token avoids the stale-flag race where a `CancelSend` queued right after a
+/// send was erased by the send starting later.
+pub struct CancelToken {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
 
-fn cancel_notify() -> &'static Arc<Notify> {
-    CANCEL_NOTIFY.get_or_init(|| Arc::new(Notify::new()))
+impl CancelToken {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { cancelled: AtomicBool::new(false), notify: Notify::new() })
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn wait(&self) {
+        let notified = self.notify.notified();
+        if self.is_cancelled() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+tokio::task_local! {
+    static CURRENT_CANCEL: Arc<CancelToken>;
+}
+
+static ACTIVE_CANCEL: OnceLock<Mutex<Option<Arc<CancelToken>>>> = OnceLock::new();
+
+fn active_cancel() -> &'static Mutex<Option<Arc<CancelToken>>> {
+    ACTIVE_CANCEL.get_or_init(|| Mutex::new(None))
+}
+
+/// Arm a fresh token before spawning a heavy send. The token is read by the
+/// send future through `CURRENT_CANCEL`, while `cancel_current` can cancel it
+/// from the serial queue even before the send future is polled.
+pub fn arm_cancel_scope() -> Arc<CancelToken> {
+    let token = CancelToken::new();
+    *active_cancel().lock().unwrap_or_else(|error| error.into_inner()) = Some(token.clone());
+    token
+}
+
+pub fn clear_cancel_scope(token: &Arc<CancelToken>) {
+    let mut guard = active_cancel().lock().unwrap_or_else(|error| error.into_inner());
+    if guard.as_ref().is_some_and(|current| Arc::ptr_eq(current, token)) {
+        *guard = None;
+    }
+}
+
+pub async fn with_cancel_scope<F: std::future::Future>(token: Arc<CancelToken>, future: F) -> F::Output {
+    CURRENT_CANCEL.scope(token, future).await
 }
 
 /// Abort the in-flight request owned by the serial workspace worker.
 pub fn cancel_current() {
-    CANCEL_FLAG.store(true, Ordering::SeqCst);
-    cancel_notify().notify_waiters();
-}
-
-fn reset_cancel() {
-    CANCEL_FLAG.store(false, Ordering::SeqCst);
-}
-
-async fn cancelled() {
-    let notified = cancel_notify().notified();
-    if CANCEL_FLAG.load(Ordering::SeqCst) {
-        return;
+    let guard = active_cancel().lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(token) = guard.as_ref() {
+        token.cancel();
     }
-    notified.await;
+}
+
+fn send_cancel_token() -> Arc<CancelToken> {
+    CURRENT_CANCEL
+        .try_with(Arc::clone)
+        .unwrap_or_else(|_| CancelToken::new())
 }
 
 /// Shape a failed send as a response object so the response viewer can render
@@ -683,18 +733,22 @@ fn wire_draft(spec: &crate::state::WireRequestSpec) -> Value {
 }
 
 async fn send_spec_cancellable(spec: RequestSpec, _settings: &Value) -> Value {
-    reset_cancel();
     let method = spec.method.clone();
     let url = spec.url.clone();
+    let token = send_cancel_token();
+    if token.is_cancelled() {
+        return error_response(&method, &url, "cancelled", "请求已取消");
+    }
     let Ok(rt) = runtime() else {
         return error_response(&method, &url, "unavailable", "引擎运行时不可用");
     };
     tokio::select! {
+        biased;
+        _ = token.wait() => error_response(&method, &url, "cancelled", "请求已取消"),
         result = rt.http.execute(spec, "gpui") => match result {
             Ok(payload) => serde_json::to_value(payload).unwrap_or_else(|_| error_response(&method, &url, "serialize", "响应序列化失败")),
             Err(error) => error_response(&method, &url, error.code(), &ErrorPayload::new(&error, "gpui").message),
         },
-        _ = cancelled() => error_response(&method, &url, "cancelled", "请求已取消"),
     }
 }
 
@@ -919,20 +973,120 @@ pub fn drain_protocol_events() -> Vec<Value> {
 // MCP / gRPC / TCP
 // ---------------------------------------------------------------------------
 
+const MCP_STDIO_ALLOWLIST: &[&str] = &[
+    "node", "npx", "bun", "bunx", "deno", "uv", "uvx", "python", "python3", "docker",
+];
+const MCP_MAX_ARGS: usize = 64;
+const MCP_MAX_ARG_LEN: usize = 4096;
+const MCP_MAX_TOOL_ARGS_BYTES: usize = 64 * 1024;
+const MCP_BLOCKED_INLINE_FLAGS: &[&str] = &[
+    "-e", "--eval", "-p", "--print", "-c", "--command", "eval",
+    "-r", "--require", "--import", "--loader", "--experimental-loader",
+];
+
+/// Validate an MCP server configuration at the boundary before any process
+/// can be spawned: stdio commands must be bare names on the allowlist, args
+/// must be bounded plain strings without inline-exec flags, and HTTP URLs
+/// must be http(s).
+fn validate_mcp_server(config: &Value) -> Result<reqora_lib::service::mcp::McpServerConfig, String> {
+    let parsed: reqora_lib::service::mcp::McpServerConfig =
+        serde_json::from_value(config.clone()).map_err(|error| format!("MCP 配置无效: {error}"))?;
+    match parsed.transport.as_str() {
+        "stdio" => {
+            let command = parsed.command.trim();
+            if command.is_empty() {
+                return Err("stdio 传输必须指定命令".into());
+            }
+            if command.chars().any(|ch| matches!(ch, '/' | '\\') || ch.is_whitespace() || ch.is_control()) {
+                return Err(format!("MCP stdio 命令必须是白名单中的可执行名，不接受路径或空白: {command}"));
+            }
+            if !MCP_STDIO_ALLOWLIST.contains(&command) {
+                return Err(format!("MCP stdio 命令不在白名单中: {command}"));
+            }
+            if parsed.args.len() > MCP_MAX_ARGS {
+                return Err(format!("MCP stdio 参数最多 {MCP_MAX_ARGS} 个"));
+            }
+            for arg in &parsed.args {
+                if arg.len() > MCP_MAX_ARG_LEN {
+                    return Err("MCP stdio 参数过长".into());
+                }
+                if arg.chars().any(|ch| matches!(ch, '\0' | '\n' | '\r')) {
+                    return Err("MCP stdio 参数包含非法控制字符".into());
+                }
+                if MCP_BLOCKED_INLINE_FLAGS.contains(&arg.as_str()) {
+                    return Err(format!("MCP stdio 参数不允许内联执行标志: {arg}"));
+                }
+            }
+        }
+        "http" => {
+            let url = parsed.url.trim();
+            if url.is_empty() {
+                return Err("HTTP 传输必须填写 URL".into());
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("MCP HTTP URL 必须以 http:// 或 https:// 开头".into());
+            }
+        }
+        other => return Err(format!("不支持的传输类型：{other}")),
+    }
+    if parsed.env.len() > 64 {
+        return Err("MCP 环境变量最多 64 项".into());
+    }
+    for (key, value) in &parsed.env {
+        if key.trim().is_empty()
+            || key.contains('=')
+            || key.chars().any(|ch| matches!(ch, '\0' | '\n' | '\r'))
+        {
+            return Err("MCP 环境变量名无效".into());
+        }
+        if value.contains('\0') {
+            return Err("MCP 环境变量值包含非法字符".into());
+        }
+    }
+    if parsed.headers.len() > 64 {
+        return Err("MCP 请求头最多 64 项".into());
+    }
+    for (key, value) in &parsed.headers {
+        if key.trim().is_empty() || key.chars().any(|ch| matches!(ch, '\0' | '\n' | '\r' | ':')) {
+            return Err("MCP 请求头名无效".into());
+        }
+        if value.chars().any(|ch| matches!(ch, '\0' | '\n' | '\r')) {
+            return Err("MCP 请求头值包含非法换行".into());
+        }
+    }
+    Ok(parsed)
+}
+
+fn validate_mcp_call_args(args: &Value) -> Result<(), String> {
+    if !args.is_object() {
+        return Err("MCP 工具参数必须是 JSON 对象".into());
+    }
+    let size = serde_json::to_vec(args)
+        .map_err(|error| format!("MCP 工具参数无效: {error}"))?
+        .len();
+    if size > MCP_MAX_TOOL_ARGS_BYTES {
+        return Err(format!("MCP 工具参数过大（最多 {MCP_MAX_TOOL_ARGS_BYTES} 字节）"));
+    }
+    Ok(())
+}
+
 /// MCP connect/call using `reqora-lib::service::mcp` (stdio/http, no shell).
 pub async fn mcp_connect(config: &Value) -> Result<Value, String> {
-    let parsed: reqora_lib::service::mcp::McpServerConfig =
-        serde_json::from_value(config.clone()).map_err(|e| format!("MCP 配置无效: {e}"))?;
-    if parsed.transport == "stdio" && parsed.command.trim().is_empty() {
-        return Err("stdio 传输必须指定命令".into());
-    }
+    let parsed = validate_mcp_server(config)?;
     let result = runtime()?.mcp.connect(&parsed).await?;
-    serde_json::to_value(result).map_err(|e| e.to_string())
+    serde_json::to_value(result).map_err(|error| error.to_string())
 }
 
 pub async fn mcp_call(name: &str, tool: &str, args: Value) -> Result<Value, String> {
+    if name.trim().is_empty() {
+        return Err("MCP 服务名不能为空".into());
+    }
+    if tool.trim().is_empty() {
+        return Err("MCP 工具名不能为空".into());
+    }
+    validate_mcp_call_args(&args)?;
     let result = runtime()?.mcp.call(name, tool, args).await?;
-    serde_json::to_value(result).map_err(|e| e.to_string())
+    serde_json::to_value(result).map_err(|error| error.to_string())
 }
 
 pub async fn mcp_disconnect(name: &str) -> bool {
@@ -2035,6 +2189,45 @@ mod tests {
         assert_eq!(post["body"]["content"], "{\"x\":1}");
         assert!(import_collection_json("not json", &snapshot).is_err());
         assert!(import_collection_json("{}", &snapshot).is_err());
+    }
+
+    #[test]
+    fn mcp_stdio_allowlist_and_argument_validation_fail_closed() {
+        let allowed = validate_mcp_server(&json!({
+            "name": "local", "transport": "stdio", "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+        })).expect("allowlisted command");
+        assert_eq!(allowed.command, "npx");
+        assert!(validate_mcp_server(&json!({
+            "name": "node-server", "transport": "stdio", "command": "node", "args": ["server.js"],
+        })).is_ok());
+
+        for bad in [
+            json!({"name": "a", "transport": "stdio", "command": ""}),
+            json!({"name": "a", "transport": "stdio", "command": "sh"}),
+            json!({"name": "a", "transport": "stdio", "command": "/usr/bin/node"}),
+            json!({"name": "a", "transport": "stdio", "command": "node --eval"}),
+            json!({"name": "a", "transport": "stdio", "command": "node", "args": ["-e", "1"]}),
+            json!({"name": "a", "transport": "stdio", "command": "python3", "args": ["-c", "1"]}),
+            json!({"name": "a", "transport": "stdio", "command": "node", "args": ["bad\narg"]}),
+            json!({"name": "a", "transport": "stdio", "command": "node", "env": {"A=B": "1"}}),
+            json!({"name": "a", "transport": "http", "url": "ftp://example.test/mcp"}),
+            json!({"name": "a", "transport": "http", "url": ""}),
+            json!({"name": "a", "transport": "carrier-pigeon"}),
+            json!({"name": "a", "transport": "http", "url": "https://example.test/mcp", "headers": {"X-Test": "bad\r\nvalue"}}),
+        ] {
+            assert!(validate_mcp_server(&bad).is_err(), "must reject {bad}");
+        }
+        assert!(validate_mcp_server(&json!({
+            "name": "remote", "transport": "http", "url": "https://example.test/mcp",
+            "headers": {"Authorization": "Bearer token"},
+        })).is_ok());
+
+        assert!(validate_mcp_call_args(&json!({"text": "hi"})).is_ok());
+        assert!(validate_mcp_call_args(&json!(["array"])).is_err());
+        assert!(validate_mcp_call_args(&Value::Null).is_err());
+        let oversized = json!({ "text": "x".repeat(MCP_MAX_TOOL_ARGS_BYTES + 1) });
+        assert!(validate_mcp_call_args(&oversized).is_err());
     }
 }
 

@@ -1,7 +1,7 @@
 //! Native GPUI workbench. Views render only the published workspace snapshot
 //! and emit `Intent`s; the serial workspace queue owns all state transitions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -261,6 +261,18 @@ const ROW_INPUT_TARGETS: &[(&str, &str, &str)] = &[
     ("assertions", "assertions", "assertions"),
 ];
 
+/// Stable input ids shared by the editor widgets and the spec registry.
+/// Body form rows and assertion rows use the fixed id families requested by
+/// the page spec (`body-key-*`, `body-val-*`, `assertion-*`).
+pub(crate) fn row_input_id(target: &str, row_id: &str, field: &str) -> String {
+    match (target, field) {
+        ("body", "key") => format!("body-key-{row_id}"),
+        ("body", "value") => format!("body-val-{row_id}"),
+        ("assertions", "expression") => format!("assertion-{row_id}"),
+        _ => format!("{target}:{row_id}:{field}"),
+    }
+}
+
 fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
     let mut specs: Vec<InputSpec> = Vec::new();
     let mut push = |id: String, value: String, multiline: bool, sync: bool, binding: InputBinding| {
@@ -314,7 +326,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                 let expected = matches!((*target, field), ("assertions", "expression"))
                     || (!matches!(*target, "assertions") && field != "expression");
                 if !expected { continue; }
-                let id = format!("{target}:{row_id}:{field}");
+                let id = row_input_id(target, &row_id, field);
                 let value = string_at(&row, field);
                 push(id, value, false, true, InputBinding::RowField {
                     target: row_target.to_string(), row_id: row_id.clone(), field: field.to_string(),
@@ -590,9 +602,28 @@ pub struct AppView {
     refresh_subscribed: AtomicBool,
     inputs: HashMap<String, gpui_kit::Entity<InputState>>,
     textareas: HashMap<String, gpui_kit::Entity<TextareaState>>,
-    _input_subscriptions: Vec<gpui_kit::Subscription>,
-    _textarea_subscriptions: Vec<gpui_kit::Subscription>,
+    input_subscriptions: HashMap<String, gpui_kit::Subscription>,
+    textarea_subscriptions: HashMap<String, gpui_kit::Subscription>,
+    sync_context: String,
     focus_handle: gpui_kit::FocusHandle,
+}
+
+/// Anything that changes what the input registry represents (active tab,
+/// draft identity, open modal, side view). When this changes, focused inputs
+/// must also be refreshed from the new snapshot instead of keeping stale text.
+fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
+    let draft_id = snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
+    format!(
+        "{}:{}:{}:{}",
+        snap.active_tab.as_deref().unwrap_or_default(),
+        draft_id,
+        snap.modal,
+        snap.view,
+    )
+}
+
+fn should_sync_input(sync: bool, focused: bool, context_changed: bool) -> bool {
+    sync && (!focused || context_changed)
 }
 
 impl AppView {
@@ -615,8 +646,9 @@ impl AppView {
             refresh_subscribed: AtomicBool::new(false),
             inputs: HashMap::new(),
             textareas: HashMap::new(),
-            _input_subscriptions: Vec::new(),
-            _textarea_subscriptions: Vec::new(),
+            input_subscriptions: HashMap::new(),
+            textarea_subscriptions: HashMap::new(),
+            sync_context: String::new(),
             focus_handle,
         }
     }
@@ -624,16 +656,29 @@ impl AppView {
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>, snap: &WorkspaceSnapshot) {
         let specs = collect_input_specs(snap);
         let sender = self.workspace.sender();
-        for spec in specs {
+        let context = input_sync_context(snap);
+        let context_changed = self.sync_context != context;
+        if context_changed {
+            self.sync_context = context;
+        }
+        let mut single_ids = HashSet::new();
+        let mut multiline_ids = HashSet::new();
+        for mut spec in specs {
             let binding = spec.binding.clone();
+            let spec_id = spec.id.clone();
             if spec.multiline {
-                if let Some(entity) = self.textareas.get(&spec.id).cloned() {
+                multiline_ids.insert(spec_id.clone());
+                if let Some(entity) = self.textareas.get(&spec_id).cloned() {
                     let focused = entity.read(cx).focus_handle(cx).is_focused(window);
-                    if spec.sync && !focused {
+                    if should_sync_input(spec.sync, focused, context_changed) {
                         let current = entity.read(cx).value().to_string();
                         if current != spec.value {
-                            let value = spec.value.clone();
-                            entity.update(cx, |state, cx| { state.replace_all(value.clone(), window, cx); });
+                            // `set_value` updates the text without emitting
+                            // `InputEvent::Change`, so sync never re-dispatches
+                            // an intent that could overwrite a new draft.
+                            entity.update(cx, |state, cx| {
+                                state.set_value(std::mem::take(&mut spec.value), window, cx);
+                            });
                         }
                     }
                 } else {
@@ -652,38 +697,48 @@ impl AppView {
                             let _ = sender.send(binding.intent(value));
                         }
                     });
-                    self.textareas.insert(spec.id, state);
-                    self._textarea_subscriptions.push(sub);
-                }
-            } else if let Some(entity) = self.inputs.get(&spec.id).cloned() {
-                let focused = entity.read(cx).focus_handle(cx).is_focused(window);
-                if spec.sync && !focused {
-                    let current = entity.read(cx).value().to_string();
-                    if current != spec.value {
-                        let value = spec.value.clone();
-                        entity.update(cx, |state, cx| { state.replace_all(value.clone(), window, cx); });
-                    }
+                    self.textareas.insert(spec_id.clone(), state);
+                    self.textarea_subscriptions.insert(spec_id, sub);
                 }
             } else {
-                let initial = spec.value.clone();
-                let placeholder = spec.placeholder.clone();
-                let state = cx.new(|cx| {
-                    let mut state = InputState::new(window, cx);
-                    if !initial.is_empty() { state = state.default_value(initial.clone()); }
-                    if !placeholder.is_empty() { state.set_placeholder(placeholder.clone(), window, cx); }
-                    state
-                });
-                let sender = sender.clone();
-                let sub = cx.subscribe(&state, move |_this, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let value = input.read(cx).value().to_string();
-                        let _ = sender.send(binding.intent(value));
+                single_ids.insert(spec_id.clone());
+                if let Some(entity) = self.inputs.get(&spec_id).cloned() {
+                    let focused = entity.read(cx).focus_handle(cx).is_focused(window);
+                    if should_sync_input(spec.sync, focused, context_changed) {
+                        let current = entity.read(cx).value().to_string();
+                        if current != spec.value {
+                            entity.update(cx, |state, cx| {
+                                state.set_value(std::mem::take(&mut spec.value), window, cx);
+                            });
+                        }
                     }
-                });
-                self.inputs.insert(spec.id, state);
-                self._input_subscriptions.push(sub);
+                } else {
+                    let initial = spec.value.clone();
+                    let placeholder = spec.placeholder.clone();
+                    let state = cx.new(|cx| {
+                        let mut state = InputState::new(window, cx);
+                        if !initial.is_empty() { state = state.default_value(initial.clone()); }
+                        if !placeholder.is_empty() { state.set_placeholder(placeholder.clone(), window, cx); }
+                        state
+                    });
+                    let sender = sender.clone();
+                    let sub = cx.subscribe(&state, move |_this, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let value = input.read(cx).value().to_string();
+                            let _ = sender.send(binding.intent(value));
+                        }
+                    });
+                    self.inputs.insert(spec_id.clone(), state);
+                    self.input_subscriptions.insert(spec_id, sub);
+                }
             }
         }
+        // Drop inputs that are no longer registered (closed modal, deleted row,
+        // removed env var) together with their event subscriptions.
+        self.inputs.retain(|id, _| single_ids.contains(id));
+        self.input_subscriptions.retain(|id, _| single_ids.contains(id));
+        self.textareas.retain(|id, _| multiline_ids.contains(id));
+        self.textarea_subscriptions.retain(|id, _| multiline_ids.contains(id));
     }
 }
 
@@ -794,5 +849,138 @@ impl Render for AppView {
             .child(statusbar(&render_cx))
             .child(widgets::toast_bar(&render_cx))
             .child(modals::modal_overlay(&render_cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec<'a>(specs: &'a [InputSpec], id: &str) -> &'a InputSpec {
+        specs.iter().find(|spec| spec.id == id).unwrap_or_else(|| panic!("missing input spec {id}"))
+    }
+
+    #[test]
+    fn collect_input_specs_registers_auth_rows_scripts_env_and_modal_keys() {
+        let mut snap = WorkspaceSnapshot {
+            draft: json!({
+                "id": "r1", "name": "请求", "url": "https://example.test/{{id}}",
+                "headers": [{ "id": "h1", "key": "X-Test", "value": "hv" }],
+                "query": [{ "id": "q1", "key": "page", "value": "2" }],
+                "body": {
+                    "type": "formUrlEncoded", "content": "raw-content",
+                    "query": "query { me { id } }", "variables": "{\"a\":1}",
+                    "binaryPath": "/tmp/a.bin",
+                    "items": [{ "id": "b1", "key": "field", "value": "value" }]
+                },
+                "auth": {
+                    "type": "bearer", "token": "tok", "username": "u", "password": "p",
+                    "key": "X-API-Key", "value": "key-value", "tokenUrl": "https://auth.test/token",
+                    "clientId": "cid", "clientSecret": "secret", "scope": "read"
+                },
+                "assertions": [{ "id": "a1", "expression": "status == 200", "enabled": true }],
+                "preScript": "pre-script", "postScript": "post-script",
+                "timeoutSecs": 12, "proxyUrl": "http://proxy.test:8080",
+                "soap": { "soapAction": "urn:test", "envelope": "<env/>" },
+                "mqtt": {
+                    "host": "broker.test", "port": 1883, "clientId": "cid",
+                    "username": "mu", "password": "mp", "topic": "t", "qos": 1
+                }
+            }),
+            ..Default::default()
+        };
+        snap.snapshot["environments"] = json!([{
+            "id": "e1", "name": "dev",
+            "variables": [
+                { "id": "v1", "key": "BASE", "value": "https://base.test", "secret": false, "enabled": true },
+                { "id": "v2", "key": "SECRET", "value": "hidden", "secret": true, "enabled": true }
+            ]
+        }]);
+        snap.modal_fields.insert("import.text".into(), "curl https://example.test".into());
+        snap.modal_fields.insert("mcp.args".into(), "{\"x\":1}".into());
+
+        let specs = collect_input_specs(&snap);
+        for field in ["token", "username", "password", "key", "value", "tokenUrl", "clientId", "clientSecret", "scope"] {
+            let id = format!("auth.{field}");
+            let item = spec(&specs, &id);
+            assert!(matches!(&item.binding, InputBinding::DraftPath(path) if path == &id), "{id}");
+            assert!(matches!(
+                item.binding.intent("entered".into()),
+                Intent::SetDraftField(ref key, ref value) if key == &id && value == "entered"
+            ), "{id}");
+        }
+        for (id, target, row, field, value) in [
+            ("headers:h1:key", "headers", "h1", "key", "X-Test"),
+            ("headers:h1:value", "headers", "h1", "value", "hv"),
+            ("query:q1:key", "query", "q1", "key", "page"),
+            ("body-key-b1", "body", "b1", "key", "field"),
+            ("body-val-b1", "body", "b1", "value", "value"),
+            ("assertion-a1", "assertions", "a1", "expression", "status == 200"),
+        ] {
+            let item = spec(&specs, id);
+            assert_eq!(item.value, value, "{id}");
+            assert!(matches!(&item.binding, InputBinding::RowField { target: t, row_id: r, field: f }
+                if t == target && r == row && f == field), "{id}");
+            assert!(matches!(
+                item.binding.intent("new".into()),
+                Intent::SetRowField(ref t, ref r, ref f, ref v)
+                    if t == target && r == row && f == field && v == "new"
+            ), "{id}");
+        }
+        assert!(matches!(&spec(&specs, "body.content").binding, InputBinding::BodyContent));
+        assert_eq!(spec(&specs, "body.content").value, "raw-content");
+        assert_eq!(spec(&specs, "body.query").value, "query { me { id } }");
+        assert_eq!(spec(&specs, "body.variables").value, "{\"a\":1}");
+        assert_eq!(spec(&specs, "body.binaryPath").value, "/tmp/a.bin");
+        assert_eq!(spec(&specs, "draft.preScript").value, "pre-script");
+        assert_eq!(spec(&specs, "draft.postScript").value, "post-script");
+        assert!(spec(&specs, "draft.preScript").multiline);
+
+        let env = spec(&specs, "env:e1:BASE");
+        assert_eq!(env.value, "https://base.test");
+        assert!(env.sync);
+        let secret = spec(&specs, "env:e1:SECRET");
+        assert_eq!(secret.value, "");
+        assert!(!secret.sync);
+
+        let import = spec(&specs, "modal:import.text");
+        assert_eq!(import.value, "curl https://example.test");
+        assert!(matches!(&import.binding, InputBinding::Modal(key) if key == "import.text"));
+        let mcp = spec(&specs, "modal:mcp.args");
+        assert_eq!(mcp.value, "{\"x\":1}");
+        assert!(mcp.multiline);
+        assert!(matches!(&mcp.binding, InputBinding::Modal(key) if key == "mcp.args"));
+        for (key, _) in MODAL_INPUT_KEYS {
+            let prefixed = format!("modal:{key}");
+            assert!(specs.iter().any(|item| item.id == prefixed), "missing {prefixed}");
+            assert!(specs.iter().all(|item| item.id != *key), "modal key must not be registered unprefixed: {key}");
+        }
+
+        snap.draft["url"] = json!("https://second.test");
+        snap.draft["auth"]["token"] = json!("tok2");
+        snap.draft["headers"][0]["value"] = json!("hv2");
+        let refreshed = collect_input_specs(&snap);
+        assert_eq!(spec(&refreshed, "url").value, "https://second.test");
+        assert_eq!(spec(&refreshed, "auth.token").value, "tok2");
+        assert_eq!(spec(&refreshed, "headers:h1:value").value, "hv2");
+    }
+
+    #[test]
+    fn input_sync_rules_refresh_focused_fields_on_context_change() {
+        assert!(should_sync_input(true, false, false));
+        assert!(!should_sync_input(true, true, false));
+        assert!(should_sync_input(true, true, true));
+        assert!(!should_sync_input(false, false, true));
+        let mut snap = WorkspaceSnapshot {
+            active_tab: Some("r1".into()),
+            draft: json!({ "id": "r1" }),
+            ..Default::default()
+        };
+        let first = input_sync_context(&snap);
+        snap.draft["url"] = json!("https://changed.test");
+        assert_eq!(input_sync_context(&snap), first, "same request keeps focus sync disabled");
+        snap.active_tab = Some("r2".into());
+        snap.draft = json!({ "id": "r2" });
+        assert_ne!(input_sync_context(&snap), first, "switching request forces sync");
     }
 }
