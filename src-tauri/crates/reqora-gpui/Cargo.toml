@@ -11,6 +11,7 @@ serde_json = { workspace = true }
 reqora-core = { path = "../reqora-core" }
 tokio = { workspace = true }
 smol = "2"
+regex = "1"
 reqora = { path = "../.." }
 
 [lints]

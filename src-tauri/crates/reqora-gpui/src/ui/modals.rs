@@ -201,12 +201,18 @@ fn environment_body(cx: &Cx<'_>) -> Div {
             }
             let add_key = m(cx, "env.var.key");
             let add_val = m(cx, "env.var.value");
-            let add_env = id;
+            let secret_key = m(cx, "env.var.key");
+            let secret_val = m(cx, "env.var.value");
+            let add_env = id.clone();
+            let secret_env = id;
             rows = rows.child(div().flex().items_center().gap(px(6.)).pl(px(12.)).pt(px(3.))
                 .child(div().w(px(120.)).child(field(cx, "modal:env.var.key", "变量名")))
                 .child(div().w(px(150.)).child(field(cx, "modal:env.var.value", "变量值")))
                 .child(button(cx, "env-add-var", "添加变量", move || Intent::EnvOp(json!({
-                    "op": "add-var", "envId": add_env.clone(), "key": add_key.clone(), "value": add_val.clone(),
+                    "op": "add-var", "envId": add_env.clone(), "key": add_key.clone(), "value": add_val.clone(), "secret": false,
+                }))))
+                .child(button(cx, "env-add-secret-var", "设为私密并添加", move || Intent::EnvOp(json!({
+                    "op": "add-var", "envId": secret_env.clone(), "key": secret_key.clone(), "value": secret_val.clone(), "secret": true,
                 })))));
             col = col.child(rows);
         }

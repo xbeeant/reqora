@@ -979,12 +979,13 @@ fn attach_assertions(response: &mut Value, draft: &Value, expected_status: Optio
 fn log_response(state: &mut WorkspaceSnapshot, method: &str, url: &str, response: &Value) {
     let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
     let time = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    let safe_url = crate::redact::redact_free_text(url);
     if status == 0 {
         let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求失败");
         let code = response.get("errorCode").and_then(Value::as_str).unwrap_or("error");
-        push_log(state, format!("{method} {url} → {code}: {message}"));
+        push_log(state, format!("{method} {safe_url} → {code}: {}", crate::redact::redact_free_text(message)));
     } else {
-        push_log(state, format!("{method} {url} → {status} ({time} ms)"));
+        push_log(state, format!("{method} {safe_url} → {status} ({time} ms)"));
     }
 }
 
@@ -1159,7 +1160,7 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
             let expected = None;
             record_history(state, "api", subject.as_deref(), &name, &method, &url, Some(&response), expected);
             if status != 0 {
-                toast(state, if response.get("ok").and_then(Value::as_bool).unwrap_or(false) { "ok" } else { "warn" }, format!("{method} {url} → {status}"));
+                toast(state, if response.get("ok").and_then(Value::as_bool).unwrap_or(false) { "ok" } else { "warn" }, format!("{method} {} → {status}", crate::redact::redact_free_text(&url)));
             }
         }
     }
@@ -1806,7 +1807,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let env_id = str_at("envId");
             let key = str_at("key");
             let value = str_at("value");
-            let secret = payload.get("secret").and_then(Value::as_bool).unwrap_or(false);
+            let explicit_secret = payload.get("secret").and_then(Value::as_bool);
             if key.trim().is_empty() {
                 state.error = Some("变量名不能为空".into());
                 return;
@@ -1825,9 +1826,27 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     if let Some(rows) = vars.as_array_mut() {
                         if let Some(row) = rows.iter_mut().find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str())) {
                             row["value"] = json!(value);
-                            row["secret"] = json!(secret);
+                            if let Some(secret) = explicit_secret {
+                                row["secret"] = json!(secret);
+                            } else if !row.get("secret").is_some_and(Value::is_boolean) {
+                                row["secret"] = json!(false);
+                            }
+                            if row.get("id").and_then(Value::as_str).is_none() {
+                                row["id"] = json!(format!("var-{env_id}-{key}"));
+                            }
+                            if !row.get("enabled").is_some_and(Value::is_boolean) {
+                                row["enabled"] = json!(true);
+                            }
                         } else {
-                            rows.push(json!({ "key": key, "value": value, "secret": secret }));
+                            // Same standard KeyValue row shape the Web
+                            // `privateValues.ts` helpers expect.
+                            rows.push(json!({
+                                "id": format!("var-{env_id}-{key}"),
+                                "key": key,
+                                "value": value,
+                                "enabled": true,
+                                "secret": explicit_secret.unwrap_or(false),
+                            }));
                         }
                     }
                 }
@@ -1835,38 +1854,40 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             if state.snapshot.get("activeEnvironmentId").is_none() {
                 state.snapshot["activeEnvironmentId"] = json!(env_id);
             }
-            state.modal.clear();
             recompute_preview(state);
         }
         "delete-var" => {
+            // Empty envId scopes to the active environment, never every env.
             let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() {
+                state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string()
+            } else {
+                env_id
+            };
             let key = str_at("key");
-            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
-                for env in envs.iter_mut() {
-                    let env_matches = env_id.is_empty() || env.get("id").and_then(Value::as_str) == Some(env_id.as_str());
-                    if env_matches
-                        && let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
-                            rows.retain(|row| row.get("key").and_then(Value::as_str) != Some(key.as_str()));
-                        }
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+                && let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
+                    rows.retain(|row| row.get("key").and_then(Value::as_str) != Some(key.as_str()));
                 }
-            }
-            state.modal.clear();
             recompute_preview(state);
         }
         "toggle-secret" => {
             let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() {
+                state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string()
+            } else {
+                env_id
+            };
             let key = str_at("key");
-            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
-                for env in envs.iter_mut() {
-                    let env_matches = env_id.is_empty() || env.get("id").and_then(Value::as_str) == Some(env_id.as_str());
-                    if env_matches
-                        && let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut)
-                            && let Some(row) = rows.iter_mut().find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str())) {
-                                let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
-                                row["secret"] = json!(next);
-                            }
-                }
-            }
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+                && let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut)
+                    && let Some(row) = rows.iter_mut().find(|row| row.get("key").and_then(Value::as_str) == Some(key.as_str())) {
+                        let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                        row["secret"] = json!(next);
+                    }
+            recompute_preview(state);
         }
         "import" => {
             let text = str_at("text");
@@ -1894,15 +1915,29 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
         }
         "export" => {
+            let environments: Vec<Value> = state
+                .snapshot
+                .get("environments")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|mut env| {
+                    if let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
+                        *rows = crate::redact::blank_private_rows(rows);
+                    }
+                    env
+                })
+                .collect();
             let text = serde_json::to_string_pretty(&json!({
-                "environments": state.snapshot.get("environments").cloned().unwrap_or_else(|| json!([])),
+                "environments": environments,
                 "activeEnvironmentId": state.snapshot.get("activeEnvironmentId").cloned().unwrap_or(Value::Null),
             })).unwrap_or_default();
             state.export_text = text.clone();
             state.modal_fields.insert("envExport".into(), text.clone());
             state.modal = "import-export".into();
             let _ = crate::engine::save_export("environments.json", &text);
-            toast(state, "ok", "环境已导出到本地 exports/environments.json");
+            toast(state, "ok", "环境已导出到本地 exports/environments.json（私密变量值已置空）");
         }
         _ => {}
     }
@@ -2164,8 +2199,10 @@ fn apply_doc_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             state.selected_doc = Some(str_at("id"));
         }
         "export-site" => {
-            let pages = state.snapshot.get("docPages").and_then(Value::as_array).cloned().unwrap_or_default();
-            let collections = state.snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
+            // Docs site is a shareable artifact: redact before rendering.
+            let shareable = crate::redact::redact_snapshot(&state.snapshot);
+            let pages = shareable.get("docPages").and_then(Value::as_array).cloned().unwrap_or_default();
+            let collections = shareable.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
             let mut html = String::from("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><title>Reqora 文档</title><style>body{font-family:system-ui;margin:24px;background:#f7f8fa;color:#1c2534}h1{font-size:20px}h2{font-size:15px}.card{background:#fff;border:1px solid #e3e7ee;border-radius:8px;padding:12px;margin:8px 0}code{font-family:ui-monospace,monospace;font-size:12px}pre{white-space:pre-wrap}</style></head><body><h1>Reqora API 文档</h1>");
             for page in &pages {
                 let title = html_escape(page.get("title").and_then(Value::as_str).unwrap_or("文档"));
@@ -3711,11 +3748,14 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             }
         }
         Intent::ExportSnapshot => {
-            let text = serde_json::to_string_pretty(&state.snapshot).unwrap_or_default();
+            // Share/export never leaves the device with live credentials:
+            // mirror the Web `redactSnapshot` policy before serializing.
+            let redacted = crate::redact::redact_snapshot(&state.snapshot);
+            let text = serde_json::to_string_pretty(&redacted).unwrap_or_default();
             state.modal = "import-export".into();
             state.export_text = text.clone();
             state.modal_fields.insert("exportText".into(), text);
-            push_log(&mut state, "已生成工作区 JSON 导出");
+            push_log(&mut state, "已生成工作区 JSON 导出（已脱敏）");
         }
         Intent::InvokeProtocol(kind, payload) => {
             let kind = match kind.as_str() {
@@ -3813,14 +3853,13 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             apply_env_op(&mut state, &json!({ "op": "add-var", "key": key, "value": value }));
         }
         Intent::DeleteEnvVariable(key) => {
-            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
-                for env in envs.iter_mut() {
-                    if let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
-                        rows.retain(|v| v.get("key").and_then(Value::as_str) != Some(key.as_str()));
-                    }
-                }
-            }
-            recompute_preview(&mut state);
+            let active = state
+                .snapshot
+                .get("activeEnvironmentId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            apply_env_op(&mut state, &json!({ "op": "delete-var", "envId": active, "key": key }));
         }
         Intent::ToggleProtocolDock => {
             let open = state.modal_fields.get("protocolOpen").map(String::as_str) == Some("1");
@@ -4464,9 +4503,68 @@ mod p0_tests {
         state = smol::block_on(apply(2, state, Intent::EnvOp(json!({ "op": "create", "name": "测试环境" }))));
         assert_eq!(state.snapshot["environments"][0]["name"], "测试环境");
         state = smol::block_on(apply(3, state, Intent::EnvOp(json!({ "op": "add-var", "key": "token", "value": "secret", "secret": true }))));
-        assert_eq!(state.snapshot["environments"][0]["variables"][0]["secret"], true);
+        let row = &state.snapshot["environments"][0]["variables"][0];
+        assert_eq!(row["secret"], true);
+        assert_eq!(row["enabled"], true);
+        assert!(row["id"].as_str().is_some_and(|id| !id.is_empty()));
         state = smol::block_on(apply(4, state, Intent::EnvOp(json!({ "op": "toggle-secret", "key": "token" }))));
         assert_eq!(state.snapshot["environments"][0]["variables"][0]["secret"], false);
+    }
+
+    #[test]
+    fn env_var_delete_scopes_to_active_environment_only() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [],
+            "environments": [
+                { "id": "e1", "name": "one", "variables": [{ "id": "v1", "key": "K", "value": "a", "enabled": true, "secret": false }] },
+                { "id": "e2", "name": "two", "variables": [{ "id": "v2", "key": "K", "value": "b", "enabled": true, "secret": false }] },
+            ],
+            "activeEnvironmentId": "e2",
+            "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({ "op": "delete-var", "key": "K" }))));
+        assert_eq!(state.snapshot["environments"][0]["variables"].as_array().unwrap().len(), 1);
+        assert_eq!(state.snapshot["environments"][1]["variables"].as_array().unwrap().len(), 0);
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({ "op": "add-var", "envId": "e1", "key": "K", "value": "a2" }))));
+        state = smol::block_on(apply(3, state, Intent::DeleteEnvVariable("K".into())));
+        assert_eq!(state.snapshot["environments"][0]["variables"].as_array().unwrap().len(), 1);
+        assert_eq!(state.snapshot["environments"][1]["variables"].as_array().unwrap().len(), 0);
+        state = smol::block_on(apply(4, state, Intent::ChangeEnvironment("e1".into())));
+        state = smol::block_on(apply(5, state, Intent::DeleteEnvVariable("K".into())));
+        assert_eq!(state.snapshot["environments"][0]["variables"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn export_snapshot_redacts_secrets_and_logs_redact_url_tokens() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{ "id": "c1", "name": "c", "items": [{
+                "id": "r1", "name": "r", "method": "GET", "url": "https://api.test/x",
+                "auth": { "type": "bearer", "token": "live-token-value" },
+                "headers": [{ "id": "h1", "key": "Authorization", "value": "Bearer abcdefghijklmnop", "enabled": true }]
+            }] }],
+            "environments": [{ "id": "e1", "name": "env", "variables": [
+                { "id": "v1", "key": "SECRET_TOKEN", "value": "s3cr3t", "enabled": true, "secret": true },
+                { "id": "v2", "key": "BASE_URL", "value": "https://api.test", "enabled": true, "secret": false }
+            ] }],
+            "mcp": { "headers": { "Authorization": "Bearer abcdefghijklmnop" } },
+            "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::ExportSnapshot));
+        let exported: Value = serde_json::from_str(&state.export_text).expect("export json");
+        assert_eq!(exported["environments"][0]["variables"][0]["value"], "");
+        assert_eq!(exported["environments"][0]["variables"][1]["value"], "https://api.test");
+        assert_eq!(exported["collections"][0]["items"][0]["auth"]["token"], "");
+        assert_eq!(exported["collections"][0]["items"][0]["headers"][0]["value"], "");
+        assert_eq!(exported["mcp"]["headers"]["Authorization"], "");
+        // local snapshot untouched
+        assert_eq!(state.snapshot["environments"][0]["variables"][0]["value"], "s3cr3t");
+        log_response(&mut state, "GET", "https://api.test/x?token=abc123&page=2", &json!({ "status": 200, "timeMs": 5 }));
+        let last = state.logs.last().expect("log line");
+        assert!(last.contains("token=<redacted>"), "{last}");
+        assert!(last.contains("page=2"), "{last}");
+        assert!(!last.contains("abc123"), "{last}");
     }
 
     #[test]
