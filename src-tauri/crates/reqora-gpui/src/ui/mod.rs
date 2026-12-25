@@ -33,9 +33,11 @@ pub struct Cx<'a> {
     pub stacked: bool,
     pub dispatch: Option<std::sync::Arc<dyn Fn(Intent) + Send + Sync>>,
     pub url_input: &'a gpui_kit::Entity<InputState>,
+    pub inputs: &'a std::collections::HashMap<String, gpui_kit::Entity<InputState>>,
+    pub form_edits: &'a std::collections::HashMap<String, gpui_kit::Entity<InputState>>,
 }
 
-fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
+pub fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
     div().child(
         gpui_kit::component::label::Label::new(text)
             .text_size(px(size))
@@ -45,14 +47,14 @@ fn label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div
 
 type ClickFn = std::sync::Arc<dyn Fn() + Send + Sync>;
 
-fn on_intent(cx: &Cx<'_>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Option<ClickFn> {
+pub fn on_intent(cx: &Cx<'_>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Option<ClickFn> {
     cx.dispatch.as_ref().map(|d| {
         let d = std::sync::Arc::clone(d);
         std::sync::Arc::new(move || d(make())) as ClickFn
     })
 }
 
-fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
+pub fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
     if let Some(h) = handler {
         element.interactivity().on_click(
             move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, _: &mut gpui_kit::App| h(),
@@ -61,7 +63,7 @@ fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
     element
 }
 
-fn action_chip(
+pub fn action_chip(
     cx: &Cx<'_>,
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -126,6 +128,7 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
         .child(action_chip(cx, "top-trash", "回收站", || Intent::OpenModal("trash".into())))
         .child(action_chip(cx, "top-mcp", "MCP", || Intent::OpenModal("mcp".into())))
         .child(action_chip(cx, "top-grpc", "gRPC", || Intent::OpenModal("grpc".into())))
+        .child(action_chip(cx, "top-protocols", "协议面板", || Intent::ToggleProtocolDock))
 }
 
 fn count_requests(cx: &Cx<'_>) -> usize {
@@ -302,6 +305,16 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
             http_version: spec.http_version,
         }))
     });
+    let method_sender = cx.dispatch.as_ref().cloned();
+    let method_select = hoverable(
+        div().w(px(104.)).h(px(34.)).flex().items_center().px(px(9.))
+            .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
+            .child(label(method, 12., method_color(method, cx.mode))),
+        &p,
+    );
+    let method_select = apply_click(method_select, Some(std::sync::Arc::new(move || {
+        if let Some(d) = &method_sender { d(Intent::CycleMethod); }
+    }) as ClickFn));
     let send = if cx.snap.is_sending {
         let mut b = Button::new("editor-cancel").label("取消").danger();
         if let Some(h) = on_intent(cx, || Intent::CancelSend(String::new())) {
@@ -322,11 +335,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         .child(
             div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(10.))
                 .border_b_1().border_color(p.border)
-                .child(
-                    div().w(px(104.)).h(px(34.)).flex().items_center().px(px(9.))
-                        .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
-                        .child(label(method, 12., method_color(method, cx.mode))),
-                )
+                .child(method_select)
                 .child(
                     div().flex_1().min_w(px(0.)).h(px(34.)).flex().items_center().gap(px(6.))
                         .px(px(11.)).rounded(px(7.))
@@ -350,73 +359,148 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         .child(editor_tab_body(cx))
 }
 
-fn editor_tab_body(cx: &Cx<'_>) -> Div {
+pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let draft = &cx.snap.draft;
     let rows = |key: &str| -> Vec<serde_json::Value> {
         draft.get(key).and_then(serde_json::Value::as_array).cloned().unwrap_or_default()
     };
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(12.)).gap(px(6.));
-    let fields: (&str, &str) = match cx.editor_tab {
-        EditorTab::Params => ("query", "参数名"),
-        EditorTab::Headers => ("headers", "请求头"),
-        _ => ("", ""),
+    let field_input = |id: &str, key: &str| -> Div {
+        cx.form_edits.get(id).map(|state| {
+            div().h(px(30.)).px(px(6.)).flex().items_center()
+                .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+                .child(Input::new(state).id(key.to_string()).h(px(26.)).flex_1())
+        }).unwrap_or_else(|| div().h(px(30.)).child(label(key, 11., p.ink_faint)))
     };
-    if !fields.0.is_empty() {
-        col = col.child(
-            div().flex().gap(px(8.)).pb(px(4.)).border_b_1().border_color(p.border)
-                .child(div().w(px(24.)).child(label("☑", 11., p.ink_faint)))
-                .child(div().flex_1().child(label(fields.1, 11., p.ink_soft)))
-                .child(div().flex_1().child(label("值", 11., p.ink_soft))),
-        );
-        let items = rows(fields.0);
-        for item in &items {
-            let k = item.get("key").and_then(serde_json::Value::as_str).unwrap_or("");
-            let v = item.get("value").and_then(serde_json::Value::as_str).unwrap_or("");
-            let enabled = item.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true);
-            col = col.child(
-                div().flex().items_center().gap(px(8.)).py(px(5.))
-                    .child(label(if enabled { "☑" } else { "☐" }, 11., if enabled { p.brand[5] } else { p.ink_faint }))
-                    .child(div().flex_1().child(label(k, 11.5, p.ink)))
-                    .child(div().flex_1().child(label(v, 11.5, p.ink_soft))),
-            );
-        }
-        if items.is_empty() {
-            col = col.child(label("暂无行，点击下方「新增行」添加", 11., p.ink_faint));
-        }
-        col = col.child(action_chip(cx, "editor-add-row", "新增行", || Intent::SetDraftField("__add_row".into(), fields.0.into())));
-        return col;
-    }
+    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(12.)).gap(px(6.));
     match cx.editor_tab {
-        EditorTab::Body => {
-            let body_type = draft.get("body").and_then(|v| v.get("type")).and_then(serde_json::Value::as_str).unwrap_or("none");
-            let content = draft.get("body").and_then(|v| v.get("content")).and_then(serde_json::Value::as_str).unwrap_or("");
+        EditorTab::Params | EditorTab::Headers => {
+            let (key, title) = if cx.editor_tab == EditorTab::Params { ("query", "查询参数") } else { ("headers", "请求头") };
             col = col.child(
-                div().flex().gap(px(6.))
-                    .child(action_chip(cx, "body-none", "none", || Intent::SetDraftField("body.type".into(), "none".into())))
-                    .child(action_chip(cx, "body-json", "json", || Intent::SetDraftField("body.type".into(), "json".into())))
-                    .child(action_chip(cx, "body-text", "text", || Intent::SetDraftField("body.type".into(), "text".into())))
-                    .child(action_chip(cx, "body-form", "form", || Intent::SetDraftField("body.type".into(), "form".into())))
-                    .child(label(body_type, 11., p.brand[5])),
+                div().flex().gap(px(8.)).pb(px(4.)).border_b_1().border_color(p.border)
+                    .child(div().w(px(24.)).child(label("☑", 11., p.ink_faint)))
+                    .child(div().flex_1().child(label(title, 11., p.ink_soft)))
+                    .child(div().flex_1().child(label("值", 11., p.ink_soft)))
+                    .child(div().w(px(24.))),
             );
-            col.child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
-                .border_1().border_color(p.border).bg(p.code_bg)
-                .child(label(if content.is_empty() { "请求体内容" } else { content }, 11.5, p.code_ink)))
+            let items = rows(key);
+            for item in &items {
+                let id = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                let id_for_del = id.clone();
+                let k = item.get("key").and_then(serde_json::Value::as_str).unwrap_or("");
+                let v = item.get("value").and_then(serde_json::Value::as_str).unwrap_or("");
+                let enabled = item.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true);
+                let toggle_target = key.to_string();
+                let del_target = key.to_string();
+                let chk = hoverable(
+                    div().w(px(24.)).child(label(if enabled { "☑" } else { "☐" }, 11., if enabled { p.brand[5] } else { p.ink_faint })),
+                    &p,
+                );
+                let chk = apply_click(chk, on_intent(cx, move || Intent::ToggleRowEnabled(toggle_target.clone(), id_for_del.clone(), (!enabled).to_string())));
+                let del = hoverable(div().w(px(24.)).child(label("×", 13., p.ink_faint)), &p);
+                let del = apply_click(del, on_intent(cx, move || Intent::DeleteRow(del_target.clone(), id.clone())));
+                col = col.child(
+                    div().flex().items_center().gap(px(8.)).py(px(4.))
+                        .child(chk)
+                        .child(div().flex_1().child(label(k, 11.5, p.ink)))
+                        .child(div().flex_1().child(label(v, 11.5, p.ink_soft)))
+                        .child(del),
+                );
+            }
+            if items.is_empty() { col = col.child(label("暂无行，点击下方「新增行」添加", 11., p.ink_faint)); }
+            col.child(action_chip(cx, "editor-add-row", "新增行", move || Intent::AddRow(key.into(), "row".into())))
+        }
+        EditorTab::Body => {
+            let body = draft.get("body").cloned().unwrap_or(serde_json::json!({ "type": "none" }));
+            let body_type = body.get("type").and_then(serde_json::Value::as_str).unwrap_or("none").to_string();
+            let types = ["none", "json", "raw", "form-urlencoded", "form-data", "binary", "graphql"];
+            let mut bar = div().flex().gap(px(5.));
+            for kind in types {
+                bar = bar.child(hoverable(
+                    apply_click(
+                        div().px(px(8.)).py(px(4.)).rounded(px(5.))
+                            .bg(if body_type == kind { p.brand[0] } else { p.surface_muted })
+                            .child(label(kind, 10.5, if body_type == kind { p.brand[5] } else { p.ink_soft })),
+                        on_intent(cx, move || Intent::SetDraftField("body.type".into(), kind.into())),
+                    ),
+                    &p,
+                ));
+            }
+            col = col.child(bar);
+            match body_type.as_str() {
+                "json" | "raw" => col
+                    .child(field_input("body-content", "body-content"))
+                    .child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
+                        .border_1().border_color(p.border).bg(p.code_bg)
+                        .child(label(body.get("content").and_then(serde_json::Value::as_str).unwrap_or(""), 11.5, p.code_ink))),
+                "graphql" => col
+                    .child(field_input("body-content", "graphql-query"))
+                    .child(label("GraphQL 查询", 11., p.ink_soft))
+                    .child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
+                        .border_1().border_color(p.border).bg(p.code_bg)
+                        .child(label(body.get("query").and_then(serde_json::Value::as_str).unwrap_or(""), 11.5, p.code_ink)))
+                    .child(field_input("field.body.variables", "graphql-variables")),
+                "form-urlencoded" | "form-data" => {
+                    let items = body.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                    for item in &items {
+                        col = col.child(div().flex().gap(px(8.)).py(px(4.))
+                            .child(div().flex_1().child(label(item.get("key").and_then(serde_json::Value::as_str).unwrap_or(""), 11.5, p.ink)))
+                            .child(div().flex_1().child(label(item.get("value").and_then(serde_json::Value::as_str).unwrap_or(""), 11.5, p.ink_soft))));
+                    }
+                    let add_kind = body_type.clone();
+                    col.child(action_chip(cx, "body-add-item", "新增字段", move || Intent::AddRow("body".into(), add_kind.clone())))
+                }
+                "binary" => col.child(field_input("body-content", "binary-path"))
+                    .child(label("文件内容以 base64 形式进入 reqora-core 发送链", 10.5, p.ink_faint)),
+                _ => col.child(panels::empty_state("无请求体", "选择上方类型开始编辑", cx.mode)),
+            }
         }
         EditorTab::Auth => {
-            let auth_type = draft.get("auth").and_then(|v| v.get("type")).and_then(serde_json::Value::as_str).unwrap_or("none");
-            col.child(label("鉴权方式", 11., p.ink_soft))
-                .child(div().flex().gap(px(6.))
-                    .child(action_chip(cx, "auth-none", "无", || Intent::SetDraftField("auth.type".into(), "none".into())))
-                    .child(action_chip(cx, "auth-bearer", "Bearer", || Intent::SetDraftField("auth.type".into(), "bearer".into())))
-                    .child(action_chip(cx, "auth-basic", "Basic", || Intent::SetDraftField("auth.type".into(), "basic".into())))
-                    .child(label(auth_type, 11., p.brand[5])))
-                .child(label("私密凭据由本机保险库加密保存，不进入日志", 10.5, p.ink_faint))
+            let auth = draft.get("auth").cloned().unwrap_or(serde_json::json!({ "type": "none" }));
+            let auth_type = auth.get("type").and_then(serde_json::Value::as_str).unwrap_or("none");
+            let types = ["none", "bearer", "basic", "apiKey", "oauth2"];
+            let mut bar = div().flex().gap(px(5.));
+            for kind in types {
+                bar = bar.child(apply_click(
+                    div().px(px(8.)).py(px(4.)).rounded(px(5.))
+                        .bg(if auth_type == kind { p.brand[0] } else { p.surface_muted })
+                        .child(label(kind, 10.5, if auth_type == kind { p.brand[5] } else { p.ink_soft })),
+                    on_intent(cx, move || Intent::SetDraftField("auth.type".into(), kind.into())),
+                ));
+            }
+            col = col.child(bar);
+            match auth_type {
+                "bearer" => col.child(field_input("field.auth.token", "bearer-token")),
+                "basic" => col.child(field_input("field.auth.username", "basic-username"))
+                    .child(field_input("field.auth.password", "basic-password")),
+                "apiKey" => col.child(field_input("field.auth.key", "api-key"))
+                    .child(field_input("field.auth.value", "api-value")),
+                "oauth2" => col.child(label("OAuth 2.0 凭据由本机保险库加密保存", 10.5, p.ink_faint)),
+                _ => col.child(label("当前请求不使用鉴权", 10.5, p.ink_faint)),
+            }
         }
-        EditorTab::Scripts => col.child(label("前置 / 后置脚本：使用受限 JS 运行时执行", 11., p.ink_faint)),
-        EditorTab::Assertions => col.child(label("断言：校验状态码、响应头与 JSON 字段", 11., p.ink_faint)),
-        EditorTab::Settings => col.child(label("超时、重定向、TLS、代理与协议设置", 11., p.ink_faint)),
-        _ => col,
+        EditorTab::Scripts => col
+            .child(label("前置 / 后置脚本", 11.5, p.ink))
+            .child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
+                .border_1().border_color(p.border).bg(p.code_bg)
+                .child(label(draft.get("preScript").and_then(serde_json::Value::as_str).unwrap_or("// 使用受限 JS 运行时执行"), 11.5, p.code_ink)))
+            .child(div().flex_1().min_h(px(0.)).p(px(10.)).rounded(px(6.))
+                .border_1().border_color(p.border).bg(p.code_bg)
+                .child(label(draft.get("postScript").and_then(serde_json::Value::as_str).unwrap_or("// 校验响应并提取变量"), 11.5, p.code_ink))),
+        EditorTab::Assertions => {
+            let items = draft.get("assertions").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            for item in &items {
+                col = col.child(div().px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
+                    .child(label(item.get("expression").and_then(serde_json::Value::as_str).unwrap_or("断言"), 11.5, p.ink)));
+            }
+            if items.is_empty() { col = col.child(panels::empty_state("暂无断言", "添加状态码 / JSON 路径断言", cx.mode)); }
+            col.child(action_chip(cx, "assertion-add", "新增断言", || Intent::AddRow("assertions".into(), "row".into())))
+        }
+        EditorTab::Settings => col
+            .child(label("请求设置", 11.5, p.ink))
+            .child(label("超时、重定向、TLS、代理与协议设置由 reqora-core 统一执行", 10.5, p.ink_faint))
+            .child(action_chip(cx, "open-settings", "打开设置中心", || Intent::OpenModal("settings".into())))
+            .child(panels::protocol_panel(cx)),
     }
 }
 
@@ -508,6 +592,7 @@ pub fn statusbar(cx: &Cx<'_>) -> Div {
         .border_t_1().border_color(p.border).bg(p.surface)
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(p.ok))
         .child(label("Reqora GPUI", 10., p.ink_faint))
+        .child(label(if cx.snap.error.is_some() { "⚠ 存在错误" } else { "就绪" }, 10., if cx.snap.error.is_some() { palette(cx.mode).warn } else { p.ok }))
         .child(div().ml_auto().child(label("⌘↩ 发送 · ⌘K 搜索 · ⌘S 保存 · ⌘` 控制台", 10., p.ink_faint)))
 }
 
@@ -518,14 +603,97 @@ pub struct AppView {
     refresh_subscribed: std::sync::atomic::AtomicBool,
     url_input: gpui_kit::Entity<InputState>,
     _url_subscription: gpui_kit::Subscription,
+    inputs: std::collections::HashMap<String, gpui_kit::Entity<InputState>>,
+    form_edits: std::collections::HashMap<String, gpui_kit::Entity<InputState>>,
+    _input_subscriptions: Vec<gpui_kit::Subscription>,
 }
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = crate::workspace::Workspace::start();
         workspace.dispatch(Intent::LoadWorkspace);
-        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/api"));
+        let mut inputs = std::collections::HashMap::new();
+        let mut _input_subscriptions = Vec::new();
+        let specs: &[(&str, &str)] = &[
+            ("field.method", "GET"), ("field.name", "未命名请求"),
+            ("field.body.content", ""), ("field.body.variables", ""),
+            ("field.auth.token", ""), ("field.auth.username", ""),
+            ("field.auth.password", ""), ("field.auth.key", ""), ("field.auth.value", ""),
+            ("modal.search", ""), ("modal.import", ""),
+            ("modal.mcp.name", "local"), ("modal.mcp.url", ""), ("modal.mcp.command", ""),
+            ("modal.mcp.tool", ""), ("modal.mcp.args", "{}"),
+            ("modal.grpc.address", ""), ("modal.grpc.service", ""),
+            ("modal.grpc.method", ""), ("modal.grpc.message", "{}"),
+            ("modal.tcp.address", ""), ("modal.tcp.payload", ""),
+            ("modal.mock.port", "3000"), ("modal.bulk.method", "GET"),
+        ];
         let sender = workspace.sender();
+        for (id, initial) in specs {
+            let state = cx.new(|cx| {
+                let mut s = InputState::new(window, cx);
+                if !initial.is_empty() { s = s.default_value(*initial); }
+                s
+            });
+            let s = sender.clone();
+            let path = (*id).to_string();
+            let is_url = *id == "field.url";
+            let sub = cx.subscribe(&state, move |_, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) || matches!(event, InputEvent::PressEnter { .. }) {
+                    let value = input.read(cx).value().to_string();
+                    let intent = if is_url {
+                        Intent::SetUrl(value)
+                    } else if path == "field.method" {
+                        Intent::SetMethod(value)
+                    } else if path == "field.name" {
+                        Intent::SetDraftName(value)
+                    } else if path == "field.body.content" {
+                        Intent::SetBodyContent(value)
+                    } else if let Some(rest) = path.strip_prefix("field.auth.") {
+                        let _ = rest;
+                        Intent::SetDraftField(path.clone(), value)
+                    } else if path == "modal.search" {
+                        Intent::SetSearchQuery(value)
+                    } else {
+                        Intent::SetModalField(path.clone(), value)
+                    };
+                    let _ = s.send(intent);
+                }
+            });
+            _input_subscriptions.push(sub);
+            inputs.insert((*id).to_string(), state);
+        }
+        let mut form_edits = std::collections::HashMap::new();
+        let form_specs: &[(&str, &str, &str)] = &[
+            ("row-key", "", "__new_row_key"),
+            ("row-value", "", "__new_row_value"),
+            ("body-content", "", "body.content"),
+            ("mcp-args", "{}", "__mcp_args"),
+        ];
+        for (id, initial, path) in form_specs {
+            let state = cx.new(|cx| {
+                let mut s = InputState::new(window, cx);
+                if !initial.is_empty() { s = s.default_value(*initial); }
+                s
+            });
+            let s = sender.clone();
+            let path = (*path).to_string();
+            let sub = cx.subscribe(&state, move |_, input, event: &InputEvent, cx| {
+                let _ = &s;
+                if matches!(event, InputEvent::Change) || matches!(event, InputEvent::PressEnter { .. }) {
+                    let value = input.read(cx).value().to_string();
+                    let intent = match path.as_str() {
+                        "__new_row_key" | "__new_row_value" => Intent::SetModalField(path.clone(), value),
+                        "body.content" => Intent::SetBodyContent(value),
+                        _ => Intent::SetModalField(path.clone(), value),
+                    };
+                    let _ = s.send(intent);
+                }
+            });
+            _input_subscriptions.push(sub);
+            form_edits.insert((*id).to_string(), state);
+        }
+        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/api"));
+        form_edits.insert("url-input".to_string(), url_input.clone());
         let _url_subscription = cx.subscribe(&url_input, move |_this, input, event: &InputEvent, _cx| {
             if matches!(event, InputEvent::PressEnter { .. }) || matches!(event, InputEvent::Change) {
                 let _ = sender.send(Intent::SetUrl(input.read(_cx).value().to_string()));
@@ -536,6 +704,9 @@ impl AppView {
             refresh_subscribed: std::sync::atomic::AtomicBool::new(false),
             url_input,
             _url_subscription,
+            inputs,
+            form_edits,
+            _input_subscriptions,
         }
     }
 
@@ -546,7 +717,7 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.workspace.snapshot();
         let mode = ThemeMode::from_mode_name(&snap.theme);
         let sender = self.workspace.sender();
@@ -575,7 +746,32 @@ impl Render for AppView {
             stacked: snap.stacked,
             dispatch,
             url_input: &self.url_input,
+            inputs: &self.inputs,
+            form_edits: &self.form_edits,
         };
+        // Keep native input fields in sync with workspace-owned draft/forms.
+        for (id, value) in [
+            ("field.method", snap.draft.get("method").and_then(serde_json::Value::as_str).unwrap_or("GET").to_string()),
+            ("field.name", snap.draft.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.body.content", snap.draft.get("body").and_then(|b| b.get("content")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.body.variables", snap.draft.get("body").and_then(|b| b.get("variables")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.auth.token", snap.draft.get("auth").and_then(|a| a.get("token")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.auth.username", snap.draft.get("auth").and_then(|a| a.get("username")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.auth.password", snap.draft.get("auth").and_then(|a| a.get("password")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.auth.key", snap.draft.get("auth").and_then(|a| a.get("key")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("field.auth.value", snap.draft.get("auth").and_then(|a| a.get("value")).and_then(serde_json::Value::as_str).unwrap_or("").to_string()),
+            ("modal.search", snap.search_query.clone()),
+            ("modal.import", snap.modal_fields.get("import").cloned().unwrap_or_default()),
+        ] {
+            if let Some(input) = self.inputs.get(id) {
+                let current = input.read(cx).value().to_string();
+                if current != value {
+                    input.update(cx, |state, cx| {
+                        state.replace_all(value.clone(), window, cx);
+                    });
+                }
+            }
+        }
         div()
             .size_full().flex().flex_col().bg(p.surface).text_color(p.ink)
             .font_family("-apple-system")
@@ -594,49 +790,11 @@ impl Render for AppView {
     }
 }
 
-pub fn editor_tab_body_for_modal(modal: panels::Modal, cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    match modal {
-        panels::Modal::Search => {
-            let q = &cx.snap.search_query;
-            div().flex().flex_col().gap(px(8.))
-                .child(div().h(px(32.)).px(px(10.)).flex().items_center()
-                    .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
-                    .child(label(if q.is_empty() { "输入关键字…" } else { q.as_str() }, 11.5, if q.is_empty() { p.ink_faint } else { p.ink })))
-                .child(label("按集合 / 接口 / 用例检索工作区实体", 10.5, p.ink_faint))
-        }
-        panels::Modal::Environment => {
-            let envs = cx.snap.snapshot.get("environments").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-            let mut col = div().flex().flex_col().gap(px(4.));
-            for env in &envs {
-                let name = env.get("name").and_then(serde_json::Value::as_str).unwrap_or("环境");
-                col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-                    .child(label(name, 11.5, p.ink)));
-            }
-            if envs.is_empty() { col = col.child(label("暂无环境，变量可在请求中通过 {{key}} 引用", 10.5, p.ink_faint)); }
-            col
-        }
-        panels::Modal::Settings => {
-            let settings = &cx.snap.snapshot["settings"];
-            let timeout = settings.get("timeoutSecs").and_then(serde_json::Value::as_u64).unwrap_or(30);
-            let verify = settings.get("verifyTls").and_then(serde_json::Value::as_bool).unwrap_or(true);
-            div().flex().flex_col().gap(px(6.))
-                .child(label(format!("请求超时: {timeout}s"), 11.5, p.ink))
-                .child(label(format!("TLS 校验: {}", if verify { "开启" } else { "关闭" }), 11.5, p.ink))
-                .child(label("主题与存储由本机配置与 SQLite 管理", 10.5, p.ink_faint))
-        }
-        panels::Modal::ImportExport => div().flex().gap(px(8.))
-            .child(action_chip(cx, "import-openapi", "OpenAPI", || Intent::OpenModal("import-export".into())))
-            .child(action_chip(cx, "import-postman", "Postman", || Intent::OpenModal("import-export".into())))
-            .child(action_chip(cx, "import-curl", "cURL", || Intent::OpenModal("import-export".into()))),
-        panels::Modal::ErrorLog => {
-            let mut col = div().flex().flex_col().gap(px(4.));
-            for line in cx.snap.logs.iter().rev().take(8) {
-                col = col.child(label(line.as_str(), 10.5, p.ink_soft));
-            }
-            if cx.snap.logs.is_empty() { col = col.child(label("暂无日志", 10.5, p.ink_faint)); }
-            col
-        }
-        _ => div().child(label("原生对话框", 10.5, p.ink_faint)),
-    }
+pub fn hoverable(element: Div, p: &crate::theme::Palette) -> Div {
+    use gpui_kit::StyleRefinement;
+    let hover_color = p.hover;
+    element.hover(move |style| StyleRefinement {
+        background: Some(gpui_kit::Fill::Color(hover_color.into())),
+        ..style
+    })
 }

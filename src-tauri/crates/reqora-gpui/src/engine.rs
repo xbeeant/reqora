@@ -14,7 +14,8 @@ use reqora_lib::paths::app_data_dir;
 use reqora_lib::projects::ProjectRegistry;
 use reqora_lib::service::vault::Vault;
 use reqora_lib::storage::WorkspaceStore;
-use serde_json::Value;
+use std::collections::BTreeMap;
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Lazy single instance of the desktop service stack. The store opens the
@@ -25,11 +26,16 @@ static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 struct Runtime {
     http: HttpService,
     store: WorkspaceStore,
+    config: Config,
+    mcp: reqora_lib::service::mcp::McpManager,
+    grpc: Arc<reqora_lib::service::grpc::GrpcManager>,
+    mock: reqora_core::service::mock::MockHandle,
 }
 
 fn runtime() -> Result<&'static Runtime, String> {
     RUNTIME.get_or_init(|| {
         let config = Config::from_env().map_err(|error| format!("配置无效: {error}"))?;
+        let runtime_config = config.clone();
         let data_dir = app_data_dir().map_err(|error| format!("数据目录不可用: {error}"))?;
         let registry = ProjectRegistry::new(data_dir.clone())
             .map_err(|error| format!("项目注册表不可用: {error}"))?;
@@ -43,7 +49,10 @@ fn runtime() -> Result<&'static Runtime, String> {
             config,
             cookies: Arc::new(Mutex::new(CookieStore::default())),
         };
-        Ok(Runtime { http, store })
+        let mcp = reqora_lib::service::mcp::McpManager::default();
+        let grpc = Arc::new(reqora_lib::service::grpc::GrpcManager::default());
+        let mock = Arc::new(Mutex::new(reqora_core::service::mock::MockRuntime::default()));
+        Ok(Runtime { http, store, config: runtime_config, mcp, grpc, mock })
     }).as_ref().map_err(Clone::clone)
 }
 
@@ -129,6 +138,197 @@ pub fn send_request(spec: &crate::state::WireRequestSpec, settings: &Value) -> O
         .enable_all().build().ok()?;
     let _guard = rt.enter();
     smol::block_on(send_request_async(spec, settings))
+}
+
+
+/// MCP connect/call using `reqora-lib::service::mcp` (stdio/http, no shell).
+pub async fn mcp_connect(config: &Value) -> Result<Value, String> {
+    let parsed: reqora_lib::service::mcp::McpServerConfig =
+        serde_json::from_value(config.clone()).map_err(|e| format!("MCP 配置无效: {e}"))?;
+    if parsed.transport == "stdio" && parsed.command.trim().is_empty() {
+        return Err("stdio 传输必须指定命令".into());
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let _guard = rt.enter();
+    let result = runtime()?.mcp.connect(&parsed).await?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+
+pub async fn mcp_call(name: &str, tool: &str, args: Value) -> Result<Value, String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let _guard = rt.enter();
+    let result = runtime()?.mcp.call(name, tool, args).await?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+
+pub async fn mcp_disconnect(name: &str) -> bool {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+    let _guard = rt.enter();
+    runtime().map(|r| smol::block_on(r.mcp.disconnect(name))).unwrap_or(false)
+}
+
+/// gRPC reflect / invoke using `reqora-lib::service::grpc`.
+pub async fn grpc_reflect(address: &str, headers: &BTreeMap<String, String>, timeout_ms: Option<u64>) -> Result<Value, String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let _guard = rt.enter();
+    let tls = reqora_lib::service::tls::TlsOptions::default();
+    let result = runtime()?.grpc.reflect(address, headers, timeout_ms, &tls).await?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+
+pub async fn grpc_invoke(spec: &Value) -> Result<Value, String> {
+    let parsed: reqora_lib::service::grpc::GrpcInvokeSpec =
+        serde_json::from_value(spec.clone()).map_err(|e| format!("gRPC 调用参数无效: {e}"))?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let _guard = rt.enter();
+    let result = runtime()?.grpc.invoke(parsed).await?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+
+/// TCP debug using `reqora-lib::service::tcp`.
+pub async fn tcp_debug(spec: &Value) -> Result<Value, String> {
+    let parsed: reqora_lib::service::tcp::TcpDebugSpec =
+        serde_json::from_value(spec.clone()).map_err(|e| format!("TCP 参数无效: {e}"))?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let _guard = rt.enter();
+    let result = reqora_lib::service::tcp::debug(&parsed).await?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+
+/// Local mock server using `reqora-core::service::mock` (loopback only).
+pub async fn mock_start(port: u16, rules: Vec<reqora_core::service::mock::MockRule>) -> Result<Value, String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let _guard = rt.enter();
+    let handle = runtime()?.mock.clone();
+    let result = reqora_core::service::mock::start(&handle, port, rules).await.map_err(|e| e.to_string())?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+
+pub async fn mock_stop() {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+    let _guard = rt.enter();
+    if let Ok(runtime) = runtime() {
+        let handle = runtime.mock.clone();
+        reqora_core::service::mock::stop(&handle).await;
+    }
+}
+
+/// Runtime configuration snapshot from `reqora-core::config::Config`.
+pub fn runtime_config() -> Value {
+    runtime().map(|r| serde_json::json!({
+        "requestTimeoutSecs": r.config.request_timeout_secs,
+        "maxResponseBytes": r.config.max_response_bytes,
+        "maxWorkspaceBytes": r.config.max_workspace_bytes,
+        "logLevel": format!("{:?}", r.config.log_level),
+    })).unwrap_or_default()
+}
+
+/// Parse a cURL command into a WireRequestSpec (no shell execution).
+pub fn parse_curl(text: &str) -> Result<Value, String> {
+    let trimmed = text.trim();
+    if !trimmed.to_ascii_lowercase().starts_with("curl ") {
+        return Err("仅支持以 curl 开头的命令文本".into());
+    }
+    let mut method = "GET".to_string();
+    let mut url = String::new();
+    let mut headers = Vec::new();
+    let mut body = String::new();
+    let tokens = shell_words(trimmed);
+    let mut i = 1;
+    while i < tokens.len() {
+        let token = tokens[i].as_str();
+        match token {
+            "-X" | "--request" => {
+                i += 1;
+                if let Some(m) = tokens.get(i) { method = m.to_ascii_uppercase(); }
+            }
+            "-H" | "--header" => {
+                i += 1;
+                if let Some((k, v)) = tokens.get(i).and_then(|h| h.split_once(':')) {
+                    headers.push(json!({ "id": format!("h{}", headers.len()), "key": k.trim(), "value": v.trim(), "enabled": true }));
+                }
+            }
+            "-d" | "--data" | "--data-raw" => {
+                i += 1;
+                if let Some(d) = tokens.get(i) { body.push_str(d); }
+            }
+            _ if token.starts_with('-') => {}
+            _ if url.is_empty() => url = token.to_string(),
+            _ => {}
+        }
+        i += 1;
+    }
+    if url.is_empty() { return Err("cURL 命令缺少 URL".into()); }
+    Ok(json!({
+        "id": "", "name": "导入的 cURL 请求", "method": method, "url": url,
+        "headers": headers, "query": [],
+        "body": if body.is_empty() { json!({ "type": "none" }) } else { json!({ "type": "raw", "content": body, "contentType": "text/plain" }) },
+        "auth": { "type": "none" }
+    }))
+}
+
+fn shell_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in input.chars() {
+        match (quote, ch) {
+            (None, '\'') | (None, '"') => quote = Some(ch),
+            (Some(q), c) if q == c => quote = None,
+            (None, c) if c.is_whitespace() => {
+                if !current.is_empty() { words.push(std::mem::take(&mut current)); }
+            }
+            (_, c) => current.push(c),
+        }
+    }
+    if !current.is_empty() { words.push(current); }
+    words
+}
+
+/// Import a Postman/OpenAPI JSON collection into the workspace snapshot.
+pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, String> {
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("JSON 解析失败: {e}"))?;
+    let name = root.get("info").and_then(|v| v.get("name")).and_then(Value::as_str)
+        .or_else(|| root.get("info").and_then(|v| v.get("title")).and_then(Value::as_str))
+        .unwrap_or("导入的集合").to_string();
+    let mut items = Vec::new();
+    if let Some(arr) = root.get("item").and_then(Value::as_array) {
+        for (ix, item) in arr.iter().enumerate() {
+            let req = item.get("request");
+            let method = req.and_then(|r| r.get("method")).and_then(Value::as_str).unwrap_or("GET").to_string();
+            let url = req.and_then(|r| r.get("url")).and_then(Value::as_str)
+                .or_else(|| req.and_then(|r| r.get("url")).and_then(|u| u.get("raw")).and_then(Value::as_str))
+                .unwrap_or("").to_string();
+            let headers = req.and_then(|r| r.get("header")).and_then(Value::as_array).cloned().unwrap_or_default();
+            let item_name = item.get("name").and_then(Value::as_str).unwrap_or("导入的请求").to_string();
+            items.push(json!({
+                "id": format!("imported-{}-{}", name, ix), "name": item_name,
+                "method": method, "url": url, "headers": headers, "query": [],
+                "body": { "type": "none" }, "auth": { "type": "none" }
+            }));
+        }
+    } else if let Some(paths) = root.get("paths").and_then(Value::as_object)
+        .filter(|_| root.get("openapi").is_some() || root.get("swagger").is_some()) {
+            for (path, methods) in paths {
+                if let Some(map) = methods.as_object() {
+                    for (method, op) in map {
+                        items.push(json!({
+                            "id": format!("imported-{}-{}-{}", name, method, path),
+                            "name": op.get("summary").and_then(Value::as_str).unwrap_or(path),
+                            "method": method.to_ascii_uppercase(), "url": path,
+                            "headers": [], "query": [], "body": { "type": "none" }, "auth": { "type": "none" }
+                        }));
+                    }
+                }
+            }
+    }
+    if items.is_empty() { return Err("未识别到 Postman/OpenAPI 请求条目".into()); }
+    let mut next = snapshot.clone();
+    let cols = next.as_object_mut().map(|o| o.entry("collections").or_insert_with(|| json!([]))).expect("object");
+    if let Some(arr) = cols.as_array_mut() {
+        arr.push(json!({ "id": format!("col-{}", name), "name": name, "items": items }));
+    }
+    Ok(next)
 }
 
 #[cfg(test)]

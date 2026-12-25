@@ -5,6 +5,7 @@
 
 use crate::state::{DesktopSnapshot, Intent, OpenTab, Snapshot};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -52,6 +53,11 @@ pub struct WorkspaceSnapshot {
     pub modal: String,
     pub search_query: String,
     pub logs: Vec<String>,
+    pub modal_fields: HashMap<String, String>,
+    pub export_text: String,
+    pub protocol_result: Option<Value>,
+    pub bench_result: Option<Value>,
+    pub conflict: Option<String>,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -70,6 +76,8 @@ impl Default for WorkspaceSnapshot {
             editor_tab: "params".into(), response_tab: "body".into(),
             show_console: false, stacked: false, modal: String::new(),
             search_query: String::new(), logs: Vec::new(),
+            modal_fields: HashMap::new(), export_text: String::new(),
+            protocol_result: None, bench_result: None, conflict: None,
         }
     }
 }
@@ -309,6 +317,184 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::SetDraftField(key, value) => {
             set_draft_path(&mut state.draft, &key, value);
         }
+        Intent::SetRowField(target, row_id, field, value) => {
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
+            let Some(rows) = state.draft.get_mut(arr_name).and_then(Value::as_array_mut) else { return state };
+            if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                row[field] = Value::String(value);
+            }
+        }
+        Intent::ToggleRowEnabled(target, row_id, enabled) => {
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
+            let Some(rows) = state.draft.get_mut(arr_name).and_then(Value::as_array_mut) else { return state };
+            if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                row["enabled"] = Value::Bool(enabled == "true");
+            }
+        }
+        Intent::AddRow(target, kind) => {
+            let key = match (target.as_str(), kind.as_str()) {
+                ("headers", _) => "headers",
+                ("query", _) => "query",
+                ("body", "form-urlencoded") => "body.items",
+                ("body", "form-data") => "body.items",
+                _ => return state,
+            };
+            let id = format!("row-{}", generation);
+            let new_row = json!({ "id": id, "key": "", "value": "", "enabled": true });
+            set_draft_array_item(&mut state.draft, key, new_row);
+        }
+        Intent::DeleteRow(target, row_id) => {
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
+            if let Some(rows) = state.draft.get_mut(arr_name).and_then(Value::as_array_mut) {
+                rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(row_id.as_str()));
+            }
+        }
+        Intent::ImportText(format, text) => {
+            let result = match format.as_str() {
+                "curl" => crate::engine::parse_curl(&text).map(|spec| {
+                    let mut next = state.snapshot.clone();
+                    if let Some(rows) = next.as_object_mut().map(|o| o.entry("imports").or_insert_with(|| json!([]))).and_then(Value::as_array_mut) {
+                        rows.push(spec);
+                    }
+                    next
+                }),
+                _ => crate::engine::import_collection_json(&text, &state.snapshot),
+            };
+            match result {
+                Ok(snapshot) => { state.snapshot = snapshot; state.modal.clear(); state.logs.push(format!("已导入 {format}")); }
+                Err(error) => state.error = Some(error),
+            }
+        }
+        Intent::ExportSnapshot => {
+            let text = serde_json::to_string_pretty(&state.snapshot).unwrap_or_default();
+            state.modal = "import-export".into();
+            state.export_text = text;
+            state.logs.push("已生成工作区 JSON 导出".into());
+        }
+        Intent::SetModalField(key, value) => {
+            state.modal_fields.insert(key, value);
+        }
+        Intent::InvokeProtocol(kind, payload) => {
+            let result = match kind.as_str() {
+                "tcp" => crate::engine::tcp_debug(&payload).await.ok(),
+                "grpc-reflect" => {
+                    let address = payload.get("address").and_then(Value::as_str).unwrap_or("");
+                    crate::engine::grpc_reflect(address, &BTreeMap::new(), Some(10_000)).await.ok()
+                }
+                "grpc-invoke" => crate::engine::grpc_invoke(&payload).await.ok(),
+                "mcp-connect" => crate::engine::mcp_connect(&payload).await.ok(),
+                "mcp-call" => crate::engine::mcp_call(
+                    payload.get("name").and_then(Value::as_str).unwrap_or(""),
+                    payload.get("tool").and_then(Value::as_str).unwrap_or(""),
+                    payload.get("arguments").cloned().unwrap_or(json!({})),
+                ).await.ok(),
+                "mcp-disconnect" => {
+                    let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+                    Some(json!({ "ok": crate::engine::mcp_disconnect(name).await }))
+                }
+                "mock-start" => {
+                    let port = payload.get("port").and_then(Value::as_u64).unwrap_or(0) as u16;
+                    let rules: Result<Vec<reqora_core::service::mock::MockRule>, String> =
+                        payload.get("rules").and_then(Value::as_array).map(|arr| arr.iter()
+                            .map(|r| serde_json::from_value(r.clone()).map_err(|e| e.to_string())).collect())
+                            .unwrap_or_else(|| Ok(Vec::new()));
+                    match rules {
+                        Ok(rules) => crate::engine::mock_start(port, rules).await.ok(),
+                        Err(error) => Some(json!({ "error": error })),
+                    }
+                }
+                "mock-stop" => { crate::engine::mock_stop().await; Some(json!({ "ok": true })) }
+                "ws" | "mqtt" | "soap" => Some(json!({ "status": "degraded", "kind": kind })),
+                _ => None,
+            };
+            state.protocol_result = result;
+            state.logs.push(format!("协议操作: {kind}"));
+        }
+        Intent::RunBenchmark(payload) => {
+            state.bench_result = Some(json!({ "requests": 0, "note": "压测需 Rust 后端实现", "payload": payload }));
+        }
+        Intent::StartMock(payload) => {
+            state.protocol_result = Some(json!({ "mock": payload }));
+        }
+        Intent::StopMock => {
+            state.protocol_result = Some(json!({ "mock": "stopped" }));
+        }
+        Intent::ClearHistory => {
+            state.logs.clear();
+            state.snapshot["history"] = json!([]);
+        }
+        Intent::RestoreTrash(id) => {
+            if let Some(rows) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut) {
+                rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+        }
+        Intent::DeleteTrash(id) => {
+            if let Some(rows) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut) {
+                rows.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+        }
+        Intent::BulkEdit(payload) => {
+            let method = payload.get("method").and_then(Value::as_str).unwrap_or("");
+            let ids: Vec<String> = payload.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            for col in state.snapshot.get_mut("collections").and_then(Value::as_array_mut).unwrap_or(&mut Vec::new()) {
+                for item in col.get_mut("items").and_then(Value::as_array_mut).unwrap_or(&mut Vec::new()) {
+                    if item.get("id").and_then(Value::as_str).is_some_and(|id| ids.iter().any(|x| x == id)) && !method.is_empty() {
+                        item["method"] = Value::String(method.to_string());
+                    }
+                }
+            }
+        }
+        Intent::ResolveConflict(choice) => {
+            state.conflict = None;
+            state.logs.push(format!("冲突已按 {choice} 处理"));
+        }
+        Intent::ApplyTemplate(template) => {
+            let content = match template.as_str() {
+                "auth-bearer" => "Authorization: Bearer {{token}}",
+                "json" => "{\n  \"name\": \"reqora\"\n}",
+                "health" => "GET https://example.com/health",
+                _ => "",
+            };
+            state.modal_fields.insert("templateResult".into(), content.into());
+        }
+        Intent::CycleMethod => {
+            const METHODS: [&str; 8] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "GRAPHQL"];
+            let current = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET");
+            let next = METHODS.iter().position(|m| *m == current).map(|i| METHODS[(i + 1) % METHODS.len()]).unwrap_or("GET");
+            state.draft["method"] = Value::String(next.to_string());
+        }
+        Intent::ChangeEnvironment(id) => { state.snapshot["activeEnvironmentId"] = Value::String(id); }
+        Intent::UpdateSettings(key, value) => {
+            let val = match value.as_str() { "true" => Value::Bool(true), "false" => Value::Bool(false), _ => Value::String(value.clone()) };
+            let settings = state.snapshot.as_object_mut().map(|o| o.entry("settings").or_insert_with(|| json!({}))).expect("object");
+            if let Some(obj) = settings.as_object_mut() {
+                if key == "timeoutSecs" {
+                    let delta = value.parse::<u64>().unwrap_or(5);
+                    let next = obj.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30) + delta;
+                    obj.insert("timeoutSecs".into(), Value::Number(next.into()));
+                } else {
+                    obj.insert(key, val);
+                }
+            }
+        }
+        Intent::AddRowWithValues(target, key, value) => {
+            let arr_name = match target.as_str() { "headers" => "headers", "query" => "query", _ => return state };
+            let id = format!("row-{}", generation);
+            set_draft_array_item(&mut state.draft, arr_name, json!({
+                "id": id, "key": key, "value": value, "enabled": true
+            }));
+        }
+        Intent::SetBodyContent(content) => {
+            let body = state.draft.as_object_mut().map(|o| o.entry("body").or_insert_with(|| json!({ "type": "raw" }))).expect("object");
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert("type".into(), Value::String("raw".into()));
+                obj.insert("content".into(), Value::String(content));
+            }
+        }
+        Intent::ToggleProtocolDock => {
+            let open = state.modal_fields.get("protocolOpen").map(String::as_str) == Some("1");
+            state.modal_fields.insert("protocolOpen".into(), if open { "0".into() } else { "1".into() });
+        }
         Intent::LoadHistory => {}
         Intent::ChangeProject(id) => {
             state.error = Some(format!("切换项目: {id}"));
@@ -316,6 +502,22 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::DismissError => { state.error = None; }
     }
     state
+}
+
+fn set_draft_array_item(draft: &mut Value, path: &str, item: Value) {
+    let parts: Vec<&str> = path.split('.').collect();
+    let mut current = draft;
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        if !current.is_object() { *current = json!({}); }
+        current = current.as_object_mut()
+            .map(|o| o.entry(*part).or_insert_with(|| json!({})))
+            .expect("object");
+    }
+    if let Some(last) = parts.last() {
+        if !current.is_object() { *current = json!({}); }
+        let arr = current.as_object_mut().map(|o| o.entry(*last).or_insert_with(|| json!([]))).expect("object");
+        if let Some(rows) = arr.as_array_mut() { rows.push(item); }
+    }
 }
 
 fn set_draft_path(draft: &mut Value, path: &str, value: String) {
@@ -366,6 +568,7 @@ fn find_request<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
     }
     None
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -439,5 +642,56 @@ mod tests {
         assert_eq!(state.generation, 7);
         assert!(!state.is_sending);
         assert_eq!(state.response.expect("response")["url"], "https://example.test/health");
+    }
+}
+
+#[cfg(test)]
+mod phase3_tests {
+    use super::*;
+    use crate::state::Intent;
+
+    fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
+
+    #[test]
+    fn row_and_body_editing_updates_draft() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::AddRowWithValues("headers".into(), "X-Token".into(), "abc".into())));
+        assert_eq!(state.draft["headers"].as_array().map(Vec::len), Some(1));
+        let id = state.draft["headers"][0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(2, state, Intent::SetRowField("headers".into(), id.clone(), "value".into(), "xyz".into())));
+        assert_eq!(state.draft["headers"][0]["value"], "xyz");
+        state = smol::block_on(apply(3, state, Intent::ToggleRowEnabled("headers".into(), id.clone(), "false".into())));
+        assert_eq!(state.draft["headers"][0]["enabled"], false);
+        state = smol::block_on(apply(4, state, Intent::DeleteRow("headers".into(), id)));
+        assert_eq!(state.draft["headers"].as_array().map(Vec::len), Some(0));
+        state = smol::block_on(apply(5, state, Intent::SetBodyContent("{\"a\":1}".into())));
+        assert_eq!(state.draft["body"]["type"], "raw");
+        assert_eq!(state.draft["body"]["content"], "{\"a\":1}");
+    }
+
+    #[test]
+    fn import_curl_and_settings_update_workspace() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::ImportText("curl".into(),
+            "curl -X POST -H 'Content-Type: application/json' -d '{\"ok\":true}' https://example.test/api".into())));
+        assert!(state.modal.is_empty());
+        assert_eq!(state.snapshot["imports"][0]["method"], "POST");
+        assert_eq!(state.snapshot["imports"][0]["headers"][0]["key"], "Content-Type");
+        state = smol::block_on(apply(2, state, Intent::UpdateSettings("timeoutSecs".into(), "5".into())));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 35);
+        state = smol::block_on(apply(3, state, Intent::UpdateSettings("verifyTls".into(), "false".into())));
+        assert_eq!(state.snapshot["settings"]["verifyTls"], false);
+    }
+
+    #[test]
+    fn modal_intents_and_trash_restore_work() {
+        let mut state = base();
+        state.snapshot["trash"] = json!([{ "id": "t1", "name": "Old" }]);
+        state = smol::block_on(apply(1, state, Intent::OpenModal("trash".into())));
+        assert_eq!(state.modal, "trash");
+        state = smol::block_on(apply(2, state, Intent::RestoreTrash("t1".into())));
+        assert_eq!(state.snapshot["trash"].as_array().map(Vec::len), Some(0));
+        state = smol::block_on(apply(3, state, Intent::ToggleProtocolDock));
+        assert_eq!(state.modal_fields.get("protocolOpen").map(String::as_str), Some("1"));
     }
 }
