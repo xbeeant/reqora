@@ -36,7 +36,7 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 
 ## 测试与验证基线（本次提交前实测）
 
-- `cargo test -p reqora-gpui`：53 passed，0 failed（`engine.rs` 9、`redact.rs` 3、`theme/mod.rs` 1、`ui/mod.rs` 2、`workspace.rs` 38）。
+- `cargo test -p reqora-gpui`：54 passed，0 failed（`engine.rs` 10、`redact.rs` 3、`theme/mod.rs` 1、`ui/mod.rs` 2、`workspace.rs` 38）。
 - `cargo clippy -p reqora-gpui --all-targets -- -D warnings`：0 error / 0 crate warning（仅上游 Cargo manifest 的 `redundant_homepage` 提示）。
 - `npm run contract:check`：`src/lib/wireContract.gen.ts`、`docs/reqora-contract.v1.json` 均 ok；`node --test test/dualImplementation.test.mjs`：2 passed（模板解析 + wireSpec golden vectors）。
 - 注：GPUI 视图层暂无自动化渲染测试，以上测试覆盖 workspace 归约、真实 loopback 发送/取消、MCP 与导入边界、输入注册表与主题映射；UI 通过编译与工作区行为测试共同验证。
@@ -50,7 +50,7 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 | 3 | 详情子页（History/Revisions/Cases/Benchmark/Mock） | 已实现 | `ui/detail.rs` + `workspace.rs`：History 走本机加密历史库列表/详情/删除/重放/统计/截断；Revisions 保存/比较/恢复/删除；Cases 断言+提取+环境+运行/批量运行；Benchmark 真实并发执行与统计结果；Mock 规则增删改、启动/停止/状态/请求日志（规则解析进 `reqora_core::service::mock`）。 |
 | 4 | 侧栏/侧页（Scenario/Suite/Case run/Models/History/Docs）+ 集合 CRUD/鉴权/拖放/右键 | 已实现 | `ui/sidebar.rs`、`ui/side_pages.rs`、`ui/modals.rs`、`workspace.rs`：集合创建/重命名/删除入回收站/展开折叠/拖拽重排/接口跨集合移动/多选批量编辑/集合鉴权预填；场景步骤与提取、套件批量运行报告、模型编辑/导出/示例生成、文档编辑/预览/站点生成、历史视图、用例运行。 |
 | 5 | 协议面板与切换（WS/MQTT/SOAP/gRPC/TCP/MCP） | 已实现 | `ui/protocols.rs`（protocol_dock 可渲染）、`ui/editor.rs::protocol_inline`、`src-tauri/src/embedded.rs` + `engine.rs`：WS/MQTT 真实 `reqora-lib` 会话经 in-process 桥接推送帧事件；MQTT op 归一化；cookie-list/cookie-clear 真实调用；无 degraded 占位文案。 |
-| 6 | 设置中心 11 标签 + 环境 CRUD/私密/导入导出 + ProjectSwitcher + AiGeneratePanel | 已实现 | `ui/settings.rs` 11 标签全部有真实字段/操作（request/limits/ai/scripts/database/projects/runtime/collab/org/admin/danger）；`ui/modals.rs` 环境创建/重命名/删除/变量增改删/私密切换/导入导出、项目创建/切换/重命名、AI 生成面板。无后端项（协作/组织）明确显示边界说明，不提供伪操作。 |
+| 6 | 设置中心 11 标签 + 环境 CRUD/私密/导入导出 + ProjectSwitcher + AiGeneratePanel | 已实现 | `ui/settings.rs` 11 标签全部有真实字段/操作（request/limits/ai/scripts/database/projects/runtime/collab/org/admin/danger；历史库说明为只读事实展示，不伪装成可编辑项）；`ui/modals.rs` 环境创建/重命名/删除/变量增改删/私密切换/导入导出、项目创建/切换/重命名、AI 生成面板。无后端项（协作/组织）明确显示边界说明，不提供伪操作。 |
 | 7 | 每标签页草稿、脏标、冻结、关闭确认 | 已实现 | `state.rs`（OpenTab、tab_drafts）、`workspace.rs`（`activate_tab`/`commit_draft`/冻结与 `UnlockTab`）、`ui/mod.rs`（标签脏标/冻结徽标/关闭确认 modal）。 |
 | 8 | 占位弹窗真实化或接入真实服务 | 已实现（含边界说明） | `ui/modals.rs` + `workspace.rs`：Confirm/About/Trash（真实还原/永久删除/清空）/CodeTemplate（8 类真实写入模板，health 使用 `{{baseUrl}}` 变量不硬编码主机）/BulkEdit（使用真实选中 ID，空选提示）/ConflictMerge（真实本地/远端抉择）/DocPages/DocSite（真实生成只读 HTML 到 exports 并可复制）/ErrorLog（读取脱敏日志尾部）。Org/SyncMode/CloudPull/UpdateChecker 无对应后端服务，对话框只展示真实本机 runtime/项目数据并明确边界原因，不执行伪动作。 |
 
