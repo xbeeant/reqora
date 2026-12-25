@@ -4,7 +4,7 @@
 //! request engine. Startup config is read once, fail-fast, as in the Tauri shell.
 
 use gpui_kit::*;
-use reqora_gpui::ui::AppView;
+use reqora_gpui::ui::{AppView, CancelAction, CloseTabAction, ConsoleAction, LangAction, NewTabAction, ProtocolDockAction, SaveAction, SearchAction, SendAction, SettingsAction, ThemeAction};
 
 fn main() {
     let _config = match reqora_core::config::Config::from_env() {
@@ -23,6 +23,31 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            cx.set_menus([
+                Menu::new("Reqora").items([
+                    MenuItem::action("设置…", SettingsAction),
+                    MenuItem::separator(),
+                    MenuItem::action("切换主题", ThemeAction),
+                    MenuItem::action("切换语言", LangAction),
+                ]),
+                Menu::new("文件").items([
+                    MenuItem::action("新建标签页", NewTabAction),
+                    MenuItem::action("保存请求", SaveAction),
+                    MenuItem::separator(),
+                    MenuItem::action("关闭标签页", CloseTabAction),
+                ]),
+                Menu::new("请求").items([
+                    MenuItem::action("发送请求", SendAction),
+                    MenuItem::action("取消发送", CancelAction),
+                    MenuItem::separator(),
+                    MenuItem::action("协议面板", ProtocolDockAction),
+                ]),
+                Menu::new("视图").items([
+                    MenuItem::action("搜索", SearchAction),
+                    MenuItem::action("控制台", ConsoleAction),
+                    MenuItem::action("协议面板", ProtocolDockAction),
+                ]),
+            ]);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| AppView::new(window, cx))
             })

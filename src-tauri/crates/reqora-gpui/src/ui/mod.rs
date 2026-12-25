@@ -41,7 +41,8 @@ actions!(
         CloseTabAction,
         LangAction,
         ProtocolDockAction,
-        SettingsAction
+        SettingsAction,
+        EscapeAction
     ]
 );
 
@@ -639,6 +640,7 @@ impl AppView {
             gpui_kit::KeyBinding::new("cmd-w", CloseTabAction, Some("Workspace")),
             gpui_kit::KeyBinding::new("cmd-t", NewTabAction, Some("Workspace")),
             gpui_kit::KeyBinding::new("cmd-,", SettingsAction, Some("Workspace")),
+            gpui_kit::KeyBinding::new("escape", EscapeAction, Some("Workspace")),
         ]);
         let _ = window;
         Self {
@@ -832,6 +834,15 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &SettingsAction, _: &mut Window, cx: &mut Context<Self>| {
                 this.workspace.dispatch(Intent::OpenModal("settings".into()));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this: &mut AppView, _: &EscapeAction, _: &mut Window, cx: &mut Context<Self>| {
+                let snap = this.workspace.snapshot();
+                if !snap.modal.is_empty() {
+                    this.workspace.dispatch(Intent::CloseModal);
+                } else if snap.is_sending {
+                    this.workspace.dispatch(Intent::CancelSend(String::new()));
+                }
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut AppView, _: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
