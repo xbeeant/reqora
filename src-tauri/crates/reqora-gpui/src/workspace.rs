@@ -238,11 +238,11 @@ impl Workspace {
             Condvar::new(),
         ));
         let worker_shared = shared.clone();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all().build().expect("tokio runtime");
+        // Drive the serial worker on the shared managed runtime: its IO and
+        // time drivers actually advance, so reqwest sends and timers complete
+        // (a bare `enter()` + foreign executor left them parked forever).
         let worker = std::thread::spawn(move || {
-            let _guard = rt.enter();
-            smol::block_on(run_worker(worker_shared));
+            crate::engine::block_on(run_worker(worker_shared));
         });
         Self { shared, worker: Some(worker) }
     }
@@ -324,25 +324,139 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             if task.generation < state.published {
                 return Some((task, None, false));
             }
+            let snapshot_before = state.snapshot.clone();
             let starts_send = matches!(
                 &task.intent,
                 Intent::SendRequest(_) | Intent::SendCurrent | Intent::SendCurrentDownload
             );
+            // A send that arrives while one is already in flight is applied as
+            // a no-op inline (its guard sees `is_sending`); only the first one
+            // is spawned as a heavy task.
+            let spawn_heavy = starts_send && !snapshot_before.is_sending;
             if starts_send {
                 state.snapshot.is_sending = true;
                 let inflight = state.snapshot.clone();
                 state.subscribers.retain(|tx| tx.send(inflight.clone()).is_ok());
             }
-            Some((task, Some(state.snapshot.clone()), starts_send))
+            Some((task, Some(snapshot_before), spawn_heavy))
         }).await;
-        let Some((task, Some(previous), starts_send)) = queued else { continue };
-        let _ = starts_send;
+        let Some((task, Some(previous), heavy)) = queued else { continue };
+        if heavy && is_heavy(&task.intent) {
+            // Long-running send/protocol/run work leaves the state worker: it
+            // runs on the shared runtime against a private snapshot clone and
+            // re-enters the single-writer queue as `WorkerDone`, preserving
+            // monotonic generation ordering.
+            let shared2 = shared.clone();
+            let base = previous.clone();
+            tokio::spawn(async move {
+                let result = apply(task.generation, previous, task.intent).await;
+                let (lock, condvar) = &*shared2;
+                {
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.closed {
+                        return;
+                    }
+                    state.generation = state.generation.wrapping_add(1);
+                    let generation = state.generation;
+                    state.queue.push_back(Task {
+                        generation,
+                        intent: Intent::WorkerDone(Box::new(base), Box::new(result)),
+                    });
+                }
+                condvar.notify_one();
+            });
+            continue;
+        }
         let next = apply(task.generation, previous, task.intent).await;
         let (lock, _) = &*shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.snapshot = next.clone();
         state.published = task.generation;
         state.subscribers.retain(|tx| tx.send(next.clone()).is_ok());
+    }
+}
+
+/// Intents whose `apply` performs network/process I/O long enough to stall the
+/// serial worker if awaited inline. They run on the shared runtime and report
+/// back through `Intent::WorkerDone`.
+fn is_heavy(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::SendRequest(_)
+            | Intent::SendCurrent
+            | Intent::SendCurrentDownload
+            | Intent::InvokeProtocol(..)
+            | Intent::ProtocolOp(_)
+            | Intent::RunBenchmark(_)
+            | Intent::CaseOp(_)
+            | Intent::ScenarioOp(_)
+            | Intent::SuiteOp(_)
+            | Intent::AiGenerate(_)
+            | Intent::MockOp(_)
+            | Intent::StartMock(_)
+            | Intent::StopMock
+            | Intent::HistoryOp(_)
+    )
+}
+
+/// Merge a completed heavy task's result into the live snapshot. Volatile
+/// result fields are taken from the completed task; the persisted snapshot is
+/// merged three-way (base → result) so concurrent user edits win on conflict.
+fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, result: &WorkspaceSnapshot) {
+    state.response = result.response.clone();
+    state.is_sending = result.is_sending;
+    state.protocol_result = result.protocol_result.clone();
+    state.bench_result = result.bench_result.clone();
+    state.batch_result = result.batch_result.clone();
+    state.mock_status = result.mock_status.clone();
+    state.ai_result = result.ai_result.clone();
+    state.protocol_events = result.protocol_events.clone();
+    state.history_items = result.history_items.clone();
+    state.history_detail = result.history_detail.clone();
+    state.history_stats = result.history_stats.clone();
+    state.history_next_cursor = result.history_next_cursor.clone();
+    if result.logs.len() >= state.logs.len() {
+        state.logs = result.logs.clone();
+    }
+    state.toast = result.toast.clone();
+    if result.error.is_some() {
+        state.error = result.error.clone();
+    }
+    // Selections the task refreshed (e.g. opened case) when the user has not
+    // moved them since the task started.
+    if state.selected_case == base.selected_case {
+        state.selected_case = result.selected_case.clone();
+    }
+    if state.selected_scenario == base.selected_scenario {
+        state.selected_scenario = result.selected_scenario.clone();
+    }
+    if state.selected_suite == base.selected_suite {
+        state.selected_suite = result.selected_suite.clone();
+    }
+    merge_json_three_way(&mut state.snapshot, &base.snapshot, &result.snapshot);
+}
+
+/// For every top-level key the heavy task changed relative to `base`, adopt
+/// the change unless the live value also diverged from `base` (user edit wins).
+fn merge_json_three_way(current: &mut Value, base: &Value, result: &Value) {
+    let (Some(current_obj), Some(result_obj)) = (current.as_object_mut(), result.as_object()) else {
+        return;
+    };
+    let base_obj = base.as_object();
+    for (key, result_value) in result_obj {
+        let base_value = base_obj.and_then(|obj| obj.get(key));
+        if base_value == Some(result_value) {
+            continue;
+        }
+        let current_value = current_obj.get(key);
+        let user_changed = match (current_value, base_value) {
+            (Some(current_value), Some(base_value)) => current_value != base_value,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if !user_changed {
+            current_obj.insert(key.clone(), result_value.clone());
+        }
     }
 }
 
@@ -3119,6 +3233,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
     let before = state.snapshot.clone();
     let mut persist = true;
     match intent {
+        Intent::WorkerDone(base, result) => {
+            merge_worker_result(&mut state, &base, &result);
+        }
         Intent::LoadWorkspace => {
             persist = false;
             match crate::engine::load_workspace() {
@@ -3992,7 +4109,7 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{SideView, WireRequestSpec};
+    use crate::state::SideView;
 
     fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
 
@@ -4049,20 +4166,83 @@ mod tests {
     }
 
     #[test]
-    fn send_gated_by_serial_generation() {
-        let spec = WireRequestSpec {
-            id: "r1".into(), name: "test".into(), method: "GET".into(),
-            url: "https://example.test/health".into(),
-            headers: vec![], query: vec![], body: Value::Null, auth: Value::Null,
-            variables: Default::default(), timeout_secs: None, follow_redirects: None,
-            verify_tls: None, proxy_url: None, use_cookies: None, http_version: None,
-        };
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        let _guard = rt.enter();
-        let state = smol::block_on(apply(7, base(), Intent::SendRequest(Box::new(spec))));
-        assert_eq!(state.generation, 7);
-        assert!(!state.is_sending);
-        assert_eq!(state.response.expect("response")["url"], "https://example.test/health");
+    /// Real HTTP round-trip through the serial worker on the shared managed
+    /// runtime: proves reqwest's IO/time drivers are driven (regression for
+    /// the undriven-runtime freeze) and that heavy sends re-enter the queue
+    /// via `WorkerDone`.
+    fn send_completes_on_managed_runtime_loopback() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            listener
+                .set_nonblocking(false)
+                .ok();
+            for stream in listener.incoming().take(3) {
+                let Ok(mut stream) = stream else { break };
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let body = "{\"ok\":true}";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let workspace = Workspace::start();
+        let receiver = workspace.subscribe();
+        let url = format!("http://{addr}/health");
+        workspace.dispatch(Intent::SetUrl(url.clone()));
+        workspace.dispatch(Intent::SendCurrent);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut settled = None;
+        while std::time::Instant::now() < deadline {
+            let Ok(snap) = receiver.recv_timeout(std::time::Duration::from_millis(250)) else {
+                continue;
+            };
+            if let Some(response) = &snap.response
+                && response.get("url").and_then(Value::as_str) == Some(url.as_str())
+                && response.get("status").and_then(Value::as_u64).is_some_and(|status| status > 0)
+            {
+                settled = Some(snap);
+                break;
+            }
+        }
+        let snap = settled.expect("loopback send must complete on the managed runtime");
+        let response = snap.response.expect("response");
+        assert_eq!(response["status"], 200);
+        assert_eq!(response["body"], "{\"ok\":true}");
+        assert!(!snap.is_sending, "WorkerDone must clear is_sending");
+    }
+
+    /// Three-way merge adopts the heavy task's changes unless the live state
+    /// diverged from the base (user edit wins on conflict).
+    #[test]
+    fn worker_done_merge_keeps_concurrent_user_edits() {
+        let mut origin = base();
+        origin.snapshot = json!({ "collections": [{ "id": "c1", "name": "旧", "items": [] }], "environments": [], "settings": {} });
+        // User renames the collection while a send is in flight.
+        let mut current = origin.clone();
+        current.snapshot["collections"][0]["name"] = json!("用户改名");
+        // The heavy task (started from origin) also changed that key and
+        // produced a response.
+        let mut result = origin.clone();
+        result.snapshot["collections"][0]["name"] = json!("任务改名");
+        result.response = Some(json!({ "status": 200, "ok": true }));
+        result.is_sending = false;
+        merge_worker_result(&mut current, &origin, &result);
+        assert_eq!(current.snapshot["collections"][0]["name"], "用户改名", "user edit must win");
+        assert_eq!(current.response.as_ref().unwrap()["status"], 200, "task result must land");
+        assert!(!current.is_sending);
+        // Task-only changes are adopted when the user did not touch the key.
+        let mut current2 = origin.clone();
+        let mut result2 = origin.clone();
+        result2.snapshot["cases"] = json!([{ "id": "k1", "lastRun": { "ok": true } }]);
+        merge_worker_result(&mut current2, &origin, &result2);
+        assert_eq!(current2.snapshot["cases"][0]["lastRun"]["ok"], true);
+        assert_eq!(current2.snapshot["collections"][0]["name"], "旧");
     }
 }
 

@@ -406,6 +406,14 @@ pub enum Intent {
     ToggleSelectRequest(String),
     SetFindQuery(String),
     SetSettingsTab(String),
+    /// Internal completion of a heavy async task (send/protocol/run): carries
+    /// the snapshot the task started from (`base`) and the snapshot it
+    /// produced (`result`); the serial worker three-way merges them so edits
+    /// made while the task ran are never lost.
+    WorkerDone(
+        Box<crate::workspace::WorkspaceSnapshot>,
+        Box<crate::workspace::WorkspaceSnapshot>,
+    ),
 }
 
 impl From<&str> for SideView {

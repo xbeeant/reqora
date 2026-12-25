@@ -27,6 +27,29 @@ use tokio::sync::Notify;
 /// redaction rules are identical to the Tauri shell.
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 
+/// Long-lived multi-thread runtime that drives every async bridge: HTTP sends
+/// (reqwest + timers), the mock accept loop, MCP stdio children and protocol
+/// sessions. Created once and never dropped, so tasks spawned here survive
+/// across calls. All workspace async work runs through [`block_on`] or
+/// `tokio::spawn` inside this runtime's context.
+static EXEC: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+pub fn exec() -> &'static tokio::runtime::Runtime {
+    EXEC.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    })
+}
+
+/// Drive a future to completion on the shared runtime from a plain thread.
+/// Must not be called from inside an async context (use `tokio::spawn` there).
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    exec().block_on(future)
+}
+
 struct Runtime {
     http: HttpService,
     store: RwLock<WorkspaceStore>,
@@ -331,18 +354,6 @@ pub async fn send_draft_cancellable(draft: &Value, settings: &Value) -> Value {
     send_spec_cancellable(spec, settings).await
 }
 
-/// Backwards-compatible blocking helper (kept for callers outside the queue).
-pub async fn send_request_async(spec: &crate::state::WireRequestSpec, settings: &Value) -> Option<Value> {
-    Some(send_wire_cancellable(spec, settings).await)
-}
-
-pub fn send_request(spec: &crate::state::WireRequestSpec, settings: &Value) -> Option<Value> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all().build().ok()?;
-    let _guard = rt.enter();
-    smol::block_on(send_request_async(spec, settings))
-}
-
 // ---------------------------------------------------------------------------
 // History (machine-local encrypted SQLite)
 // ---------------------------------------------------------------------------
@@ -438,24 +449,18 @@ pub async fn ws_connect(payload: &Value) -> Result<Value, String> {
     }
     let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("ws-main").to_string();
     let rt = runtime()?;
-    let tokio_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = tokio_rt.enter();
     rt.ws.connect(session_id.clone(), spec, &rt.config).await.map_err(|error| safe_message(&error))?;
     Ok(json!({ "ok": true, "sessionId": session_id }))
 }
 
 pub async fn ws_send(session_id: &str, message: &str) -> Result<Value, String> {
     let rt = runtime()?;
-    let tokio_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = tokio_rt.enter();
     let at = rt.ws.send_text(session_id, message.to_string()).await.map_err(|error| safe_message(&error))?;
     Ok(json!({ "ok": true, "atMs": at }))
 }
 
 pub async fn ws_close(session_id: &str) -> Result<Value, String> {
     let rt = runtime()?;
-    let tokio_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = tokio_rt.enter();
     rt.ws.close(session_id).await.map_err(|error| safe_message(&error))?;
     Ok(json!({ "ok": true }))
 }
@@ -464,8 +469,6 @@ pub async fn mqtt_op(payload: &Value) -> Result<Value, String> {
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("mqtt-main").to_string();
     let rt = runtime()?;
-    let tokio_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = tokio_rt.enter();
     match op {
         "connect" => {
             let spec = reqora_lib::embedded::mqtt_spec_from_payload(payload.get("spec").unwrap_or(payload))?;
@@ -522,29 +525,24 @@ pub async fn mcp_connect(config: &Value) -> Result<Value, String> {
     if parsed.transport == "stdio" && parsed.command.trim().is_empty() {
         return Err("stdio 传输必须指定命令".into());
     }
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = rt.enter();
     let result = runtime()?.mcp.connect(&parsed).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
 pub async fn mcp_call(name: &str, tool: &str, args: Value) -> Result<Value, String> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = rt.enter();
     let result = runtime()?.mcp.call(name, tool, args).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
 pub async fn mcp_disconnect(name: &str) -> bool {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
-    let _guard = rt.enter();
-    runtime().map(|r| smol::block_on(r.mcp.disconnect(name))).unwrap_or(false)
+    match runtime() {
+        Ok(rt) => rt.mcp.disconnect(name).await,
+        Err(_) => false,
+    }
 }
 
 /// gRPC reflect / invoke using `reqora-lib::service::grpc`.
 pub async fn grpc_reflect(address: &str, headers: &BTreeMap<String, String>, timeout_ms: Option<u64>) -> Result<Value, String> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = rt.enter();
     let tls = reqora_lib::service::tls::TlsOptions::default();
     let result = runtime()?.grpc.reflect(address, headers, timeout_ms, &tls).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
@@ -553,8 +551,6 @@ pub async fn grpc_reflect(address: &str, headers: &BTreeMap<String, String>, tim
 pub async fn grpc_invoke(spec: &Value) -> Result<Value, String> {
     let parsed: reqora_lib::service::grpc::GrpcInvokeSpec =
         serde_json::from_value(spec.clone()).map_err(|e| format!("gRPC 调用参数无效: {e}"))?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = rt.enter();
     let result = runtime()?.grpc.invoke(parsed).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
@@ -563,8 +559,6 @@ pub async fn grpc_invoke(spec: &Value) -> Result<Value, String> {
 pub async fn tcp_debug(spec: &Value) -> Result<Value, String> {
     let parsed: reqora_lib::service::tcp::TcpDebugSpec =
         serde_json::from_value(spec.clone()).map_err(|e| format!("TCP 参数无效: {e}"))?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let _guard = rt.enter();
     let result = reqora_lib::service::tcp::debug(&parsed).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
