@@ -14,5 +14,9 @@ smol = "2"
 regex = "1"
 reqora = { path = "../.." }
 
+[dev-dependencies]
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = { workspace = true }
+
 [lints]
 workspace = true

@@ -7304,6 +7304,7 @@ dependencies = [
 name = "reqora-gpui"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "gpui-kit",
  "regex",
  "reqora",
@@ -7312,6 +7313,7 @@ dependencies = [
  "serde_json",
  "smol",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

@@ -2229,5 +2229,13 @@ mod tests {
         let oversized = json!({ "text": "x".repeat(MCP_MAX_TOOL_ARGS_BYTES + 1) });
         assert!(validate_mcp_call_args(&oversized).is_err());
     }
-}
 
+    #[test]
+    fn websocket_bridge_rejects_invalid_url_before_connecting() {
+        let session = format!("ws-invalid-{}", std::process::id());
+        let result = block_on(ws_connect(&json!({ "url": "http://127.0.0.1:1/ws", "sessionId": session })));
+        assert!(result.is_err(), "non-ws scheme must be rejected");
+        assert!(result.unwrap_err().contains("仅支持 ws:// 或 wss://"));
+        assert!(block_on(ws_send(&session, "hello")).is_err(), "no session must be registered");
+    }
+}
