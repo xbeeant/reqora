@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, Position, TextareaState};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable;
@@ -15,6 +15,11 @@ use serde_json::{Value, json};
 
 use crate::state::{DetailTab, EditorTab, Intent, ResponseTab, SideView};
 use crate::theme::{ThemeMode, palette};
+use crate::variable_tools::{
+    CompletionKeyAction, CompletionTrigger, VariableSuggestion, apply_completion,
+    collect_variable_suggestions, completion_key_action, detect_trigger,
+    filter_variable_suggestions, move_highlight, utf16_column,
+};
 use crate::workspace::WorkspaceSnapshot;
 
 use self::widgets::icon;
@@ -46,6 +51,14 @@ actions!(
     ]
 );
 
+#[derive(Clone)]
+pub struct VarMenu {
+    pub query: String,
+    pub trigger: CompletionTrigger,
+    pub suggestions: Vec<VariableSuggestion>,
+    pub highlight: usize,
+}
+
 pub struct Cx<'a> {
     pub snap: &'a WorkspaceSnapshot,
     pub mode: ThemeMode,
@@ -58,6 +71,7 @@ pub struct Cx<'a> {
     pub dispatch: Option<Arc<dyn Fn(Intent) + Send + Sync>>,
     pub inputs: &'a HashMap<String, gpui_kit::Entity<InputState>>,
     pub textareas: &'a HashMap<String, gpui_kit::Entity<TextareaState>>,
+    pub var_menu: Option<&'a VarMenu>,
     pub window_width: f32,
     pub window_height: f32,
     pub split_h: Option<&'a gpui_kit::Entity<ResizableState>>,
@@ -785,6 +799,10 @@ pub struct AppView {
     split_h: gpui_kit::Entity<ResizableState>,
     split_v: gpui_kit::Entity<ResizableState>,
     focus_handle: gpui_kit::FocusHandle,
+    var_highlight: usize,
+    var_signature: String,
+    var_dismissed: bool,
+    _keystroke_subscription: Option<gpui_kit::Subscription>,
 }
 
 /// Anything that changes what the input registry represents (active tab,
@@ -827,6 +845,12 @@ impl AppView {
             gpui_kit::KeyBinding::new("escape", EscapeAction, Some("Workspace")),
         ]);
         let _ = window;
+        let weak = cx.weak_entity();
+        let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            let _ = weak.update(cx, |view, cx| {
+                view.handle_var_keystroke(event, window, cx);
+            });
+        });
         Self {
             workspace,
             refresh_subscribed: AtomicBool::new(false),
@@ -840,6 +864,99 @@ impl AppView {
             split_h,
             split_v,
             focus_handle,
+            var_highlight: 0,
+            var_signature: String::new(),
+            var_dismissed: false,
+            _keystroke_subscription: Some(keystroke_subscription),
+        }
+    }
+
+    fn compute_var_menu(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+        snap: &WorkspaceSnapshot,
+    ) -> Option<VarMenu> {
+        let entity = self.inputs.get("url")?.clone();
+        let state = entity.read(cx);
+        let focused = state.focus_handle(cx).is_focused(window);
+        let value = state.value().to_string();
+        let caret = state.cursor();
+        let signature = format!("{value}\0{caret}\0{focused}");
+        if self.var_signature != signature {
+            self.var_signature = signature;
+            self.var_highlight = 0;
+            self.var_dismissed = false;
+        }
+        if !focused || self.var_dismissed {
+            return None;
+        }
+        let trigger = detect_trigger(&value, caret)?;
+        let environment = crate::workspace::env_variable_previews(snap);
+        let all = collect_variable_suggestions(&environment, &value);
+        let suggestions = filter_variable_suggestions(&all, &trigger.query, 12);
+        if suggestions.is_empty() {
+            return None;
+        }
+        let highlight = self.var_highlight.min(suggestions.len() - 1);
+        self.var_highlight = highlight;
+        Some(VarMenu { query: trigger.query.clone(), trigger, suggestions, highlight })
+    }
+
+    fn accept_var_completion(
+        &mut self,
+        trigger: &CompletionTrigger,
+        insert: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entity) = self.inputs.get("url").cloned() else { return };
+        let value = entity.read(cx).value().to_string();
+        let (next, caret) = apply_completion(&value, trigger, insert);
+        let column = utf16_column(&next, caret);
+        entity.update(cx, |state, cx| {
+            state.set_value(next.clone(), window, cx);
+            state.set_cursor_position(Position::new(0, column), window, cx);
+        });
+        self.workspace.dispatch(Intent::SetUrl(next));
+    }
+
+    fn handle_var_keystroke(
+        &mut self,
+        event: &gpui_kit::KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snap = self.workspace.snapshot();
+        let Some(menu) = self.compute_var_menu(window, cx, &snap) else { return };
+        let modifiers = &event.keystroke.modifiers;
+        let action = completion_key_action(
+            &event.keystroke.key,
+            modifiers.platform || modifiers.control,
+            modifiers.alt,
+        );
+        match action {
+            CompletionKeyAction::None => {}
+            CompletionKeyAction::Next | CompletionKeyAction::Prev => {
+                self.var_highlight = move_highlight(
+                    menu.highlight,
+                    menu.suggestions.len(),
+                    action == CompletionKeyAction::Next,
+                );
+                cx.stop_propagation();
+                cx.notify();
+            }
+            CompletionKeyAction::Dismiss => {
+                self.var_dismissed = true;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            CompletionKeyAction::Accept => {
+                let insert = menu.suggestions[menu.highlight].insert.clone();
+                self.accept_var_completion(&menu.trigger, &insert, window, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
         }
     }
 
@@ -991,6 +1108,7 @@ impl Render for AppView {
             }).detach();
         }
         let view = SideView::from(snap.view.as_str());
+        let var_menu = self.compute_var_menu(window, cx, &snap);
         let render_cx = Cx {
             snap: &snap,
             mode,
@@ -1003,6 +1121,7 @@ impl Render for AppView {
             dispatch,
             inputs: &self.inputs,
             textareas: &self.textareas,
+            var_menu: var_menu.as_ref(),
             window_width,
             window_height,
             split_h: Some(&self.split_h),
@@ -1275,7 +1394,7 @@ mod visual_view_tests {
         let cx = Cx {
             snap, mode, view, detail_tab, editor_tab, response_tab,
             show_console: true, stacked: snap.stacked,
-            dispatch: None, inputs: &inputs, textareas: &textareas,
+            dispatch: None, inputs: &inputs, textareas: &textareas, var_menu: None,
             window_width: 1280., window_height: 820., split_h: None, split_v: None,
         };
         let _ = topbar(&cx);
@@ -1303,6 +1422,45 @@ mod visual_view_tests {
         let _ = modals::modal_overlay(&cx);
         let _ = modals::load_overlay(&cx);
         let _ = widgets::toast_bar(&cx);
+    }
+
+    #[test]
+    fn variable_dropdown_constructs_for_env_path_and_dynamic_sources() {
+        let snap = rich_snapshot();
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let menu = VarMenu {
+            query: "t".into(),
+            trigger: CompletionTrigger { start: 0, end: 3, query: "t".into() },
+            suggestions: vec![
+                VariableSuggestion {
+                    key: "token".into(), insert: "{{token}}".into(),
+                    source: crate::variable_tools::VariableSource::Environment,
+                    value: Some(String::new()), detail: None,
+                },
+                VariableSuggestion {
+                    key: "tenant".into(), insert: ":tenant".into(),
+                    source: crate::variable_tools::VariableSource::Path,
+                    value: None,
+                    detail: Some("URL 路径参数，值在 Params → 路径参数 中填写".into()),
+                },
+                VariableSuggestion {
+                    key: "$timestamp".into(), insert: "{{$timestamp}}".into(),
+                    source: crate::variable_tools::VariableSource::Dynamic,
+                    value: None, detail: Some("秒级 Unix 时间戳".into()),
+                },
+            ],
+            highlight: 1,
+        };
+        let cx = Cx {
+            snap: &snap, mode: ThemeMode::Dark, view: SideView::Apis, detail_tab: DetailTab::Debug,
+            editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+            show_console: false, stacked: false, dispatch: None,
+            inputs: &inputs, textareas: &textareas, var_menu: Some(&menu),
+            window_width: 1280., window_height: 820., split_h: None, split_v: None,
+        };
+        let _ = editor::request_editor(&cx);
+        let _ = editor::variable_menu(&cx, &menu);
     }
 
     #[test]
@@ -1452,7 +1610,8 @@ mod visual_view_tests {
                     snap: &snap, mode, view: SideView::Apis, detail_tab: DetailTab::Debug,
                     editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
                     show_console: false, stacked: false, dispatch: None,
-                    inputs: &inputs, textareas: &textareas, window_width: 1280., window_height: 820.,
+                    inputs: &inputs, textareas: &textareas, var_menu: None,
+                    window_width: 1280., window_height: 820.,
                     split_h: None, split_v: None,
                 };
                 let _ = modals::modal_overlay(&cx);

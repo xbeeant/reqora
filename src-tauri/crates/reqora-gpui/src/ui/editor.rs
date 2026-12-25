@@ -2,11 +2,13 @@
 //! and all seven configuration tabs with real editable forms.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, div, px};
+use gpui_kit::component::input::Position;
+use gpui_kit::{Div, MouseButton, div, px};
 use serde_json::Value;
 
 use crate::state::{EditorTab, Intent};
 use crate::theme::{method_color, palette};
+use crate::variable_tools::{apply_completion, utf16_column};
 
 use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
@@ -29,6 +31,68 @@ const PROTOCOLS: [(&str, &str); 5] = [
     ("http", "HTTP"), ("ws", "WebSocket"), ("mqtt", "MQTT"), ("soap", "SOAP"), ("grpc", "gRPC"),
 ];
 const HTTP_VERSIONS: [(&str, &str); 4] = [("auto", "自动"), ("http1", "HTTP/1.1"), ("http2", "HTTP/2"), ("http3", "HTTP/3")];
+
+fn preview_text(text: &str, limit: usize) -> String {
+    let mut out: String = text.chars().take(limit).collect();
+    if text.chars().count() > limit {
+        out.push('…');
+    }
+    out
+}
+
+/// Dropdown anchored below the URL input. Mirrors Web `VariableInput`:
+/// header `{{query` + key hint, one row per suggestion with insert text,
+/// source label, environment value preview (secrets stay hidden) and detail.
+/// Mouse selection applies the completion without stealing input focus.
+pub(super) fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
+    let p = palette(cx.mode);
+    let input = cx.inputs.get("url").cloned();
+    let dispatch = cx.dispatch.clone();
+    let mut list = div().flex().flex_col();
+    for (index, item) in menu.suggestions.iter().enumerate() {
+        let active = index == menu.highlight;
+        let insert = item.insert.clone();
+        let trigger = menu.trigger.clone();
+        let entity = input.clone();
+        let dispatch = dispatch.clone();
+        let mut row = div().px(px(10.)).py(px(5.)).flex().items_center().gap(px(8.))
+            .bg(if active { p.brand[0] } else { p.surface })
+            .child(mono(item.insert.clone(), 10.5, if active { p.brand[7] } else { p.ink }))
+            .child(div().px(px(5.)).py(px(1.)).rounded(px(4.)).bg(p.surface_muted)
+                .child(label(item.source.label(), 9., p.ink_soft)));
+        if let Some(value) = &item.value
+            && !value.is_empty()
+        {
+            row = row.child(label(preview_text(value, 40), 9.5, p.ink_faint));
+        }
+        if let Some(detail) = &item.detail {
+            row = row.child(label(preview_text(detail, 64), 9.5, p.ink_faint));
+        }
+        row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let Some(entity) = entity.clone() else { return };
+            let value = entity.read(cx).value().to_string();
+            let (next, caret) = apply_completion(&value, &trigger, &insert);
+            let column = utf16_column(&next, caret);
+            entity.update(cx, |state, cx| {
+                state.set_value(next.clone(), window, cx);
+                state.set_cursor_position(Position::new(0, column), window, cx);
+            });
+            if let Some(dispatch) = &dispatch {
+                dispatch(Intent::SetUrl(next));
+            }
+            cx.stop_propagation();
+        });
+        list = list.child(row);
+    }
+    let header = div().px(px(10.)).py(px(6.)).flex().items_center().justify_between().gap(px(8.))
+        .border_b_1().border_color(p.border).bg(p.surface_muted)
+        .child(mono(format!("{{{{{}", menu.query), 10., p.ink_soft))
+        .child(label("↑↓ 选择 · Enter/Tab 应用 · Esc 关闭", 9., p.ink_faint));
+    div().absolute().top(px(40.)).left(px(0.)).w_full().min_w(px(320.)).max_w(px(520.))
+        .rounded(px(8.)).border_1().border_color(p.border).bg(p.surface)
+        .child(header)
+        .child(div().max_h(px(280.)).scroll_y().child(list))
+}
 
 fn body_type(draft: &Value) -> String {
     match draft.get("body").and_then(|b| b.get("type")).and_then(Value::as_str).unwrap_or("none") {
@@ -216,7 +280,14 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                     .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
                     .child(label(method, 12., method_color(method, cx.mode)).child(icon(IconName::ChevronDown, 9., p.ink_faint))),
                 || Intent::CycleMethod))
-            .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "url", "输入请求 URL（支持 {{变量}} 补全）", 34.)))
+            .child({
+                let mut url_area = div().relative().flex_1().min_w(px(0.))
+                    .child(input_box(cx, "url", "输入请求 URL（支持 {{变量}} 补全）", 34.));
+                if let Some(menu) = cx.var_menu {
+                    url_area = url_area.child(gpui_kit::deferred(variable_menu(cx, menu)));
+                }
+                url_area
+            })
             .when(cx.snap.is_sending, |el| el.child(super::widgets::send_pulse(&p)))
             .child(send_button)
             .child(download_button)

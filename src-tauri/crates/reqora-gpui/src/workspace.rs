@@ -657,7 +657,7 @@ fn active_env_id(state: &WorkspaceSnapshot) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
-fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+pub(crate) fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
     let envs = state.snapshot.get("environments").and_then(Value::as_array);
     let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
@@ -684,6 +684,39 @@ fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
         }
     }
     vars
+}
+
+/// Environment values offered as autocomplete previews. Secret rows keep their
+/// key available for completion but never expose the stored value to the UI.
+pub(crate) fn env_variable_previews(state: &WorkspaceSnapshot) -> Vec<(String, String)> {
+    let mut vars = BTreeMap::new();
+    let envs = state.snapshot.get("environments").and_then(Value::as_array);
+    let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
+    let active = envs.and_then(|list| {
+        list.iter()
+            .find(|env| env.get("id").and_then(Value::as_str) == active_id)
+            .or_else(|| list.first())
+    });
+    if let Some(env) = active {
+        for row in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
+            if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                continue;
+            }
+            let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
+            if key.is_empty() {
+                continue;
+            }
+            let secret = row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+            let value = if secret { "" } else { row.get("value").and_then(Value::as_str).unwrap_or_default() };
+            vars.insert(key.to_string(), value.to_string());
+        }
+    }
+    if let Some(extra) = state.draft.get("variables").and_then(Value::as_object) {
+        for (key, value) in extra {
+            vars.insert(key.clone(), value.as_str().unwrap_or_default().to_string());
+        }
+    }
+    vars.into_iter().collect()
 }
 
 fn recompute_preview(state: &mut WorkspaceSnapshot) {
@@ -6361,6 +6394,10 @@ mod p0_tests {
         assert_eq!(vars.get("base").map(String::as_str), Some("https://api.test"));
         assert_eq!(vars.get("secret").map(String::as_str), Some("s3"));
         assert!(!vars.contains_key("off"));
+        let previews: BTreeMap<String, String> = env_variable_previews(&state).into_iter().collect();
+        assert_eq!(previews.get("base").map(String::as_str), Some("https://api.test"));
+        assert_eq!(previews.get("secret").map(String::as_str), Some(""));
+        assert!(!previews.contains_key("off"));
     }
 
     #[test]
