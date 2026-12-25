@@ -12,38 +12,43 @@ use crate::theme::{ThemeMode, method_color, palette};
 
 use super::widgets::ScrollExt;
 use super::Cx;
-use super::widgets::{button, clickable, clickable_many, empty_state, hoverable, label, pill, section_title, wrap};
+use gpui_kit::assets::IconName;
+use super::widgets::{
+    icon, button, clickable, clickable_many, clickable_tip, empty_state, hoverable, label, pill, section_title, wrap};
 
 pub fn rail(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let views = [
-        (SideView::Apis, "API", "接"), (SideView::Cases, "用例", "用"),
-        (SideView::Scenarios, "场景", "场"), (SideView::Suites, "套件", "套"),
-        (SideView::Models, "模型", "模"), (SideView::Docs, "文档", "文"),
-        (SideView::History, "历史", "史"),
+        (SideView::Apis, IconName::Braces, "apis", "接口视图"),
+        (SideView::Cases, IconName::ListChecks, "cases", "测试用例"),
+        (SideView::Scenarios, IconName::Workflow, "scenarios", "测试场景"),
+        (SideView::Suites, IconName::Boxes, "suites", "测试套件"),
+        (SideView::Models, IconName::Database, "models", "数据模型"),
+        (SideView::Docs, IconName::FileText, "docs", "文档"),
+        (SideView::History, IconName::Clock, "history", "运行历史"),
     ];
     let mut col = div().w(px(46.)).flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
         .py(px(10.)).border_r_1().border_color(p.border).bg(p.surface_muted);
-    for (item, tip, glyph) in views {
+    for (item, symbol, key, tip) in views {
         let active = cx.view == item;
         let cell = div().w(px(34.)).h(px(34.)).rounded(px(8.))
             .border_1().border_color(if active { p.brand[3] } else { p.surface_muted })
             .bg(if active { p.brand[0] } else { p.surface_muted })
             .flex().items_center().justify_center()
-            .child(label(glyph, 10.5, if active { p.brand[5] } else { p.ink_faint }));
-        let _ = tip;
-        col = col.child(clickable(cx, hoverable(cell, &p), move || Intent::SetView(item)));
+            .child(icon(symbol, 15., if active { p.brand[6] } else { p.ink_faint }));
+        col = col.child(clickable_tip(cx, cell, format!("rail-{key}"), tip, move || Intent::SetView(item)));
     }
     let theme = div().w(px(34.)).h(px(34.)).rounded(px(8.)).flex().items_center().justify_center()
-        .child(label(if cx.mode == ThemeMode::Dark { "☀" } else { "☾" }, 14., p.ink_faint));
+        .child(icon(if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, 14., p.ink_faint));
     let about = div().w(px(34.)).h(px(34.)).rounded(px(8.)).flex().items_center().justify_center()
-        .child(label("i", 13., p.ink_faint));
+        .child(icon(IconName::Info, 14., p.ink_faint));
     let settings = div().w(px(34.)).h(px(34.)).rounded(px(8.)).flex().items_center().justify_center()
-        .child(label("⚙", 14., p.ink_faint));
+        .child(icon(IconName::Settings, 14., p.ink_faint));
+    let theme_tip = if cx.mode == ThemeMode::Dark { "切换浅色模式" } else { "切换深色模式" };
     col.child(div().mt_auto().flex().flex_col().items_center().gap(px(4.))
-        .child(clickable(cx, hoverable(theme, &p), || Intent::ToggleTheme))
-        .child(clickable(cx, hoverable(about, &p), || Intent::OpenModal("about".into())))
-        .child(clickable(cx, hoverable(settings, &p), || Intent::OpenModal("settings".into()))))
+        .child(clickable_tip(cx, theme, "rail-theme", theme_tip, || Intent::ToggleTheme))
+        .child(clickable_tip(cx, about, "rail-about", "关于 Reqora", || Intent::OpenModal("about".into())))
+        .child(clickable_tip(cx, settings, "rail-settings", "设置", || Intent::OpenModal("settings".into()))))
 }
 
 pub fn sidebar(cx: &Cx<'_>) -> Div {
@@ -51,11 +56,11 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
     let mut col = div().w(px(272.)).flex_shrink_0().flex().flex_col()
         .border_r_1().border_color(p.border).bg(p.surface);
     col = col.child(clickable(cx,
-        hoverable(div().mx(px(10.)).mt(px(10.)).mb(px(8.)).h(px(30.))
+        div().mx(px(10.)).mt(px(10.)).mb(px(8.)).h(px(30.))
             .flex().items_center().gap(px(8.)).px(px(9.))
             .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
             .child(label("搜索接口 / 用例 / 文档…", 11., p.ink_faint))
-            .child(div().ml_auto().child(label("⌘K", 9.5, p.ink_faint))), &p),
+            .child(div().ml_auto().child(label("⌘K", 9.5, p.ink_faint))),
         || Intent::OpenModal("search".into())));
     let body = match cx.view {
         SideView::Apis => apis_tree(cx),
@@ -72,7 +77,7 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
                 .flex().items_center().gap(px(8.))
                 .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(if cx.snap.error.is_some() { p.warn } else { p.ok }))
                 .child(label(cx.snap.project.get("name").and_then(Value::as_str).unwrap_or("默认项目"), 10., p.ink_soft))
-                .child(div().ml_auto().child(clickable(cx, div().child(label("切换", 9.5, p.brand[5])), || Intent::OpenModal("project-switcher".into()))))
+                .child(div().ml_auto().child(clickable(cx, div().child(label("切换", 9.5, p.brand[6])), || Intent::OpenModal("project-switcher".into()))))
                 .child(clickable(cx, div().child(label("同步", 9.5, p.ink_faint)), || Intent::OpenModal("sync-mode".into()))),
         )
 }
@@ -90,9 +95,9 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         body = body.child(
             div().mx(px(10.)).mb(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.brand[0]).border_1().border_color(p.brand[3])
                 .flex().items_center().gap(px(6.))
-                .child(label(format!("已选 {} 项", ids.len()), 10., p.brand[5]))
+                .child(label(format!("已选 {} 项", ids.len()), 10., p.brand[6]))
                 .child(div().ml_auto().child(clickable(cx,
-                    div().child(label("批量编辑", 10., p.brand[5])),
+                    div().child(label("批量编辑", 10., p.brand[6])),
                     move || Intent::OpenModal("bulk-edit".into())))),
         );
     }
@@ -113,8 +118,8 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let target_id = format!("col:{col_id}");
         let drag_id = format!("col:{col_id}");
         let mut head = div().flex().items_center().gap(px(5.)).px(px(6.)).py(px(6.)).rounded(px(6.))
-            .child(label("⋮⋮", 9., p.ink_faint))
-            .child(label(if collapsed { "▸" } else { "▾" }, 9.5, p.ink_faint))
+            .child(icon(IconName::EllipsisVertical, 9., p.ink_faint))
+            .child(icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }, 9.5, p.ink_faint))
             .child(div().flex_1().min_w(px(0.)).child(label(name.clone(), 11.5, p.ink_soft)))
             .child(label(format!("{}", items.len()), 9.5, p.ink_faint));
         if has_auth {
@@ -155,7 +160,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         }));
         let del_c = col_id.clone();
         let del_name = name.clone();
-        head = head.child(clickable_many(cx, div().px(px(3.)).child(label("×", 12., p.ink_faint)), move || {
+        head = head.child(clickable_many(cx, div().px(px(3.)).child(icon(IconName::X, 12., p.ink_faint)), move || {
             vec![
                 Intent::SetModalField("collection.delete.id".into(), del_c.clone()),
                 Intent::SetModalField("collection.delete.name".into(), del_name.clone()),
@@ -201,14 +206,14 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                 .when(active, |el| el.bg(p.brand[0]))
                 .when(selected, |el| el.bg(p.surface_sunken))
                 .child(clickable(cx,
-                    div().w(px(15.)).child(label(if selected { "☑" } else { "☐" }, 10., if selected { p.brand[5] } else { p.ink_faint })),
+                    div().w(px(15.)).child(icon(if selected { IconName::SquareCheck } else { IconName::Square }, 10., if selected { p.brand[5] } else { p.ink_faint })),
                     {
                         let id = id.clone();
                         move || Intent::ToggleSelectRequest(id.clone())
                     }))
                 .child(div().w(px(38.)).child(label(method.as_str(), 9., method_color(&method, cx.mode))))
                 .child(div().flex_1().min_w(px(0.)).child(label(req_name.as_str(), 11., if active { p.ink } else { p.ink_soft })))
-                .child(label("⋮⋮", 8.5, p.ink_faint));
+                .child(icon(IconName::EllipsisVertical, 8.5, p.ink_faint));
             let mut row = hoverable(row, &p);
             let down = cx.dispatch.clone();
             let up = cx.dispatch.clone();

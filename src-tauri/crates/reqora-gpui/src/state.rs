@@ -395,13 +395,25 @@ pub enum Intent {
     BulkQueryPaste(String),
     /// Append `{{variable}}` at the end of the request URL.
     InsertUrlVar(String),
-    /// Switch UI language between zh and en.
-    ToggleLang,
     /// Start/end sidebar drag reorder operations.
     BeginDrag(String),
     DropOn(String),
     BeginTabDrag(String),
     DropOnTab(String),
+    /// Double-click on a tab title enters inline rename mode.
+    BeginTabRename(String),
+    /// Inline rename input edits the pending tab name.
+    SetTabRename(String),
+    /// Commit the inline tab rename on Enter or blur.
+    CommitTabRename,
+    /// Abort the inline tab rename (Escape).
+    CancelTabRename,
+    /// Persist the editor/response split ratio (already clamped by workspace).
+    SetSplitRatio(f32),
+    /// Show the startup loading overlay again before retrying the load.
+    RetryLoadWorkspace,
+    /// Dismiss the startup load failure overlay without reloading.
+    DismissLoadError,
     DismissToast,
     ConsoleFilter(String),
     ConsoleAutoscroll(bool),

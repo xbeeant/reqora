@@ -9,8 +9,10 @@ use crate::state::{EditorTab, Intent};
 use crate::theme::{method_color, palette};
 
 use super::widgets::ScrollExt;
+use gpui_kit::assets::IconName;
 use super::widgets::{
-    area_box, button, chip, clickable, clickable_many, danger_button, field, hoverable, input_box, label,
+    icon,
+    area_box, button, chip, clickable, clickable_many, danger_button, field, input_box, label,
     mono, primary_button, section_title, status_pill,
 };
 use super::Cx;
@@ -93,10 +95,10 @@ fn row_table(cx: &Cx<'_>, target: &str, rows: &[Value], title: &str, value_label
         let id_del = id;
         let toggle = clickable(cx,
             div().w(px(38.)).flex().items_center().justify_center()
-                .child(label(if enabled { "☑" } else { "☐" }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
+                .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
             move || Intent::ToggleRowEnabled(t_toggle.clone(), id_toggle.clone(), (!enabled).to_string()));
         let delete = clickable(cx,
-            div().w(px(26.)).flex().items_center().justify_center().child(label("×", 13., p.ink_faint)),
+            div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
             move || Intent::DeleteRow(t_del.clone(), id_del.clone()));
         col = col.child(
             div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
@@ -127,7 +129,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         let cell = div().h_full().flex().items_center().gap(px(5.)).px(px(11.))
             .border_b(if active { px(2.) } else { px(0.) })
             .border_color(if active { p.brand[5] } else { p.border })
-            .child(label(tab.label(), 11., if active { p.brand[5] } else { p.ink_soft }));
+            .child(label(tab.label(), 11., if active { p.brand[6] } else { p.ink_soft }));
         cfg = cfg.child(clickable(cx, cell, move || Intent::SetEditorTab(tab)));
     }
     cfg = cfg.child(div().ml_auto().flex().items_center().gap(px(6.)).pr(px(8.))
@@ -161,7 +163,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                 div().px(px(7.)).py(px(2.)).rounded(px(5.))
                     .border_1().border_color(if active { p.brand[3] } else { p.border })
                     .bg(if active { p.brand[0] } else { p.surface_muted })
-                    .child(label(name, 9.5, if active { p.brand[5] } else { p.ink_soft })),
+                    .child(label(name, 9.5, if active { p.brand[6] } else { p.ink_soft })),
                 move || Intent::ChangeEnvironment(id.clone())));
         }
     }
@@ -212,9 +214,10 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
             .child(clickable(cx,
                 div().w(px(104.)).h(px(34.)).flex().items_center().justify_center()
                     .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
-                    .child(label(format!("{} ▾", method), 12., method_color(method, cx.mode))),
+                    .child(label(method, 12., method_color(method, cx.mode)).child(icon(IconName::ChevronDown, 9., p.ink_faint))),
                 || Intent::CycleMethod))
             .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "url", "输入请求 URL（支持 {{变量}} 补全）", 34.)))
+            .when(cx.snap.is_sending, |el| el.child(super::widgets::send_pulse(&p)))
             .child(send_button)
             .child(download_button)
             .child(save_button)
@@ -395,7 +398,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                                 .child(div().flex_1().min_w(px(0.)).child(field(cx, &key_id, "字段名")))
                                 .child(div().flex_1().min_w(px(0.)).child(field(cx, &val_id, "值")))
                                 .child(clickable(cx,
-                                    div().w(px(26.)).flex().items_center().justify_center().child(label("×", 13., p.ink_faint)),
+                                    div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
                                     move || Intent::DeleteBodyItem(del_id.clone()))),
                         );
                     }
@@ -500,11 +503,11 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                     div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
                         .child(clickable(cx,
                             div().w(px(32.)).flex().items_center().justify_center()
-                                .child(label(if enabled { "☑" } else { "☐" }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
+                                .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
                             move || Intent::ToggleRowEnabled("assertions".into(), id_toggle.clone(), (!enabled).to_string())))
                         .child(div().flex_1().min_w(px(0.)).child(field(cx, &super::row_input_id("assertions", &id, "expression"), "status == 200")))
                         .child(clickable(cx,
-                            div().w(px(26.)).flex().items_center().justify_center().child(label("×", 13., p.ink_faint)),
+                            div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
                             move || Intent::DeleteRow("assertions".into(), id_del.clone()))),
                 );
             }
@@ -598,7 +601,7 @@ pub fn response_status(cx: &Cx<'_>) -> Div {
 pub fn clickable_row(cx: &Cx<'_>, text: impl Into<gpui_kit::SharedString>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Div {
     let p = palette(cx.mode);
     clickable(cx,
-        hoverable(div().px(px(8.)).py(px(5.)).rounded(px(6.)).child(label(text, 11., p.ink)), &p),
+        div().px(px(8.)).py(px(5.)).rounded(px(6.)).child(label(text, 11., p.ink)),
         make)
 }
 

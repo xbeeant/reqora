@@ -105,6 +105,17 @@ pub struct WorkspaceSnapshot {
     pub console_filter: String,
     pub console_autoscroll: bool,
     pub console_collapsed: bool,
+    /// Inline tab rename target (None when no rename editor is open).
+    pub renaming_tab: Option<String>,
+    /// Persisted horizontal split ratio (first panel / total), clamped 0.2–0.8.
+    pub split_ratio: f32,
+    /// True until the initial workspace load resolves; drives the loading mask.
+    pub loading: bool,
+    /// Startup load failure shown with retry/dismiss in the loading mask.
+    pub load_error: Option<String>,
+    /// Last workspace snapshot known to be on disk; used to detect external
+    /// writes (MCP/CLI) before autosave overwrites them.
+    pub disk_base: Option<Value>,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -163,6 +174,11 @@ impl Default for WorkspaceSnapshot {
             console_filter: "all".into(),
             console_autoscroll: true,
             console_collapsed: false,
+            renaming_tab: None,
+            split_ratio: 0.5,
+            loading: true,
+            load_error: None,
+            disk_base: None,
         }
     }
 }
@@ -486,6 +502,33 @@ fn merge_json_three_way(current: &mut Value, base: &Value, result: &Value) {
 // Snapshot helpers
 // ---------------------------------------------------------------------------
 
+/// Split ratios are clamped to keep both panes readable; the UI enforces the
+/// same range via panel `size_range` while dragging.
+pub const SPLIT_MIN_RATIO: f32 = 0.2;
+pub const SPLIT_MAX_RATIO: f32 = 0.8;
+
+pub fn clamp_split_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() { ratio.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO) } else { 0.5 }
+}
+
+/// External write detection for autosave: the disk moved away from our last
+/// loaded/saved base and differs from what we are about to write.
+pub fn detect_external_write(disk_base: Option<&Value>, disk: &Value, current: &Value) -> bool {
+    disk_base.is_some_and(|base| base != disk) && disk != current
+}
+
+pub fn split_ratio_of(first: f32, total: f32) -> f32 {
+    if total <= 0. { 0.5 } else { clamp_split_ratio(first / total) }
+}
+
+fn persist_ui_setting(state: &mut WorkspaceSnapshot, key: &str, value: Value) {
+    if !state.snapshot.is_object() { state.snapshot = json!({}); }
+    let settings = state.snapshot.as_object_mut().expect("snapshot object")
+        .entry("settings").or_insert_with(|| json!({}));
+    if !settings.is_object() { *settings = json!({}); }
+    settings.as_object_mut().expect("settings object").insert(key.into(), value);
+}
+
 fn active_tab(state: &WorkspaceSnapshot) -> Option<&OpenTab> {
     let id = state.active_tab.as_deref()?;
     state.tabs.iter().find(|tab| tab.id == id)
@@ -496,7 +539,7 @@ fn active_tab_frozen(state: &WorkspaceSnapshot) -> bool {
 }
 
 fn push_log(state: &mut WorkspaceSnapshot, line: impl Into<String>) {
-    state.logs.push(line.into());
+    state.logs.push(crate::redact::redact_free_text(&line.into()));
     if state.logs.len() > MAX_LOGS {
         let drop_count = state.logs.len() - MAX_LOGS;
         state.logs.drain(..drop_count);
@@ -504,7 +547,7 @@ fn push_log(state: &mut WorkspaceSnapshot, line: impl Into<String>) {
 }
 
 fn toast(state: &mut WorkspaceSnapshot, level: &str, text: impl Into<String>) {
-    state.toast = Some(json!({ "level": level, "text": text.into() }));
+    state.toast = Some(json!({ "level": level, "text": crate::redact::redact_free_text(&text.into()) }));
 }
 
 /// Ensure an object field exists (for `serde_json::Value` objects).
@@ -3042,6 +3085,7 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
                 match crate::engine::load_workspace() {
                     Ok(snapshot) => {
                         state.snapshot = snapshot;
+                        state.disk_base = Some(state.snapshot.clone());
                         state.tabs.clear();
                         state.tab_drafts.clear();
                         state.active_tab = None;
@@ -3522,19 +3566,32 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         }
         Intent::LoadWorkspace => {
             persist = false;
+            state.modal_fields.remove("tab.rename");
+            state.renaming_tab = None;
             match crate::engine::load_workspace() {
                 Ok(snapshot) => {
                     state.snapshot = snapshot;
                     ensure_arrays(&mut state.snapshot);
+                    state.load_error = None;
+                    state.disk_base = Some(state.snapshot.clone());
                     state.theme = state.snapshot.get("theme").and_then(Value::as_str).unwrap_or("light").to_string();
+                    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+                    state.split_ratio = clamp_split_ratio(
+                        settings.get("splitRatio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+                    );
+                    state.stacked = settings.get("splitStacked").and_then(Value::as_bool).unwrap_or(false);
                     recompute_preview(&mut state);
                 }
                 Err(error) => {
-                    state.error = Some(error);
+                    let message = crate::redact::redact_free_text(&error);
+                    state.error = Some(message.clone());
+                    state.load_error = Some(message);
+                    state.split_ratio = 0.5;
                     state.snapshot = serde_json::to_value(DesktopSnapshot::default()).unwrap_or_default();
                     ensure_arrays(&mut state.snapshot);
                 }
             }
+            state.loading = false;
             apply_project_state(&mut state);
             state.history_stats = crate::engine::history_stats().ok();
             state.mock_status = Some(crate::engine::mock_status());
@@ -3549,8 +3606,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.snapshot = *snapshot;
             ensure_arrays(&mut state.snapshot);
             if let Err(error) = crate::engine::save_workspace(&state.snapshot) {
-                state.error = Some(error);
+                let message = crate::redact::redact_free_text(&error);
+                state.error = Some(message);
             } else {
+                state.disk_base = Some(state.snapshot.clone());
                 state_toast_and_log(&mut state, "ok", "工作区已保存");
             }
             persist = false;
@@ -3624,10 +3683,6 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 state.snapshot["theme"] = json!(theme);
             }
         }
-        Intent::ToggleLang => {
-            state.lang = if state.lang == "en" { "zh".into() } else { "en".into() };
-            state.snapshot["settings"]["language"] = json!(state.lang);
-        }
         Intent::ToggleConsole => { state.show_console = !state.show_console; }
         Intent::ConsoleFilter(filter) => { state.console_filter = filter; }
         Intent::ConsoleAutoscroll(enabled) => { state.console_autoscroll = enabled; }
@@ -3635,13 +3690,34 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.logs.clear();
             toast(&mut state, "ok", "控制台日志已清空");
         }
-        Intent::ToggleSplitLayout => { state.stacked = !state.stacked; }
+        Intent::ToggleSplitLayout => {
+            state.stacked = !state.stacked;
+            let stacked = state.stacked;
+            persist_ui_setting(&mut state, "splitStacked", json!(stacked));
+        }
+        Intent::SetSplitRatio(ratio) => {
+            let clamped = clamp_split_ratio(ratio);
+            state.split_ratio = clamped;
+            persist_ui_setting(&mut state, "splitRatio", json!(clamped as f64));
+        }
+        Intent::RetryLoadWorkspace => {
+            state.loading = true;
+            state.load_error = None;
+        }
+        Intent::DismissLoadError => {
+            state.load_error = None;
+        }
         Intent::SaveRequest => {
             match save_active_request(&mut state) {
                 Ok(id) => {
                     state_toast_and_log(&mut state, "ok", format!("请求已保存 ({id})"));
                 }
-                Err(error) => state.error = Some(error),
+                Err(error) => {
+                    let message = crate::redact::redact_free_text(&error);
+                    state.error = Some(message.clone());
+                    push_log(&mut state, format!("保存请求失败: {message}"));
+                    toast(&mut state, "error", format!("保存失败: {message}"));
+                }
             }
         }
         Intent::Search => {
@@ -4126,7 +4202,36 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         }
         Intent::ResolveConflict(choice) => {
             state.conflict = None;
-            state_toast_and_log(&mut state, "ok", format!("冲突已按 {choice} 处理"));
+            match choice.as_str() {
+                "local" => {
+                    let snapshot = state.snapshot.clone();
+                    match crate::engine::save_workspace(&snapshot) {
+                        Ok(()) => {
+                            state.disk_base = Some(snapshot);
+                            state_toast_and_log(&mut state, "ok", "已保留本地草稿并覆盖外部写入");
+                        }
+                        Err(error) => {
+                            let message = crate::redact::redact_free_text(&error);
+                            state.error = Some(message.clone());
+                            toast(&mut state, "error", format!("保存失败: {message}"));
+                        }
+                    }
+                }
+                "remote" => match crate::engine::load_workspace() {
+                    Ok(snapshot) => {
+                        state.snapshot = snapshot;
+                        ensure_arrays(&mut state.snapshot);
+                        state.disk_base = Some(state.snapshot.clone());
+                        recompute_preview(&mut state);
+                        state_toast_and_log(&mut state, "ok", "已采用外部版本");
+                    }
+                    Err(error) => {
+                        let message = crate::redact::redact_free_text(&error);
+                        state.error = Some(message);
+                    }
+                },
+                other => state_toast_and_log(&mut state, "ok", format!("冲突已按 {other} 处理")),
+            }
         }
         Intent::ApplyTemplate(template) => {
             apply_template(&mut state, &template);
@@ -4259,11 +4364,63 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     }
             }
         }
+        Intent::BeginTabRename(id) => {
+            if let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) {
+                state.modal_fields.insert("tab.rename".into(), tab.name.clone());
+                state.renaming_tab = Some(id);
+            }
+        }
+        Intent::SetTabRename(name) => {
+            if state.renaming_tab.is_some() {
+                state.modal_fields.insert("tab.rename".into(), name);
+            }
+        }
+        Intent::CommitTabRename => {
+            if let Some(tab_id) = state.renaming_tab.take() {
+                let name = state.modal_fields.remove("tab.rename").unwrap_or_default().trim().to_string();
+                if !name.is_empty() {
+                    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                        tab.name = name.clone();
+                    }
+                    if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                        for col in cols {
+                            if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                                && let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(tab_id.as_str())) {
+                                    item["name"] = json!(name);
+                                }
+                        }
+                    }
+                    if state.active_tab.as_deref() == Some(tab_id.as_str()) && !active_tab_frozen(&state) {
+                        let mut draft = state.draft.clone();
+                        draft["name"] = json!(name);
+                        commit_draft(&mut state, draft);
+                    }
+                }
+            }
+            state.modal_fields.remove("tab.rename");
+        }
+        Intent::CancelTabRename => {
+            state.renaming_tab = None;
+            state.modal_fields.remove("tab.rename");
+        }
     }
-    if persist && state.snapshot != before {
+    if persist && state.snapshot != before && state.conflict.is_none() {
         let snapshot = state.snapshot.clone();
-        if let Err(error) = crate::engine::save_workspace(&snapshot) {
-            state.error = Some(error);
+        let external = match crate::engine::load_workspace() {
+            Ok(disk) => detect_external_write(state.disk_base.as_ref(), &disk, &snapshot),
+            Err(_) => false,
+        };
+        if external {
+            state.conflict = Some("检测到外部写入（MCP / CLI），自动保存已暂停".into());
+            push_log(&mut state, "检测到外部写入，自动保存已暂停；请在冲突合并中选择保留本地或采用外部版本");
+            toast(&mut state, "warn", "检测到外部写入（MCP / CLI），自动保存已暂停");
+        } else if let Err(error) = crate::engine::save_workspace(&snapshot) {
+            let message = crate::redact::redact_free_text(&error);
+            state.error = Some(message.clone());
+            push_log(&mut state, format!("工作区保存失败: {message}"));
+            toast(&mut state, "error", format!("工作区保存失败: {message}"));
+        } else {
+            state.disk_base = Some(snapshot);
         }
     }
     state
@@ -5276,5 +5433,158 @@ mod p0_tests {
         let snapshot = settled.expect("cancelled response must settle before the slow server replies");
         assert!(elapsed < Duration::from_secs(2), "cancel should abort promptly, took {elapsed:?}");
         assert_eq!(snapshot.response.unwrap()["errorCode"], "cancelled");
+    }
+}
+
+#[cfg(test)]
+mod visual_p1_tests {
+    use super::*;
+    use crate::state::{Intent, OpenTab};
+
+    fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
+
+    fn rename_state() -> WorkspaceSnapshot {
+        let mut state = base();
+        state.conflict = Some("test-guard: skip autosave".into());
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "旧名", "method": "GET", "url": "https://example.test/a" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state.tabs.push(OpenTab {
+            id: "r1".into(), kind: "request".into(), name: "旧名".into(),
+            method: "GET".into(), dirty: false, frozen: false,
+        });
+        state.active_tab = Some("r1".into());
+        state.draft = json!({ "id": "r1", "name": "旧名", "method": "GET", "url": "https://example.test/a" });
+        state
+    }
+
+    #[test]
+    fn log_and_toast_redact_free_text_credentials() {
+        let mut state = base();
+        push_log(&mut state, "GET https://api.test/x?token=abc123&page=2 Authorization: Bearer abcdefghijklmnop");
+        toast(&mut state, "error", "失败 password=supersecret token=abc123");
+        let log = state.logs.last().expect("log written");
+        assert!(!log.contains("abc123"), "query token leaked in log: {log}");
+        assert!(!log.contains("abcdefghijklmnop"), "bearer token leaked in log: {log}");
+        assert!(log.contains("page=2"), "non-secret parameters stay visible: {log}");
+        let text = state.toast.as_ref().and_then(|t| t["text"].as_str()).unwrap_or_default();
+        assert!(!text.contains("supersecret"), "password leaked in toast: {text}");
+        assert!(!text.contains("abc123"), "token leaked in toast: {text}");
+    }
+
+    #[test]
+    fn tab_double_click_rename_updates_tab_item_and_draft() {
+        let mut state = rename_state();
+        state = smol::block_on(apply(1, state, Intent::BeginTabRename("r1".into())));
+        assert_eq!(state.renaming_tab.as_deref(), Some("r1"));
+        assert_eq!(state.modal_fields.get("tab.rename").map(String::as_str), Some("旧名"));
+        state = smol::block_on(apply(2, state, Intent::SetTabRename("  新名  ".into())));
+        state = smol::block_on(apply(3, state, Intent::CommitTabRename));
+        assert!(state.renaming_tab.is_none());
+        assert!(!state.modal_fields.contains_key("tab.rename"));
+        assert_eq!(state.tabs[0].name, "新名");
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["name"], "新名");
+        assert_eq!(state.draft["name"], "新名");
+    }
+
+    #[test]
+    fn tab_rename_blank_is_ignored_and_escape_cancels() {
+        let mut state = rename_state();
+        state = smol::block_on(apply(1, state, Intent::BeginTabRename("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::SetTabRename("   ".into())));
+        state = smol::block_on(apply(3, state, Intent::CommitTabRename));
+        assert_eq!(state.tabs[0].name, "旧名", "blank rename must not overwrite the name");
+        state = smol::block_on(apply(4, state, Intent::BeginTabRename("r1".into())));
+        state = smol::block_on(apply(5, state, Intent::SetTabRename("丢弃".into())));
+        state = smol::block_on(apply(6, state, Intent::CancelTabRename));
+        assert!(state.renaming_tab.is_none());
+        assert!(!state.modal_fields.contains_key("tab.rename"));
+        assert_eq!(state.tabs[0].name, "旧名");
+    }
+
+    #[test]
+    fn tab_drag_reorders_and_clears_dragging_state() {
+        let mut state = rename_state();
+        state.tabs.push(OpenTab {
+            id: "r2".into(), kind: "request".into(), name: "第二".into(),
+            method: "POST".into(), dirty: false, frozen: true,
+        });
+        state = smol::block_on(apply(1, state, Intent::BeginTabDrag("r2".into())));
+        assert_eq!(state.dragging_tab.as_deref(), Some("r2"));
+        state = smol::block_on(apply(2, state, Intent::DropOnTab("r1".into())));
+        assert!(state.dragging_tab.is_none());
+        assert_eq!(state.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["r2", "r1"]);
+    }
+
+    #[test]
+    fn split_ratio_clamps_persists_and_round_trips_geometry() {
+        assert_eq!(clamp_split_ratio(0.05), 0.2);
+        assert_eq!(clamp_split_ratio(0.95), 0.8);
+        assert_eq!(clamp_split_ratio(f32::NAN), 0.5);
+        assert_eq!(split_ratio_of(250., 1000.), 0.25);
+        assert_eq!(split_ratio_of(10., 0.), 0.5);
+
+        let mut state = base();
+        state.conflict = Some("test-guard: skip autosave".into());
+        state.snapshot = json!({ "collections": [], "environments": [], "settings": {} });
+        state = smol::block_on(apply(1, state, Intent::SetSplitRatio(0.95)));
+        assert_eq!(state.split_ratio, 0.8);
+        let persisted = state.snapshot["settings"]["splitRatio"].as_f64().unwrap_or_default();
+        assert!((persisted - 0.8).abs() < 1e-5, "settings.splitRatio = {persisted}");
+        state = smol::block_on(apply(2, state, Intent::SetSplitRatio(f32::NAN)));
+        assert_eq!(state.split_ratio, 0.5);
+        state = smol::block_on(apply(3, state, Intent::ToggleSplitLayout));
+        assert!(state.stacked);
+        assert_eq!(state.snapshot["settings"]["splitStacked"], json!(true));
+    }
+
+    #[test]
+    fn external_write_detection_compares_base_disk_and_current() {
+        let base = json!({ "a": 1 });
+        let disk = json!({ "a": 2 });
+        let current = json!({ "a": 3 });
+        assert!(!detect_external_write(None, &disk, &current), "no base yet is never external");
+        assert!(!detect_external_write(Some(&base), &base, &current), "disk unchanged");
+        assert!(!detect_external_write(Some(&base), &current, &current), "disk already matches us");
+        assert!(detect_external_write(Some(&base), &disk, &current), "disk moved away from base");
+    }
+
+    #[test]
+    fn loading_overlay_state_retries_and_dismisses() {
+        let mut state = base();
+        state.loading = false;
+        state.load_error = Some("读取失败".into());
+        state = smol::block_on(apply(1, state, Intent::RetryLoadWorkspace));
+        assert!(state.loading);
+        assert!(state.load_error.is_none());
+        state.loading = false;
+        state.load_error = Some("boom".into());
+        state = smol::block_on(apply(2, state, Intent::DismissLoadError));
+        assert!(state.load_error.is_none());
+        assert!(!state.loading);
+    }
+
+    #[test]
+    fn response_and_load_overlay_helpers_expose_expected_visibility() {
+        let mut state = base();
+        state.loading = false;
+        assert!(!crate::ui::modals::load_overlay_visible(&state));
+        state.loading = true;
+        assert!(crate::ui::modals::load_overlay_visible(&state));
+        state.loading = false;
+        state.load_error = Some("err".into());
+        assert!(crate::ui::modals::load_overlay_visible(&state));
+
+        state.is_sending = true;
+        assert!(crate::ui::response::response_loading(&state));
+        state.is_sending = false;
+        assert!(!crate::ui::response::response_loading(&state));
+        assert!(crate::ui::response::response_retry_visible(Some(&json!({ "status": 0 }))));
+        assert!(!crate::ui::response::response_retry_visible(Some(&json!({ "status": 200 }))));
+        assert!(!crate::ui::response::response_retry_visible(None));
     }
 }

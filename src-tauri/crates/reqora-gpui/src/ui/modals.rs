@@ -3,7 +3,7 @@
 //! data that exists and labels the boundary instead of faking actions.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, div, px};
+use gpui_kit::{Div, MouseButton, div, px};
 use serde_json::{Value, json};
 
 use crate::state::{DetailTab, Intent, SideView};
@@ -13,7 +13,9 @@ use super::widgets::ScrollExt;
 use super::Cx;
 use super::protocols;
 use super::settings;
+use gpui_kit::assets::IconName;
 use super::widgets::{
+    icon,
     button, chip, clickable, clickable_many, copy_clickable, danger_button, empty_state, field, label, mono,
     modal_field, pill, primary_button, result_box, section_title,
 };
@@ -65,7 +67,7 @@ fn search_body(cx: &Cx<'_>) -> Div {
                 count += 1;
                 results = results.child(clickable(cx,
                     div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-                        .child(pill("接口", p.brand[5], p.brand[0]))
+                        .child(pill("接口", p.brand[6], p.brand[0]))
                         .child(label(method.to_string(), 10., method_color(method, cx.mode)))
                         .child(label(name.to_string(), 11.5, p.ink))
                         .child(label(col_name.to_string(), 9.5, p.ink_faint))
@@ -164,7 +166,7 @@ fn environment_body(cx: &Cx<'_>) -> Div {
         let head = div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.))
             .bg(if active { p.brand[0] } else { p.surface_muted })
             .child(clickable(cx, div().flex().items_center().gap(px(6.))
-                .child(label(if active { "●" } else { "○" }, 10., p.brand[5]))
+                .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
                 .child(label(name, 11., p.ink)), move || {
                     let id = switch_id.clone();
                     Intent::EnvOp(json!({ "op": "select", "id": id }))
@@ -195,7 +197,7 @@ fn environment_body(cx: &Cx<'_>) -> Div {
                         .child(label(if secret { "取消私密" } else { "设为私密" }, 9.5, p.ink_soft)), move || {
                             Intent::EnvOp(json!({ "op": "toggle-secret", "envId": env_toggle.clone(), "key": k_toggle.clone() }))
                         }))
-                    .child(clickable(cx, div().px(px(5.)).child(label("×", 12., p.ink_faint)), move || {
+                    .child(clickable(cx, div().px(px(5.)).child(icon(IconName::X, 12., p.ink_faint)), move || {
                         Intent::EnvOp(json!({ "op": "delete-var", "envId": env_del.clone(), "key": k_del.clone() }))
                     })));
             }
@@ -265,8 +267,7 @@ fn about_body(cx: &Cx<'_>) -> Div {
     let dir = runtime.get("dataDirectory").and_then(Value::as_str).unwrap_or("-");
     div().flex().flex_col().gap(px(8.))
         .child(div().flex().items_center().gap(px(8.))
-            .child(div().w(px(34.)).h(px(34.)).rounded(px(9.)).bg(p.brand[5]).flex().items_center().justify_center()
-                .child(label("驿", 16., gpui_kit::rgb(0xffffff))))
+            .child(super::widgets::brand_mark(34.))
             .child(div().flex().flex_col()
                 .child(label(format!("Reqora GPUI 原生桌面端 v{version}"), 13., p.ink))
                 .child(label("本地优先 · 多协议 API 工作台", 10.5, p.ink_faint))))
@@ -293,7 +294,7 @@ fn trash_body(cx: &Cx<'_>) -> Div {
         let r_id = id.clone();
         let d_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
-            .child(pill(kind, p.brand[5], p.brand[0]))
+            .child(pill(kind, p.brand[6], p.brand[0]))
             .child(div().flex_1().child(label(name, 11., p.ink)))
             .child(button(cx, format!("trash-restore-{id}"), "还原", move || Intent::TrashOp(json!({
                 "op": "restore", "id": r_id.clone(),
@@ -799,7 +800,10 @@ fn revision_diff_body(cx: &Cx<'_>) -> Div {
     }
     let revision_id = rev.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     div().flex().flex_col().gap(px(6.))
-        .child(label("旧修订 → 当前草稿", 11., p.ink_soft))
+        .child(div().flex().items_center().gap(px(5.))
+                .child(label("旧修订", 11., p.ink_soft))
+                .child(super::widgets::icon(IconName::ArrowRight, 10., p.ink_faint))
+                .child(label("当前草稿", 11., p.ink_soft)))
         .child(div().h(px(260.)).scroll_y().child(rows))
         .child(row_actions(cx, div().child(primary_button(cx, "revision-restore-from-diff", "恢复此修订", move || {
             Intent::RevisionOp(json!({ "op": "restore", "id": revision_id.clone() }))
@@ -829,7 +833,7 @@ fn mock_rule_body(cx: &Cx<'_>) -> Div {
     div().flex().flex_col().gap(px(6.))
         .child(div().flex().items_center().gap(px(6.))
             .child(label("方法", 10.5, p.ink_soft)).child(methods)
-            .child(div().ml_auto().child(chip(cx, if smart { "smart 动态响应 ✓" } else { "smart 动态响应" }, smart, {
+            .child(div().ml_auto().child(chip(cx, "smart 动态响应", smart, {
                 let next = (!smart).to_string();
                 move || Intent::SetModalField("mock.rule.smart".into(), next.clone())
             }))))
@@ -881,7 +885,7 @@ fn ai_generate_body(cx: &Cx<'_>) -> Div {
             col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.danger_soft)
                 .child(label(error.to_string(), 10.5, p.danger)));
         } else if result.get("loading").and_then(Value::as_bool).unwrap_or(false) {
-            col = col.child(label("生成中…", 10.5, p.brand[5]));
+            col = col.child(label("生成中…", 10.5, p.brand[6]));
         } else if result.get("applied").and_then(Value::as_bool).unwrap_or(false) {
             col = col.child(label("已应用到当前请求", 10.5, p.ok));
         }
@@ -901,7 +905,7 @@ fn project_switcher_body(cx: &Cx<'_>) -> Div {
         let switch_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
             .bg(if active { p.brand[0] } else { p.surface_muted })
-            .child(label(if active { "●" } else { "○" }, 10., p.brand[5]))
+            .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
             .child(div().flex_1().child(label(name, 11., p.ink)))
             .child(mono(id, 9., p.ink_faint))
             .when(!active, |el| el.child(button(cx, format!("proj-switch-{switch_id}"), "切换", move || {
@@ -937,7 +941,7 @@ fn update_checker_body(cx: &Cx<'_>) -> Div {
     let mut col = div().flex().flex_col().gap(px(6.))
         .child(label(format!("当前版本 v{}", runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))), 11., p.ink));
     if checking {
-        col = col.child(label("正在校验更新清单…", 10.5, p.brand[5]));
+        col = col.child(label("正在校验更新清单…", 10.5, p.brand[6]));
     } else if result.is_empty() {
         col = col.child(label(if configured { "点击「检查更新」校验签名清单".to_string() } else { "未配置更新清单 URL（Config.update_manifest_url）；本地构建不会连接任何外部更新服务。".to_string() }, 10.5, p.ink_faint));
     } else if let Ok(parsed) = serde_json::from_str::<Value>(&result) {
@@ -1139,10 +1143,10 @@ fn generic_confirm_body(cx: &Cx<'_>, title: &str, hint: &str) -> Div {
 // Overlay & dispatch
 // ---------------------------------------------------------------------------
 
-pub fn modal_overlay(cx: &Cx<'_>) -> Div {
+pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     let key = cx.snap.modal.clone();
     if key.is_empty() {
-        return div();
+        return div().into_any_element();
     }
     let p = palette(cx.mode);
     let (title, hint, width, body): (&str, &str, f32, Div) = match key.as_str() {
@@ -1216,18 +1220,76 @@ pub fn modal_overlay(cx: &Cx<'_>) -> Div {
         "project-switcher" => ("项目切换", "本机项目目录隔离，切换会重新加载工作区", 600., project_switcher_body(cx)),
         other => ("操作", "请确认", 520., generic_confirm_body(cx, other, "该对话框当前没有可用操作。")),
     };
-    let close = clickable(cx, div().px(px(7.)).py(px(2.)).rounded(px(5.)).child(label("×", 15., p.ink_faint)), || Intent::CloseModal);
-    div().absolute().inset_0().flex().items_center().justify_center()
-        .child(div().absolute().inset_0().bg(gpui_kit::rgb(0x0b1220)).opacity(0.38))
-        .child(div().w(px(width)).max_h(px(560.)).rounded(px(12.))
-            .border_1().border_color(p.border).bg(p.surface)
-            .p(px(16.)).flex().flex_col().gap(px(8.))
+    let close = clickable(cx, div().px(px(7.)).py(px(2.)).rounded(px(5.)).child(super::widgets::icon(gpui_kit::assets::IconName::X, 15., p.ink_faint)), || Intent::CloseModal);
+    let backdrop_dispatch = cx.dispatch.clone();
+    let backdrop = div().absolute().inset_0().bg(gpui_kit::rgb(0x0b1220)).opacity(0.42)
+        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+            if let Some(dispatch) = &backdrop_dispatch { dispatch(Intent::CloseModal); }
+        });
+    super::widgets::entrance_animation(
+        div().absolute().inset_0().flex().items_center().justify_center()
+            .child(backdrop)
+            .child(super::widgets::modal_shadow(
+                div().w(px(width)).max_h(px(560.)).rounded(px(12.))
+                    .border_1().border_color(p.border).bg(p.surface)
+                    .p(px(16.)).flex().flex_col().gap(px(8.)),
+                cx.mode,
+            )
             .child(div().flex().items_center().gap(px(8.))
-                .child(label(title.to_string(), 14., p.ink))
+                .child(label(title, 14., p.ink))
                 .child(div().ml_auto().child(close)))
             .child(label(hint.to_string(), 10., p.ink_faint))
             .child(div().h(px(1.)).bg(p.border))
             .child(div().flex_1().min_h(px(0.)).child(body))
+        ),
+        "reqora-modal",
+    )
+}
+
+/// Startup loading mask: covers the workbench until the local workspace load
+/// resolves, and offers retry / error-log / dismiss on failure.
+pub fn load_overlay_visible(snap: &crate::workspace::WorkspaceSnapshot) -> bool {
+    snap.loading || snap.load_error.is_some()
+}
+
+pub fn load_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
+    if !load_overlay_visible(cx.snap) {
+        return div().into_any_element();
+    }
+    let p = palette(cx.mode);
+    let body = if cx.snap.loading {
+        div().flex().items_center().gap(px(10.))
+            .child(super::widgets::brand_mark(34.))
+            .child(super::widgets::send_pulse(&p))
+            .child(div().flex().flex_col().gap(px(2.))
+                .child(label("正在加载本机工作区…", 13., p.ink))
+                .child(label("读取工作区快照、环境与历史索引", 10., p.ink_faint)))
+    } else {
+        let error = cx.snap.load_error.clone().unwrap_or_default();
+        let fg = if cx.mode == crate::theme::ThemeMode::Dark { gpui_kit::rgb(0x0f141f) } else { gpui_kit::rgb(0xffffff) };
+        div().flex().flex_col().gap(px(10.))
+            .child(div().flex().items_center().gap(px(8.))
+                .child(super::widgets::icon(IconName::TriangleAlert, 18., p.warn))
+                .child(label("加载工作区失败", 13., p.ink)))
+            .child(div().max_w(px(420.)).child(label(error, 10.5, p.warn)))
+            .child(div().flex().items_center().gap(px(6.))
+                .child(super::widgets::clickable_many(cx,
+                    div().px(px(10.)).py(px(4.)).rounded(px(6.)).bg(p.brand[5])
+                        .border_1().border_color(p.brand[6])
+                        .child(label("重试加载", 10.5, fg)),
+                    || vec![Intent::RetryLoadWorkspace, Intent::LoadWorkspace]))
+                .child(button(cx, "load-dismiss", "忽略", || Intent::DismissLoadError))
+                .child(button(cx, "load-error-log", "错误日志", || Intent::OpenModal("error-log".into()))))
+    };
+    super::widgets::entrance_animation(
+        div().absolute().inset_0().flex().items_center().justify_center()
+            .child(div().absolute().inset_0().bg(gpui_kit::rgb(0x0b1220)).opacity(0.55))
+            .child(super::widgets::modal_shadow(
+                div().p(px(18.)).rounded(px(12.)).border_1().border_color(p.border).bg(p.surface)
+                    .child(body),
+                cx.mode,
+            )),
+        "reqora-loading",
     )
 }
 

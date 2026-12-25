@@ -137,7 +137,7 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
         let at = detail.get("at").and_then(Value::as_u64).unwrap_or(0);
         let mut header = div().flex().items_center().gap(px(8.))
             .child(label(name, 12., p.ink))
-            .child(pill(kind, p.brand[5], p.brand[0]))
+            .child(pill(kind, p.brand[6], p.brand[0]))
             .child(label(format!("{} · {} ms · {}", fmt_time(at), time_ms, method), 10., p.ink_faint));
         if status > 0 {
             header = header.child(status_pill(status, cx.mode));
@@ -186,7 +186,7 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
         list = list.child(
             clickable(cx,
                 div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-                    .child(pill(kind, p.brand[5], p.brand[0]))
+                    .child(pill(kind, p.brand[6], p.brand[0]))
                     .child(div().flex_1().min_w(px(0.)).child(label(name, 11., p.ink)))
                     .child(if status > 0 { status_pill(status, cx.mode) } else { pill(if ok { "ok" } else { "失败" }, if ok { p.ok } else { p.danger }, if ok { p.ok_soft } else { p.danger_soft }) })
                     .child(label(format!("{} · {} ms", fmt_time(at), time_ms), 9.5, p.ink_faint))
@@ -256,7 +256,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
         .child(div().ml_auto().child(action_bar()
             .child(clickable_many(cx,
                 div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
-                    .child(label("+ 从当前请求建用例", 10., p.brand[5])),
+                    .child(label("+ 从当前请求建用例", 10., p.brand[6])),
                 move || vec![
                     Intent::SetModalField("case.create.requestId".into(), create_request.clone()),
                     Intent::SetModalField("case.create.name".into(), create_name.clone()),
@@ -298,7 +298,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
             div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
                 .when(active, |el| el.bg(p.brand[0]))
                 .when(!enabled, |el| el.opacity(0.55))
-                .child(label(group, 9.5, p.brand[5]))
+                .child(label(group, 9.5, p.brand[6]))
                 .child(div().flex_1().min_w(px(0.)).child(label(name, 11., p.ink)))
                 .when(expected.is_some(), |el| el.child(label(format!("期望 {}", expected.unwrap_or(0)), 9.5, p.ink_faint)))
                 .child(match last.as_ref().and_then(|r| r.get("ok")).and_then(Value::as_bool) {
@@ -405,7 +405,7 @@ fn benchmark_page(cx: &Cx<'_>) -> Div {
             let code_num = code.parse::<u64>().unwrap_or(0);
             status_row = status_row.child(div().flex().items_center().gap(px(4.))
                 .child(status_pill(code_num, cx.mode))
-                .child(label(format!("×{}", count), 10., p.ink_soft)));
+                .child(label(format!("{}", count), 10., p.ink_soft)));
         }
         col = col.child(status_row);
     }
@@ -479,7 +479,7 @@ fn mock_page(cx: &Cx<'_>) -> Div {
                 .child(mono(path.to_string(), 10.5, p.code_ink))
                 .child(status_pill(status_code, cx.mode))
                 .when(delay > 0, |el| el.child(label(format!("延迟 {delay}ms"), 9.5, p.ink_faint)))
-                .when(smart, |el| el.child(pill("smart", p.brand[5], p.brand[0])))
+                .when(smart, |el| el.child(pill("smart", p.brand[6], p.brand[0])))
                 .child(label(desc.to_string(), 9.5, p.ink_faint))
                 .child(div().ml_auto().flex().items_center().gap(px(4.))
                     .child(small_action(cx, "编辑", vec![

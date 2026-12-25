@@ -11,7 +11,9 @@ use crate::theme::palette;
 
 use super::widgets::ScrollExt;
 use super::Cx;
+use gpui_kit::assets::IconName;
 use super::widgets::{
+    icon,
     area_box, button, chip, clickable, clickable_many, field, label, mono, pill, result_box, section_title,
 };
 
@@ -21,7 +23,7 @@ fn tab(cx: &Cx<'_>, key: &str, text: &str, active: &str) -> Div {
         div().px(px(10.)).py(px(5.)).rounded(px(5.))
             .border_1().border_color(if active == key { p.brand[3] } else { p.border })
             .bg(if active == key { p.brand[0] } else { p.surface_muted })
-            .child(label(text.to_string(), 10., if active == key { p.brand[5] } else { p.ink_soft })),
+            .child(label(text.to_string(), 10., if active == key { p.brand[6] } else { p.ink_soft })),
         {
             let key = key.to_string();
             move || Intent::SetModalField("protocol.tab".into(), key.clone())
@@ -72,7 +74,7 @@ pub fn protocol_dock(cx: &Cx<'_>) -> Div {
         .child(div().ml_auto().flex().items_center().gap(px(6.))
             .child(label(format!("事件 {} 条", cx.snap.protocol_events.len()), 9.5, p.ink_faint))
             .child(button(cx, "proto-refresh", "刷新事件", || Intent::RefreshProtocols))
-            .child(clickable(cx, div().px(px(6.)).child(label("×", 12., p.ink_faint)), || Intent::ToggleProtocolDock)));
+            .child(clickable(cx, div().px(px(6.)).child(icon(IconName::X, 12., p.ink_faint)), || Intent::ToggleProtocolDock)));
     let panel = match current.as_str() {
         "mqtt" => mqtt_panel(cx),
         "soap" => soap_panel(cx),
@@ -82,6 +84,7 @@ pub fn protocol_dock(cx: &Cx<'_>) -> Div {
         _ => ws_panel(cx),
     };
     div().flex_shrink_0().border_t_1().border_color(p.border).bg(p.surface)
+        .shadow(super::widgets::elevation(cx.mode))
         .child(header)
         .child(div().h(px(232.)).flex().min_h(px(0.))
             .child(div().flex_1().min_w(px(0.)).scroll_y().p(px(10.)).child(panel))
@@ -103,7 +106,7 @@ fn event_log(cx: &Cx<'_>) -> Div {
             .or_else(|| event.get("type").and_then(Value::as_str)).unwrap_or("event");
         let text = serde_json::to_string(event).unwrap_or_default();
         col = col.child(div().flex().items_center().gap(px(5.))
-            .child(pill(kind, p.brand[5], p.brand[0]))
+            .child(pill(kind, p.brand[6], p.brand[0]))
             .child(mono(text.chars().take(120).collect::<String>(), 9.5, p.code_ink)));
     }
     col

@@ -10,11 +10,21 @@ use crate::state::{Intent, ResponseTab};
 use crate::theme::{Palette, ThemeMode, palette};
 
 use super::widgets::ScrollExt;
+use gpui_kit::assets::IconName;
 use super::widgets::{
+    icon,
     apply_click_app, button, chip, clickable, copy_clickable, empty_state, field, hoverable, label, mono,
     pill, section_title, status_pill,
 };
 use super::Cx;
+
+pub fn response_loading(snap: &crate::workspace::WorkspaceSnapshot) -> bool {
+    snap.is_sending
+}
+
+pub fn response_retry_visible(resp: Option<&Value>) -> bool {
+    resp.and_then(|r| r.get("status")).and_then(Value::as_u64) == Some(0)
+}
 
 fn response<'a>(cx: &'a Cx<'_>) -> Option<&'a Value> {
     cx.snap.response.as_ref()
@@ -50,7 +60,7 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
         let cell = div().h_full().flex().items_center().px(px(7.))
             .border_b(if active { px(2.) } else { px(0.) })
             .border_color(if active { p.brand[5] } else { p.border })
-            .child(label(tab.label(), 10.5, if active { p.brand[5] } else { p.ink_faint }));
+            .child(label(tab.label(), 10.5, if active { p.brand[6] } else { p.ink_faint }));
         tabs = tabs.child(clickable(cx, cell, move || Intent::SetResponseTab(tab)));
     }
     let mut header = div().h(px(38.)).flex().items_center().gap(px(8.)).px(px(8.))
@@ -65,6 +75,9 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
                     resp.get("errorCode").and_then(Value::as_str).unwrap_or("error"),
                     p.danger, p.danger_soft,
                 ));
+                if response_retry_visible(response(cx)) {
+                    header = header.child(button(cx, "response-retry", "重试", || Intent::SendCurrent));
+                }
             } else {
                 header = header.child(status_pill(status, cx.mode));
             }
@@ -78,9 +91,22 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
             header = header.child(label("未发送", 10., p.ink_faint));
         }
     }
+    let mut body = div().relative().flex_1().min_h(px(0.)).flex().child(response_tab_body(cx));
+    if response_loading(cx.snap) {
+        let overlay = div().absolute().inset_0().flex().items_center().justify_center().bg(p.surface)
+            .child(super::widgets::modal_shadow(
+                div().flex().items_center().gap(px(10.)).px(px(14.)).py(px(10.)).rounded(px(10.))
+                    .border_1().border_color(p.border).bg(p.surface)
+                    .child(super::widgets::send_pulse(&p))
+                    .child(label("正在发送请求…", 11.5, p.ink))
+                    .child(button(cx, "response-cancel", "取消发送", || Intent::CancelSend(String::new()))),
+                cx.mode,
+            ));
+        body = body.child(overlay);
+    }
     div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col().bg(p.surface)
         .child(header)
-        .child(response_tab_body(cx))
+        .child(body)
 }
 
 pub fn response_tab_body(cx: &Cx<'_>) -> Div {
@@ -131,7 +157,7 @@ fn find_count(cx: &Cx<'_>, text: &str) -> Div {
     let p = palette(cx.mode);
     let query = cx.snap.find_query.trim();
     let count = if query.is_empty() { 0 } else { text.to_lowercase().matches(&query.to_lowercase()).count() };
-    div().child(label(format!("{count} 处匹配"), 9.5, if count > 0 { p.brand[5] } else { p.ink_faint }))
+    div().child(label(format!("{count} 处匹配"), 9.5, if count > 0 { p.brand[6] } else { p.ink_faint }))
 }
 
 fn body_tab(cx: &Cx<'_>, resp: &Value) -> Div {
@@ -266,7 +292,7 @@ fn render_json_tree(value: &Value, query: &str, p: &Palette, depth: usize) -> Di
                 let key_match = !query.trim().is_empty() && key.to_lowercase().contains(&query.trim().to_lowercase());
                 let header = div().flex().items_center().gap(px(6.))
                     .when(depth > 0, |el| el.pl(px((depth * 14) as f32)))
-                    .child(label("▾", 9., p.ink_faint))
+                    .child(icon(IconName::ChevronDown, 9., p.ink_faint))
                     .child(mono(format!("\"{key}\""), 11., p.json_key))
                     .when(child.is_object() || child.is_array(), |el| el.child(label(
                         if child.is_object() { "object" } else { "array" }, 9.5, p.ink_faint,
@@ -288,7 +314,7 @@ fn render_json_tree(value: &Value, query: &str, p: &Palette, depth: usize) -> Di
                     break;
                 }
                 let head = div().flex().items_center().gap(px(6.)).pl(px((depth * 14) as f32))
-                    .child(label("▾", 9., p.ink_faint))
+                    .child(icon(IconName::ChevronDown, 9., p.ink_faint))
                     .child(mono(format!("[{index}]"), 10., p.ink_faint));
                 col = col.child(head);
                 match child {
@@ -504,7 +530,7 @@ fn tests_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         col = col.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
             .border_1().border_color(if ok { p.ok } else { p.danger })
             .bg(if ok { p.ok_soft } else { p.danger_soft })
-            .child(label(if ok { "✓" } else { "✕" }, 12., if ok { p.ok } else { p.danger }))
+            .child(icon(if ok { IconName::CircleCheck } else { IconName::CircleX }, 12., if ok { p.ok } else { p.danger }))
             .child(div().flex_1().flex().flex_col()
                 .child(mono(name.to_string(), 10.5, p.ink))
                 .child(label(message.to_string(), 9.5, p.ink_soft))));
@@ -578,7 +604,7 @@ fn validate_tab(cx: &Cx<'_>, resp: &Value) -> Div {
     for (title, ok, detail) in rows {
         col = col.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
             .border_1().border_color(if ok { p.border } else { p.danger }).bg(if ok { p.surface_muted } else { p.danger_soft })
-            .child(label(if ok { "✓" } else { "!" }, 12., if ok { p.ok } else { p.danger }))
+            .child(icon(if ok { IconName::CircleCheck } else { IconName::CircleAlert }, 12., if ok { p.ok } else { p.danger }))
             .child(div().w(px(150.)).child(label(title, 10.5, p.ink)))
             .child(div().flex_1().child(label(detail, 10., p.ink_soft))));
     }
@@ -665,7 +691,10 @@ pub fn draft_to_curl(draft: &Value) -> String {
         }
     }
     parts.push(format!("'{}'", url.replace('\'', "'\\''")));
-    parts.join(" ")
+    // Egress gate mirrors Web `exportFormats.ts` (`redactSnapshot` + `egressText`):
+    // cURL is copied/downloaded outside the device, so redact free text here
+    // as well as at the `Intent::SaveExport` / `engine::save_export` outlet.
+    crate::redact::redact_free_text(&parts.join(" "))
 }
 
 fn draft_has_header(draft: &Value, name: &str) -> bool {

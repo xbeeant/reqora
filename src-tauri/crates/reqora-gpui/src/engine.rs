@@ -119,7 +119,8 @@ fn safe_message(error: &AppError) -> String {
 }
 
 fn sanitize_error(error: impl std::fmt::Display) -> String {
-    ErrorPayload::new(&AppError::Storage(error.to_string()), "gpui").message
+    let message = ErrorPayload::new(&AppError::Storage(error.to_string()), "gpui").message;
+    crate::redact::redact_free_text(&message)
 }
 
 /// Sanitize an arbitrary service error string for display.
@@ -1190,7 +1191,18 @@ pub async fn check_update() -> Result<Value, String> {
 }
 
 /// Persist text into `<app-data>/exports/` and return the written path.
+/// Final egress gate: mirrors Web `exportFormats.ts` `egressText` so no caller
+/// can write unredacted credentials to disk.
 pub fn save_export(file_name: &str, content: &str) -> Result<String, String> {
+    let dir = app_data_dir()?.join("exports");
+    write_export_file(&dir, file_name, content)
+}
+
+/// Sandboxed, redacted export write. Kept separate from `app_data_dir` so the
+/// egress gate (free-text redaction + filename sanitizing) is testable without
+/// booting the runtime.
+fn write_export_file(dir: &std::path::Path, file_name: &str, content: &str) -> Result<String, String> {
+    let content = crate::redact::redact_free_text(content);
     let safe: String = file_name
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
@@ -1199,8 +1211,7 @@ pub fn save_export(file_name: &str, content: &str) -> Result<String, String> {
     if safe.is_empty() {
         return Err("导出文件名不合法".into());
     }
-    let dir = app_data_dir()?.join("exports");
-    std::fs::create_dir_all(&dir).map_err(|error| format!("创建导出目录失败: {error}"))?;
+    std::fs::create_dir_all(dir).map_err(|error| format!("创建导出目录失败: {error}"))?;
     let path = dir.join(&safe);
     std::fs::write(&path, content).map_err(|error| format!("写入导出文件失败: {error}"))?;
     Ok(path.display().to_string())
@@ -2238,4 +2249,32 @@ mod tests {
         assert!(result.unwrap_err().contains("仅支持 ws:// 或 wss://"));
         assert!(block_on(ws_send(&session, "hello")).is_err(), "no session must be registered");
     }
+
+    #[test]
+    fn export_write_gate_redacts_credentials_and_sanitizes_name() {
+        let dir = std::env::temp_dir().join(format!("reqora-gpui-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let written = super::write_export_file(
+            &dir,
+            "../secret-export.json",
+            "Authorization: Bearer abcdefghijklmnop ?token=abc123&page=2 password=supersecret",
+        ).expect("export write");
+        let written_path = std::path::Path::new(&written);
+        assert_eq!(written_path.parent(), Some(dir.as_path()), "traversal stripped, path stays inside dir: {written}");
+        assert!(!written.contains(".."), "no parent-directory traversal: {written}");
+        let body = std::fs::read_to_string(&written).expect("export body");
+        assert!(!body.contains("abcdefghijklmnop"), "bearer token redacted: {body}");
+        assert!(!body.contains("abc123"), "query token redacted: {body}");
+        assert!(!body.contains("supersecret"), "password assignment redacted: {body}");
+        assert!(body.contains("page=2"), "non-secret params preserved: {body}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_error_redacts_free_text_credentials() {
+        let message = super::sanitize_error("send failed: https://api.test/x?token=abc123 Authorization: Bearer abcdefghijklmnop");
+        assert!(!message.contains("abc123"), "query token redacted: {message}");
+        assert!(!message.contains("abcdefghijklmnop"), "authorization redacted: {message}");
+    }
+
 }

@@ -11,7 +11,9 @@ use crate::theme::{method_color, palette};
 use super::widgets::ScrollExt;
 use super::Cx;
 use super::detail;
+use gpui_kit::assets::IconName;
 use super::widgets::{
+    icon,
     area_box, button, clickable_many, empty_state, field, label, mono, pill, section_title, status_pill,
     wrap,
 };
@@ -81,7 +83,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                     ]))
                 .child(clickable_many(cx,
                     div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
-                        .child(label("+ 添加步骤", 10., p.brand[5])),
+                        .child(label("+ 添加步骤", 10., p.brand[6])),
                     move || vec![
                         Intent::SetModalField("step.scenarioId".into(), add_scenario.clone()),
                         Intent::SetModalField("step.id".into(), "".into()),
@@ -157,7 +159,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
             .child(div().flex().items_center().gap(px(8.))
                 .child(label(format!("#{}", index + 1), 10., p.ink_faint))
                 .child(label(step_name, 11.5, p.ink))
-                .child(pill(kind, p.brand[5], p.brand[0]))
+                .child(pill(kind, p.brand[6], p.brand[0]))
                 .when(!enabled, |el| el.child(pill("已停用", p.ink_faint, p.surface)))
                 .when(continue_on_failure, |el| el.child(pill("失败继续", p.warn, p.warn_soft)))
                 .child(div().ml_auto().flex().items_center().gap(px(4.))
@@ -194,7 +196,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                 .child(mono(source_desc, 10.5, p.code_ink))
                 .child(div().ml_auto().child(clickable_many(cx,
                     div().px(px(7.)).py(px(3.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface)
-                        .child(label("+ 提取变量", 9.5, p.brand[5])),
+                        .child(label("+ 提取变量", 9.5, p.brand[6])),
                     move || vec![
                         Intent::SetModalField("extract.scenarioId".into(), extract_scenario.clone()),
                         Intent::SetModalField("extract.stepId".into(), extract_step.clone()),
@@ -212,9 +214,12 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
             let r_step = step_id.clone();
             card = card.child(div().flex().items_center().gap(px(6.)).pl(px(10.))
                 .child(label("↳", 10., p.ink_faint))
-                .child(mono(format!("{var} ← {source}:{path}"), 10., p.code_ink))
+                .child(div().flex().items_center().gap(px(4.))
+                    .child(label(var, 10., p.code_ink))
+                    .child(icon(IconName::ArrowLeft, 9., p.ink_faint))
+                    .child(mono(format!("{source}:{path}"), 10., p.code_ink)))
                 .child(div().ml_auto().child(clickable_many(cx,
-                    div().px(px(5.)).child(label("×", 11., p.ink_faint)),
+                    div().px(px(5.)).child(icon(IconName::X, 11., p.ink_faint)),
                     move || vec![Intent::ScenarioOp(json!({
                         "op": "remove-extract", "scenarioId": r_scenario.clone(),
                         "stepId": r_step.clone(), "extractId": extract_id.clone(),
@@ -357,7 +362,7 @@ fn suites_page(cx: &Cx<'_>) -> Div {
         let sid = suite_id.clone();
         let remove_id = item_id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-            .child(pill(kind, p.brand[5], p.brand[0]))
+            .child(pill(kind, p.brand[6], p.brand[0]))
             .child(label(name, 11., p.ink))
             .child(mono(ref_id, 9., p.ink_faint))
             .when(last.is_some(), |el| {
@@ -368,7 +373,7 @@ fn suites_page(cx: &Cx<'_>) -> Div {
                     .child(label(format!("{} ms", last.get("timeMs").and_then(Value::as_u64).unwrap_or(0)), 9.5, p.ink_faint))
             })
             .child(div().ml_auto().child(clickable_many(cx,
-                div().px(px(6.)).child(label("×", 12., p.ink_faint)),
+                div().px(px(6.)).child(icon(IconName::X, 12., p.ink_faint)),
                 move || vec![Intent::SuiteOp(json!({
                     "op": "remove-item", "suiteId": sid.clone(), "itemId": remove_id.clone(),
                 }))]))));
@@ -421,7 +426,7 @@ fn models_page(cx: &Cx<'_>) -> Div {
         .child(div().ml_auto().flex().items_center().gap(px(6.))
             .child(clickable_many(cx,
                 div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
-                    .child(label("由示例生成", 10., p.brand[5])),
+                    .child(label("由示例生成", 10., p.brand[6])),
                 move || vec![
                     Intent::SetModalField("model.gen.id".into(), gen_id.clone()),
                     Intent::SetModalField("model.gen.name".into(), gen_name.clone()),

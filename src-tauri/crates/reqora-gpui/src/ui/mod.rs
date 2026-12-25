@@ -6,17 +6,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable;
-use gpui_kit::{Context, Div, MouseButton, Window, actions, div, px, rgb};
+use gpui_kit::assets::IconName;
+use gpui_kit::{Context, Div, MouseButton, Window, actions, div, px};
 use serde_json::{Value, json};
 
 use crate::state::{DetailTab, EditorTab, Intent, ResponseTab, SideView};
 use crate::theme::{ThemeMode, palette};
 use crate::workspace::WorkspaceSnapshot;
 
-use self::widgets::ScrollExt;
+use self::widgets::icon;
 
 pub mod detail;
 pub mod editor;
@@ -39,7 +40,6 @@ actions!(
         ThemeAction,
         NewTabAction,
         CloseTabAction,
-        LangAction,
         ProtocolDockAction,
         SettingsAction,
         EscapeAction
@@ -58,6 +58,10 @@ pub struct Cx<'a> {
     pub dispatch: Option<Arc<dyn Fn(Intent) + Send + Sync>>,
     pub inputs: &'a HashMap<String, gpui_kit::Entity<InputState>>,
     pub textareas: &'a HashMap<String, gpui_kit::Entity<TextareaState>>,
+    pub window_width: f32,
+    pub window_height: f32,
+    pub split_h: Option<&'a gpui_kit::Entity<ResizableState>>,
+    pub split_v: Option<&'a gpui_kit::Entity<ResizableState>>,
 }
 
 pub fn active_tab_frozen(snap: &WorkspaceSnapshot) -> bool {
@@ -85,6 +89,7 @@ enum InputBinding {
     ModelField { id: String, field: String },
     DocField { id: String, field: String },
     Setting(String),
+    TabRename,
 }
 
 impl InputBinding {
@@ -114,6 +119,7 @@ impl InputBinding {
                 Intent::DocOp(payload)
             }
             Self::Setting(key) => Intent::UpdateSettings(format!("set:{key}"), value),
+            Self::TabRename => Intent::SetTabRename(value),
         }
     }
 }
@@ -379,6 +385,12 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                     InputBinding::DocField { id: id.clone(), field: field.into() });
             }
         }
+    if let Some(tab_id) = &snap.renaming_tab
+        && let Some(tab) = snap.tabs.iter().find(|tab| &tab.id == tab_id)
+    {
+        let value = snap.modal_fields.get("tab.rename").cloned().unwrap_or_else(|| tab.name.clone());
+        push("tab.rename".into(), value, false, true, InputBinding::TabRename);
+    }
     push("find".into(), snap.find_query.clone(), false, true, InputBinding::Find);
     push("search.input".into(), snap.search_query.clone(), false, true, InputBinding::Search);
     let settings = snap.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
@@ -412,6 +424,19 @@ fn top_button(cx: &Cx<'_>, text: impl Into<gpui_kit::SharedString>, make: impl F
         make)
 }
 
+fn top_icon_button(cx: &Cx<'_>, id: &'static str, name: IconName, tip: &'static str, make: impl Fn() -> Intent + Send + Sync + 'static) -> impl gpui_kit::IntoElement {
+    let p = palette(cx.mode);
+    let handler = widgets::on_intent(cx, make);
+    div().id(id).h(px(28.)).w(px(30.)).flex().items_center().justify_center().rounded(px(6.))
+        .border_1().border_color(p.border).bg(p.surface)
+        .hover(|s| s.bg(p.surface_muted).border_color(p.brand[4]))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+        .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
+            if let Some(h) = &handler { h(); }
+        })
+        .child(widgets::icon(name, 13., p.ink_soft))
+}
+
 pub fn topbar(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let project_name = cx.snap.project.get("title").and_then(Value::as_str)
@@ -428,8 +453,7 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
     div().h(px(52.)).flex().items_center().gap(px(10.)).px(px(12.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface)
         .child(div().flex().items_center().gap(px(8.))
-            .child(div().w(px(30.)).h(px(30.)).rounded(px(8.)).bg(p.brand[5]).flex().items_center().justify_center()
-                .child(widgets::label("驿", 15., rgb(0xffffff))))
+            .child(widgets::brand_mark(30.))
             .child(div().flex().flex_col()
                 .child(widgets::label("Reqora", 13., p.ink))
                 .child(widgets::label("本地优先 · 多协议 API 工作台", 9.5, p.ink_faint))))
@@ -458,9 +482,16 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
             .child(top_button(cx, "MCP", || Intent::OpenModal("mcp".into())))
             .child(top_button(cx, "回收站", || Intent::OpenModal("trash".into())))
             .child(top_button(cx, "设置", || Intent::OpenModal("settings".into())))
-            .child(top_button(cx, if cx.mode == ThemeMode::Dark { "☀" } else { "☾" }, || Intent::ToggleTheme))
-            .child(top_button(cx, if cx.snap.lang == "en" { "EN" } else { "中" }, || Intent::ToggleLang))
+            .child(top_icon_button(cx, "reqora-theme-toggle", if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, if cx.mode == ThemeMode::Dark { "切换浅色模式" } else { "切换深色模式" }, || Intent::ToggleTheme))
             .child(widgets::label(format!("v{version}"), 9.5, p.ink_faint)))
+}
+
+pub fn tab_is_dragging(snap: &WorkspaceSnapshot, tab_id: &str) -> bool {
+    snap.dragging_tab.as_deref() == Some(tab_id)
+}
+
+pub fn tab_is_renaming(snap: &WorkspaceSnapshot, tab_id: &str) -> bool {
+    snap.renaming_tab.as_deref() == Some(tab_id)
 }
 
 pub fn tabs(cx: &Cx<'_>) -> Div {
@@ -469,22 +500,41 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
         .border_b_1().border_color(p.border).bg(p.surface_muted);
     for tab in &cx.snap.tabs {
         let active = cx.snap.active_tab.as_deref() == Some(tab.id.as_str());
+        let renaming = tab_is_renaming(cx.snap, &tab.id);
+        let dragging = tab_is_dragging(cx.snap, &tab.id);
         let id = tab.id.clone();
         let close_id = id.clone();
         let drag_id = id.clone();
         let drop_id = id.clone();
-        let mut cell = div().max_w(px(230.)).flex().items_center().gap(px(7.)).px(px(11.))
+        let mut cell = div().max_w(px(260.)).flex().items_center().gap(px(7.)).px(px(11.))
             .border_r_1().border_color(p.border)
-            .bg(if active { p.surface } else { p.surface_muted });
-        let title_row = div().flex().items_center().gap(px(6.))
-            .child(widgets::label(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode)))
-            .child(widgets::label(tab.name.clone(), 11.5, if active { p.ink } else { p.ink_faint }))
-            .when(tab.dirty, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(p.warn)))
-            .when(tab.frozen, |el| el.child(widgets::pill("只读", p.ink_faint, p.surface)));
-        cell = cell.child(widgets::clickable(cx, title_row, move || Intent::SetActiveTab(id.clone())));
-        cell = cell.child(widgets::clickable(cx,
+            .bg(if active { p.surface } else { p.surface_muted })
+            .when(dragging, |el| el.bg(p.brand[0]).opacity(0.72).border_b_2().border_color(p.brand[5]));
+        let title = if renaming {
+            div().w(px(132.)).child(widgets::input_box(cx, "tab.rename", "接口名称", 24.))
+        } else {
+            div().flex().items_center().gap(px(6.))
+                .child(widgets::label(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode)))
+                .child(widgets::label(tab.name.clone(), 11.5, if active { p.ink } else { p.ink_faint }))
+                .when(tab.dirty, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(p.warn)))
+                .when(tab.frozen, |el| el.child(widgets::pill("只读", p.ink_faint, p.surface)))
+        };
+        let double_dispatch = cx.dispatch.clone();
+        let double_id = tab.id.clone();
+        cell = cell.child(widgets::clickable_double(
+            cx,
+            title,
+            format!("tab-title-{}", tab.id),
+            move || Intent::SetActiveTab(id.clone()),
+            move |_, _, _| {
+                if let Some(d) = &double_dispatch { d(Intent::BeginTabRename(double_id.clone())); }
+            },
+        ));
+        cell = cell.child(widgets::clickable_tip(cx,
             div().w(px(18.)).h(px(18.)).rounded(px(4.)).flex().items_center().justify_center()
-                .child(widgets::label("×", 11., p.ink_faint)),
+                .child(widgets::icon(IconName::X, 11., p.ink_faint)),
+            format!("tab-close-{}", tab.id),
+            "关闭标签页 ⌘W",
             move || Intent::CloseTab(close_id.clone())));
         let down = cx.dispatch.clone();
         let up = cx.dispatch.clone();
@@ -497,8 +547,10 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
             });
         row = row.child(cell);
     }
-    row.child(widgets::clickable(cx,
-        div().px(px(11.)).flex().items_center().child(widgets::label("+", 14., p.ink_faint)),
+    row.child(widgets::clickable_tip(cx,
+        div().px(px(11.)).flex().items_center().child(widgets::icon(IconName::Plus, 13., p.ink_faint)),
+        "tab-new",
+        "新建请求 ⌘T",
         || Intent::NewRequest))
 }
 
@@ -510,7 +562,7 @@ pub fn detail_tabs(cx: &Cx<'_>) -> Div {
         let active = cx.detail_tab == tab;
         let cell = div().h_full().flex().items_center().px(px(11.))
             .border_b_2().border_color(if active { p.brand[5] } else { p.surface })
-            .child(widgets::label(tab.label(), 11., if active { p.brand[5] } else { p.ink_soft }));
+            .child(widgets::label(tab.label(), 11., if active { p.brand[6] } else { p.ink_soft }));
         row = row.child(widgets::clickable(cx, cell, move || Intent::SetDetailTab(tab)));
     }
     row.child(div().ml_auto().pr(px(8.)).child(widgets::clickable(cx,
@@ -519,16 +571,57 @@ pub fn detail_tabs(cx: &Cx<'_>) -> Div {
         || Intent::ToggleSplitLayout)))
 }
 
+/// Split panel geometry: first pane size for a ratio and available extent,
+/// with the ratio clamped to the same 0.2–0.8 range the workspace persists.
+pub fn split_first_extent(ratio: f32, extent: f32) -> f32 {
+    let clamped = crate::workspace::clamp_split_ratio(ratio);
+    if extent <= 0. { 0. } else { extent * clamped }
+}
+
+/// Static drag clamp for the first pane: 20%–80% of the available extent with
+/// a 200px minimum, so both panes stay usable in narrow windows.
+pub fn split_drag_range(extent: f32) -> (f32, f32) {
+    let extent = extent.max(320.);
+    let min = (extent * crate::workspace::SPLIT_MIN_RATIO).max(200.).min(extent * 0.5);
+    let max = (extent * crate::workspace::SPLIT_MAX_RATIO).min(extent - 200.).max(min + 1.);
+    (min, max)
+}
+
 pub fn debug_split(cx: &Cx<'_>) -> gpui_kit::AnyElement {
+    let dispatch = cx.dispatch.clone();
+    let report_ratio = move |state: &gpui_kit::Entity<ResizableState>, _window: &mut Window, cx: &mut gpui_kit::App| {
+        let sizes = state.read(cx).sizes();
+        if sizes.len() >= 2 {
+            let first: f32 = sizes[0].into();
+            let total: f32 = sizes.iter().map(|size| f32::from(*size)).sum();
+            if let Some(dispatch) = &dispatch {
+                dispatch(Intent::SetSplitRatio(crate::workspace::split_ratio_of(first, total)));
+            }
+        }
+    };
     if cx.stacked {
-        v_resizable("editor-response-split")
-            .child(resizable_panel().size(px(320.)).child(editor::request_editor(cx)))
+        let extent = (cx.window_height - 252.).max(320.);
+        let (min, max) = split_drag_range(extent);
+        let mut group = v_resizable("editor-response-split");
+        if let Some(state) = cx.split_v { group = group.with_state(state); }
+        group
+            .child(resizable_panel().size(px(split_first_extent(cx.snap.split_ratio, extent)))
+                .size_range(px(min)..px(max))
+                .child(editor::request_editor(cx)))
             .child(resizable_panel().child(response::response_viewer(cx)))
+            .on_resize(report_ratio)
             .into_any_element()
     } else {
-        h_resizable("editor-response-split")
-            .child(resizable_panel().size(px(560.)).child(editor::request_editor(cx)))
+        let extent = (cx.window_width - 318.).max(420.);
+        let (min, max) = split_drag_range(extent);
+        let mut group = h_resizable("editor-response-split");
+        if let Some(state) = cx.split_h { group = group.with_state(state); }
+        group
+            .child(resizable_panel().size(px(split_first_extent(cx.snap.split_ratio, extent)))
+                .size_range(px(min)..px(max))
+                .child(editor::request_editor(cx)))
             .child(resizable_panel().child(response::response_viewer(cx)))
+            .on_resize(report_ratio)
             .into_any_element()
     }
 }
@@ -542,7 +635,7 @@ pub fn main_pane(cx: &Cx<'_>) -> Div {
             .flex().items_center().gap(px(8.))
             .child(widgets::label(error.clone(), 10.5, p.warn))
             .child(div().ml_auto().child(widgets::clickable(cx,
-                div().px(px(5.)).child(widgets::label("×", 11., p.warn)),
+                div().px(px(5.)).child(icon(IconName::X, 11., p.warn)),
                 || Intent::DismissError))));
     }
     col = col.child(detail_tabs(cx));
@@ -567,7 +660,7 @@ pub fn console(cx: &Cx<'_>) -> Div {
     } else {
         filtered.iter().take(60).copied().collect()
     };
-    let mut col = div().flex_1().min_h(px(0.)).scroll_y().flex().flex_col().gap(px(2.));
+    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().gap(px(2.));
     for line in visible {
         col = col.child(widgets::mono(line.clone(), 10., p.ink_soft));
     }
@@ -588,7 +681,7 @@ pub fn console(cx: &Cx<'_>) -> Div {
         .border_t_1().border_color(p.border).bg(p.surface_muted).px(px(12.)).py(px(7.))
         .child(div().flex().items_center().gap(px(6.))
             .child(widgets::label("控制台日志", 11., p.ink_soft))
-            .child(widgets::pill(format!("{} 条", cx.snap.logs.len()), p.brand[5], p.brand[0]))
+            .child(widgets::pill(format!("{} 条", cx.snap.logs.len()), p.brand[6], p.brand[0]))
             .child(filter_for("all"))
             .child(filter_for("warn"))
             .child(filter_for("error"))
@@ -602,7 +695,28 @@ pub fn console(cx: &Cx<'_>) -> Div {
                 .child(widgets::clickable(cx,
                     div().px(px(6.)).child(widgets::label("收起", 9.5, p.ink_faint)),
                     || Intent::ToggleConsole))))
-        .child(col)
+        .child(widgets::styled_scroll(col, gpui_kit::component::scroll::ScrollbarAxis::Vertical))
+}
+
+pub const STATUS_SYNC_LABEL: &str = "同步 本机模式";
+
+pub fn status_state_text(snap: &WorkspaceSnapshot) -> &'static str {
+    if snap.is_sending { "发送中…" } else if snap.error.is_some() { "存在错误" } else { "本机就绪" }
+}
+
+pub fn status_protocol_method(snap: &WorkspaceSnapshot) -> (String, String) {
+    let protocol = snap.draft.get("protocol").and_then(Value::as_str).unwrap_or("http").to_uppercase();
+    let method = snap.draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+    (protocol, method)
+}
+
+/// Status-bar view/type label: current side view plus the active tab kind.
+pub fn status_view_kind_label(snap: &WorkspaceSnapshot, view: SideView) -> String {
+    let kind = snap.active_tab.as_deref()
+        .and_then(|id| snap.tabs.iter().find(|tab| tab.id == id))
+        .map(|tab| if tab.kind == "case" { "用例" } else { "接口" })
+        .unwrap_or("接口");
+    format!("{}视图 · {kind}", view.label())
 }
 
 pub fn statusbar(cx: &Cx<'_>) -> Div {
@@ -611,24 +725,20 @@ pub fn statusbar(cx: &Cx<'_>) -> Div {
     let project = cx.snap.project.get("title").and_then(Value::as_str)
         .or_else(|| cx.snap.project.get("name").and_then(Value::as_str))
         .unwrap_or("默认项目");
-    let status_text = if cx.snap.is_sending { "发送中…" } else if cx.snap.error.is_some() { "存在错误" } else { "本机就绪" };
-    let state_text = if cx.snap.lang == "en" {
-        match status_text {
-            "发送中…" => "Sending…", "存在错误" => "Error", _ => "Local ready",
-        }
-    } else { status_text };
-    let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[5] } else { p.ok };
-    let protocol = cx.snap.draft.get("protocol").and_then(Value::as_str).unwrap_or("http").to_uppercase();
-    let method = cx.snap.draft.get("method").and_then(Value::as_str).unwrap_or("GET");
-    let shortcuts = if cx.snap.lang == "en" {
-        "⌘↩ Send · ⌘S Save · ⌘K Search · ⌘` Console · ⌘W Close"
-    } else { "⌘↩ 发送 · ⌘S 保存 · ⌘K 搜索 · ⌘` 控制台 · ⌘W 关闭" };
+    let status_text = status_state_text(cx.snap);
+    let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[6] } else { p.ok };
+    let (protocol, method) = status_protocol_method(cx.snap);
+    let shortcuts = "⌘↩ 发送 · ⌘S 保存 · ⌘K 搜索 · ⌘` 控制台 · ⌘W 关闭";
     div().h(px(26.)).flex_shrink_0().flex().items_center().gap(px(12.)).px(px(12.))
         .border_t_1().border_color(p.border).bg(p.surface)
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color))
-        .child(widgets::label(state_text, 9.5, state_color))
-        .child(widgets::label(format!("{protocol} {method}"), 9.5, p.brand[5]))
+        .child(widgets::label(status_text, 9.5, state_color))
+        .when(cx.snap.is_sending, |el| el.child(widgets::send_pulse(&p)))
+        .child(widgets::label(protocol, 9.5, p.brand[6]))
+        .child(widgets::label(method.clone(), 9.5, crate::theme::method_color(&method, cx.mode)))
+        .child(widgets::label(status_view_kind_label(cx.snap, cx.view), 9.5, p.ink_faint))
         .child(widgets::label(format!("项目 {project}"), 9.5, p.ink_faint))
+        .child(widgets::label(STATUS_SYNC_LABEL, 9.5, p.ink_faint))
         .child(widgets::label(format!("reqora-core v{version}"), 9.5, p.ink_faint))
         .child(widgets::label(format!("主题 {}", cx.mode.as_str()), 9.5, p.ink_faint))
         .child(div().ml_auto().child(widgets::label(shortcuts, 9.5, p.ink_faint)))
@@ -646,6 +756,10 @@ pub struct AppView {
     input_subscriptions: HashMap<String, gpui_kit::Subscription>,
     textarea_subscriptions: HashMap<String, gpui_kit::Subscription>,
     sync_context: String,
+    applied_mode: Option<ThemeMode>,
+    applied_split_ratio: Option<f32>,
+    split_h: gpui_kit::Entity<ResizableState>,
+    split_v: gpui_kit::Entity<ResizableState>,
     focus_handle: gpui_kit::FocusHandle,
 }
 
@@ -655,7 +769,7 @@ pub struct AppView {
 fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
     let draft_id = snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
     format!(
-        "{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}",
         snap.active_tab.as_deref().unwrap_or_default(),
         draft_id,
         snap.modal,
@@ -663,6 +777,7 @@ fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
         snap.settings_tab,
         snap.detail_tab,
         snap.editor_tab,
+        snap.renaming_tab.as_deref().unwrap_or_default(),
     )
 }
 
@@ -675,6 +790,8 @@ impl AppView {
         let workspace = crate::workspace::Workspace::start();
         workspace.dispatch(Intent::LoadWorkspace);
         let focus_handle = cx.focus_handle();
+        let split_h = cx.new(|_| ResizableState::default());
+        let split_v = cx.new(|_| ResizableState::default());
         cx.bind_keys([
             gpui_kit::KeyBinding::new("cmd-enter", SendAction, Some("Workspace")),
             gpui_kit::KeyBinding::new("cmd-s", SaveAction, Some("Workspace")),
@@ -694,6 +811,10 @@ impl AppView {
             input_subscriptions: HashMap::new(),
             textarea_subscriptions: HashMap::new(),
             sync_context: String::new(),
+            applied_mode: None,
+            applied_split_ratio: None,
+            split_h,
+            split_v,
             focus_handle,
         }
     }
@@ -767,7 +888,12 @@ impl AppView {
                         state
                     });
                     let sender = sender.clone();
+                    let is_tab_rename = spec_id == "tab.rename";
                     let sub = cx.subscribe(&state, move |_this, input, event: &InputEvent, cx| {
+                        if is_tab_rename && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            let _ = sender.send(Intent::CommitTabRename);
+                            return;
+                        }
                         if matches!(event, InputEvent::Change) {
                             let value = input.read(cx).value().to_string();
                             let _ = sender.send(binding.intent(value));
@@ -784,6 +910,12 @@ impl AppView {
         self.input_subscriptions.retain(|id, _| single_ids.contains(id));
         self.textareas.retain(|id, _| multiline_ids.contains(id));
         self.textarea_subscriptions.retain(|id, _| multiline_ids.contains(id));
+        if context_changed && snap.renaming_tab.is_some()
+            && let Some(entity) = self.inputs.get("tab.rename").cloned()
+        {
+            let handle = entity.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
     }
 }
 
@@ -792,10 +924,34 @@ impl Render for AppView {
         let snap = self.workspace.snapshot();
         self.sync_inputs(window, cx, &snap);
         let mode = ThemeMode::from_mode_name(&snap.theme);
+        if self.applied_mode != Some(mode) {
+            widgets::apply_scrollbar_theme(cx, mode);
+            self.applied_mode = Some(mode);
+        }
         let sender = self.workspace.sender();
         let dispatch = Some(Arc::new(move |intent: Intent| {
             let _ = sender.send(intent);
         }) as Arc<dyn Fn(Intent) + Send + Sync>);
+        let viewport = window.viewport_size();
+        let window_width: f32 = viewport.width.into();
+        let window_height: f32 = viewport.height.into();
+        let horizontal_extent = (window_width - 318.).max(420.);
+        let vertical_extent = (window_height - 252.).max(320.);
+        if self.applied_split_ratio.is_none() {
+            let ratio = crate::workspace::clamp_split_ratio(snap.split_ratio);
+            let split_h = self.split_h.clone();
+            if split_h.read(cx).sizes().len() >= 2 && !split_h.read(cx).is_resizing() {
+                let desired = px(split_first_extent(ratio, horizontal_extent));
+                split_h.update(cx, |state, cx| state.resize_panel(0, desired, window, cx));
+                self.applied_split_ratio = Some(ratio);
+            }
+            let split_v = self.split_v.clone();
+            if split_v.read(cx).sizes().len() >= 2 && !split_v.read(cx).is_resizing() {
+                let desired = px(split_first_extent(ratio, vertical_extent));
+                split_v.update(cx, |state, cx| state.resize_panel(0, desired, window, cx));
+                self.applied_split_ratio = Some(ratio);
+            }
+        }
         if self.refresh_subscribed.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             let rx = self.workspace.subscribe();
             cx.spawn(async move |this, cx| {
@@ -823,6 +979,10 @@ impl Render for AppView {
             dispatch,
             inputs: &self.inputs,
             textareas: &self.textareas,
+            window_width,
+            window_height,
+            split_h: Some(&self.split_h),
+            split_v: Some(&self.split_v),
         };
         let p = palette(mode);
         let main = if view == SideView::Apis {
@@ -867,10 +1027,6 @@ impl Render for AppView {
                 this.workspace.dispatch(Intent::CloseActiveTab);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this: &mut AppView, _: &LangAction, _: &mut Window, cx: &mut Context<Self>| {
-                this.workspace.dispatch(Intent::ToggleLang);
-                cx.notify();
-            }))
             .on_action(cx.listener(|this: &mut AppView, _: &ProtocolDockAction, _: &mut Window, cx: &mut Context<Self>| {
                 this.workspace.dispatch(Intent::ToggleProtocolDock);
                 cx.notify();
@@ -881,7 +1037,9 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &EscapeAction, _: &mut Window, cx: &mut Context<Self>| {
                 let snap = this.workspace.snapshot();
-                if !snap.modal.is_empty() {
+                if snap.renaming_tab.is_some() {
+                    this.workspace.dispatch(Intent::CancelTabRename);
+                } else if !snap.modal.is_empty() {
                     this.workspace.dispatch(Intent::CloseModal);
                 } else if snap.is_sending {
                     this.workspace.dispatch(Intent::CancelSend(String::new()));
@@ -901,6 +1059,7 @@ impl Render for AppView {
             .child(console(&render_cx))
             .child(protocols::protocol_dock(&render_cx))
             .child(statusbar(&render_cx))
+            .child(modals::load_overlay(&render_cx))
             .child(widgets::toast_bar(&render_cx))
             .child(modals::modal_overlay(&render_cx))
     }
@@ -1039,5 +1198,241 @@ mod tests {
         let switched = input_sync_context(&snap);
         snap.settings_tab = "ai".into();
         assert_ne!(input_sync_context(&snap), switched, "switching settings tab forces sync");
+    }
+}
+
+#[cfg(test)]
+mod visual_view_tests {
+    use super::*;
+    use crate::state::OpenTab;
+
+    fn rich_snapshot() -> WorkspaceSnapshot {
+        let mut snap = WorkspaceSnapshot { loading: false, ..Default::default() };
+        snap.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "登录", "method": "POST", "url": "https://api.test/login" },
+                { "id": "c2", "name": "列表", "method": "GET", "url": "https://api.test/items" }
+            ]}],
+            "environments": [{ "id": "e1", "name": "开发", "variables": [{ "key": "BASE", "value": "https://api.test" }] }],
+            "settings": { "splitRatio": 0.42, "splitStacked": false },
+            "history": [], "revisions": [], "trash": [], "docs": [], "cases": [],
+            "scenarios": [], "suites": [], "models": [],
+        });
+        snap.draft = json!({
+            "id": "r1", "name": "登录", "method": "POST", "url": "https://api.test/login?token=abc123&page=2",
+            "headers": [{ "id": "h1", "key": "Authorization", "value": "Bearer abcdefghijklmnop" }],
+            "query": [{ "id": "q1", "key": "page", "value": "2" }],
+            "body": { "type": "json", "content": "{\"password\":\"supersecret\"}" },
+            "auth": { "type": "bearer", "token": "tok-secret" },
+        });
+        snap.tabs = vec![
+            OpenTab { id: "r1".into(), kind: "request".into(), name: "登录".into(), method: "POST".into(), dirty: true, frozen: false },
+            OpenTab { id: "case-1".into(), kind: "case".into(), name: "登录用例".into(), method: "CASE".into(), dirty: false, frozen: true },
+        ];
+        snap.active_tab = Some("r1".into());
+        snap.response = Some(json!({
+            "status": 200, "statusText": "OK", "headers": { "content-type": "application/json" },
+            "body": "{\"ok\":true}", "timeMs": 12, "sizeBytes": 11,
+        }));
+        snap.logs = vec!["GET https://api.test/?token={{token}}".into()];
+        snap.runtime = json!({ "version": "0.1.0" });
+        snap.project = json!({ "id": "p1", "title": "默认项目" });
+        snap
+    }
+
+    fn smoke(snap: &WorkspaceSnapshot, mode: ThemeMode, view: SideView, detail_tab: DetailTab,
+             editor_tab: EditorTab, response_tab: ResponseTab, settings_tab: &str) {
+        let mut owned = snap.clone();
+        owned.settings_tab = settings_tab.to_string();
+        let snap = &owned;
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let cx = Cx {
+            snap, mode, view, detail_tab, editor_tab, response_tab,
+            show_console: true, stacked: snap.stacked,
+            dispatch: None, inputs: &inputs, textareas: &textareas,
+            window_width: 1280., window_height: 820., split_h: None, split_v: None,
+        };
+        let _ = topbar(&cx);
+        let _ = tabs(&cx);
+        let _ = detail_tabs(&cx);
+        let _ = main_pane(&cx);
+        let _ = console(&cx);
+        let _ = statusbar(&cx);
+        let _ = sidebar::rail(&cx);
+        let _ = sidebar::sidebar(&cx);
+        let _ = side_pages::view_page(&cx);
+        let _ = detail::detail_content(&cx);
+        let _ = detail::history_page(&cx);
+        let _ = detail::cases_page(&cx);
+        let _ = editor::request_editor(&cx);
+        let _ = editor::protocol_inline(&cx);
+        let _ = editor::editor_tab_body(&cx);
+        let _ = editor::response_status(&cx);
+        let _ = response::response_viewer(&cx);
+        let _ = response::response_tab_body(&cx);
+        let _ = settings::settings_body(&cx);
+        let _ = protocols::protocol_dock(&cx);
+        let _ = protocols::grpc_panel(&cx);
+        let _ = protocols::mcp_panel(&cx);
+        let _ = modals::modal_overlay(&cx);
+        let _ = modals::load_overlay(&cx);
+        let _ = widgets::toast_bar(&cx);
+    }
+
+    #[test]
+    fn status_helpers_reflect_sending_error_protocol_and_tab_kind() {
+        let mut snap = WorkspaceSnapshot::default();
+        assert_eq!(status_state_text(&snap), "本机就绪");
+        snap.is_sending = true;
+        assert_eq!(status_state_text(&snap), "发送中…");
+        snap.is_sending = false;
+        snap.error = Some("失败".into());
+        assert_eq!(status_state_text(&snap), "存在错误");
+
+        snap.draft["protocol"] = json!("grpc");
+        snap.draft["method"] = json!("post");
+        assert_eq!(status_protocol_method(&snap), ("GRPC".into(), "post".into()));
+        let mut no_proto = WorkspaceSnapshot::default();
+        no_proto.draft.as_object_mut().unwrap().remove("protocol");
+        no_proto.draft["method"] = json!("DELETE");
+        assert_eq!(status_protocol_method(&no_proto), ("HTTP".into(), "DELETE".into()));
+
+        let mut with_tabs = rich_snapshot();
+        assert_eq!(status_view_kind_label(&with_tabs, SideView::Apis), "接口视图 · 接口");
+        with_tabs.active_tab = Some("case-1".into());
+        assert_eq!(status_view_kind_label(&with_tabs, SideView::Cases), "用例视图 · 用例");
+        with_tabs.active_tab = Some("missing".into());
+        assert_eq!(status_view_kind_label(&with_tabs, SideView::Docs), "文档视图 · 接口");
+        assert_eq!(STATUS_SYNC_LABEL, "同步 本机模式");
+    }
+
+    #[test]
+    fn split_geometry_clamps_both_panes() {
+        assert_eq!(split_first_extent(0.5, 1000.), 500.);
+        assert!((split_first_extent(-2., 1000.) - 200.).abs() < 0.01);
+        assert!((split_first_extent(9., 1000.) - 800.).abs() < 0.01);
+        assert_eq!(split_first_extent(0.5, 0.), 0.);
+        assert_eq!(split_first_extent(f32::NAN, 1000.), 500.);
+        assert_eq!(split_drag_range(1000.), (200., 800.));
+        let (min, max) = split_drag_range(100.);
+        assert!(min >= 160. && max > min, "tiny extent stays usable: {min}..{max}");
+        let (min, max) = split_drag_range(320.);
+        assert_eq!(min, 160.);
+        assert_eq!(max, 161.);
+    }
+
+    #[test]
+    fn tab_drag_and_rename_helpers_match_state() {
+        let mut snap = rich_snapshot();
+        assert!(!tab_is_dragging(&snap, "r1"));
+        snap.dragging_tab = Some("r1".into());
+        assert!(tab_is_dragging(&snap, "r1"));
+        assert!(!tab_is_dragging(&snap, "case-1"));
+        snap.renaming_tab = Some("case-1".into());
+        assert!(tab_is_renaming(&snap, "case-1"));
+        assert!(!tab_is_renaming(&snap, "r1"));
+    }
+
+    #[test]
+    fn draft_to_curl_redacts_tokens_and_query_secrets() {
+        let snap = rich_snapshot();
+        let curl = response::draft_to_curl(&snap.draft);
+        assert!(!curl.contains("abcdefghijklmnop"), "bearer leaked: {curl}");
+        assert!(!curl.contains("abc123"), "query token leaked: {curl}");
+        assert!(!curl.contains("supersecret"), "body password leaked: {curl}");
+        assert!(!curl.contains("tok-secret"), "auth token leaked: {curl}");
+        assert!(curl.contains("page=2"), "non-secret query stays: {curl}");
+    }
+
+    #[test]
+    fn view_tree_constructs_across_modes_views_tabs_and_overlays() {
+        let snap = rich_snapshot();
+        const VIEWS: [SideView; 7] = [
+            SideView::Apis, SideView::Cases, SideView::Scenarios, SideView::Suites,
+            SideView::Models, SideView::Docs, SideView::History,
+        ];
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for view in VIEWS {
+                smoke(&snap, mode, view, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, "request");
+            }
+            for detail_tab in DetailTab::ALL {
+                smoke(&snap, mode, SideView::Apis, detail_tab, EditorTab::Headers, ResponseTab::Headers, "request");
+            }
+            for editor_tab in EditorTab::ALL {
+                smoke(&snap, mode, SideView::Apis, DetailTab::Edit, editor_tab, ResponseTab::Raw, "request");
+            }
+            for response_tab in ResponseTab::ALL {
+                smoke(&snap, mode, SideView::Apis, DetailTab::Debug, EditorTab::Body, response_tab, "request");
+            }
+            for settings_tab in ["request", "ai", "script", "database", "project", "runtime", "collab", "org", "admin"] {
+                smoke(&snap, mode, SideView::Apis, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, settings_tab);
+            }
+        }
+        let mut stacked = rich_snapshot();
+        stacked.stacked = true;
+        smoke(&stacked, ThemeMode::Dark, SideView::Apis, DetailTab::Edit, EditorTab::Params, ResponseTab::Body, "request");
+    }
+
+    #[test]
+    fn view_tree_constructs_for_sending_loading_error_conflict_and_rename_states() {
+        let mut sending = rich_snapshot();
+        sending.is_sending = true;
+        sending.response = None;
+        smoke(&sending, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, "request");
+
+        let loading = WorkspaceSnapshot::default();
+        smoke(&loading, ThemeMode::Light, SideView::Apis, DetailTab::Docs, EditorTab::Params, ResponseTab::Body, "request");
+
+        let load_error = WorkspaceSnapshot {
+            loading: false,
+            load_error: Some("无法读取工作区: token=abc123".into()),
+            ..Default::default()
+        };
+        smoke(&load_error, ThemeMode::Dark, SideView::Apis, DetailTab::Docs, EditorTab::Params, ResponseTab::Body, "request");
+
+        let mut problem = rich_snapshot();
+        problem.error = Some("保存失败".into());
+        problem.toast = Some(json!({ "level": "error", "text": "保存失败: password={{password}}" }));
+        problem.conflict = Some("检测到外部写入（MCP / CLI），自动保存已暂停".into());
+        problem.renaming_tab = Some("r1".into());
+        problem.modal_fields.insert("tab.rename".into(), "新名称".into());
+        problem.dragging_tab = Some("case-1".into());
+        problem.response = Some(json!({ "status": 0, "errorCode": "network", "error": "连接失败" }));
+        smoke(&problem, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, "request");
+        smoke(&problem, ThemeMode::Light, SideView::Cases, DetailTab::History, EditorTab::Auth, ResponseTab::Raw, "request");
+    }
+
+    #[test]
+    fn every_modal_overlay_constructs_in_both_modes() {
+        const MODALS: &[&str] = &[
+            "search", "environment", "settings", "import-export", "curl-current", "bulk-query", "about",
+            "trash", "mcp", "grpc", "error-log", "bulk-edit", "conflict-merge", "code-template",
+            "docs-page", "docs-site", "cloud-pull", "org", "sync-mode", "update-checker", "confirm",
+            "confirm-close-tab", "confirm-danger-clear-history", "confirm-danger-clear-cookies",
+            "confirm-danger-purge-trash", "collection-create", "collection-rename", "confirm-delete-collection",
+            "collection-actions", "collection-auth", "request-create", "request-actions", "case-create",
+            "case-edit", "confirm-delete-case", "scenario-create", "scenario-edit", "step-edit", "extract-add",
+            "suite-create", "suite-edit", "confirm-delete-suite", "model-generate", "confirm-delete-model",
+            "doc-create", "confirm-delete-doc", "revision-diff", "mock-rule", "ai-generate", "project-switcher",
+        ];
+        let mut snap = rich_snapshot();
+        snap.conflict = Some("检测到外部写入".into());
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for key in MODALS {
+                snap.modal = (*key).into();
+                let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+                let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+                let cx = Cx {
+                    snap: &snap, mode, view: SideView::Apis, detail_tab: DetailTab::Debug,
+                    editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+                    show_console: false, stacked: false, dispatch: None,
+                    inputs: &inputs, textareas: &textareas, window_width: 1280., window_height: 820.,
+                    split_h: None, split_v: None,
+                };
+                let _ = modals::modal_overlay(&cx);
+            }
+        }
     }
 }

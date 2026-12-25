@@ -3,14 +3,147 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::scroll::{ScrollbarAxis, ScrollableElement};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, ClipboardItem, Div, ElementId, SharedString, Window, div, px};
+use gpui_kit::{
+    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Div, ElementId, SharedString,
+    Window, div, hsla, px,
+};
 use serde_json::Value;
 
 use crate::state::Intent;
 use crate::theme::{Palette, ThemeMode, palette};
 
 use super::Cx;
+
+// ---------------------------------------------------------------------------
+// Visual tokens mirrored from Web `src/index.css`
+// ---------------------------------------------------------------------------
+
+use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::component::Icon;
+use gpui_kit::assets::IconName;
+
+/// Vector icon (Lucide catalog bundled with gpui-kit-assets, same visual
+/// family as Web). Replaces every Unicode glyph in the native shell.
+pub fn icon(name: IconName, size: f32, color: gpui_kit::Rgba) -> Div {
+    div().w(px(size)).h(px(size)).flex().items_center().justify_center()
+        .child(Icon::new(name).size(px(size)).text_color(color))
+}
+
+/// Checkbox glyph built from Lucide `SquareCheck` / `Square` vectors.
+pub fn checkbox(checked: bool, p: &Palette) -> Div {
+    icon(
+        if checked { IconName::SquareCheck } else { IconName::Square },
+        12.,
+        if checked { p.brand[5] } else { p.ink_faint },
+    )
+}
+
+/// Close / delete vector button (`X`).
+pub fn close_icon(cx: &Cx<'_>, size: f32, color: gpui_kit::Rgba) -> Div {
+    clickable(cx, icon(IconName::X, size, color), || Intent::CloseModal)
+}
+
+/// Focus-visible ring (Web `:focus-visible` equivalent) for keyboard-focused
+/// containers. Painted as a 2px brand ring outside the element border.
+pub fn focus_visible(element: Div, p: &Palette) -> Div {
+    let ring = p.brand[4];
+    element.focus(move |style| {
+        style
+            .border_color(ring)
+            .shadow(vec![BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40))
+                .spread_radius(px(2.))])
+    })
+}
+
+/// Reqora `BrandMark` from `src/components/BrandMark.tsx`: a request going
+/// out and a response coming back, on the `#0B84FF` rounded square.
+pub fn brand_mark(size: f32) -> Div {
+    const BRAND_SVG: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#0B84FF"/><path d="M17 25h21" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/><path d="M34 19.5l6.5 5.5-6.5 5.5" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M47 39H26" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" opacity="0.72"/><path d="M30 33.5L23.5 39l6.5 5.5" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/></svg>"##.as_bytes();
+    div().w(px(size)).h(px(size))
+        .child(gpui_kit::svg().data(BRAND_SVG).w(px(size)).h(px(size)))
+}
+
+/// `--wb-shadow`: two-layer elevation used for cards, popovers and toasts.
+/// GPUI's shader takes half the CSS blur radius, so CSS `2px`/`28px` become
+/// `1px`/`14px` here.
+pub fn elevation(mode: ThemeMode) -> Vec<BoxShadow> {
+    let ink = if mode == ThemeMode::Dark { 0.30 } else { 0.08 };
+    let near = if mode == ThemeMode::Dark { 0.20 } else { 0.04 };
+    let tint = if mode == ThemeMode::Dark {
+        hsla(0., 0., 0., near)
+    } else {
+        hsla(0.64, 0.40, 0.11, near)
+    };
+    vec![
+        BoxShadow::new(px(0.), px(1.), tint).blur_radius(px(1.)),
+        BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., ink)).blur_radius(px(14.)),
+    ]
+}
+
+pub fn surface_shadow(element: Div, mode: ThemeMode) -> Div {
+    element.shadow(elevation(mode))
+}
+
+pub fn modal_shadow(element: Div, mode: ThemeMode) -> Div {
+    let ink = if mode == ThemeMode::Dark { 0.42 } else { 0.18 };
+    element.shadow(vec![
+        BoxShadow::new(px(0.), px(14.), hsla(0., 0., 0., ink)).blur_radius(px(17.)),
+        BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., ink * 0.5)).blur_radius(px(2.)),
+    ])
+}
+
+/// Web `wb-sse-ping` / `wb-ai-in` equivalents: GPUI animations for send pulse,
+/// modal entrance and toast entrance, respecting `reduce_motion`.
+pub fn send_pulse(p: &Palette) -> AnyElement {
+    let brand: gpui_kit::Hsla = p.brand[5].into();
+    div().w(px(7.)).h(px(7.)).rounded_full().bg(brand)
+        .with_animation(
+            "reqora-send-pulse",
+            gpui_kit::Animation::new(std::time::Duration::from_millis(1400))
+                .repeat()
+                .with_easing(gpui_kit::component::animation::ease_out_cubic),
+            move |this, t| {
+                let halo = 5. * t;
+                let alpha = 0.5 * (1. - t);
+                this.shadow(vec![BoxShadow::new(px(0.), px(0.), brand.alpha(alpha))
+                    .spread_radius(px(halo))])
+            },
+        )
+        .into_any_element()
+}
+
+pub fn entrance_animation(element: Div, id: &'static str) -> AnyElement {
+    element.with_animation(
+        id,
+        gpui_kit::Animation::new(std::time::Duration::from_millis(160))
+            .with_easing(gpui_kit::component::animation::ease_out_cubic),
+        |this, t| this.opacity(t),
+    ).into_any_element()
+}
+
+/// Custom thin scrollbars matching `.scrollbar-thin` in Web `index.css`.
+pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
+    let p = palette(mode);
+    let scroll: gpui_kit::Hsla = p.scroll.into();
+    let hover: gpui_kit::Hsla = p.brand[4].into();
+    gpui_kit::component::Theme::update(cx, |theme| {
+        theme.colors.scrollbar = gpui_kit::transparent_black();
+        theme.colors.scrollbar_thumb = scroll;
+        theme.colors.scrollbar_thumb_hover = hover;
+        theme.scrollbar_mode = gpui_kit::base::ScrollbarMode::Hover;
+    });
+}
+
+pub fn styled_scroll(element: Div, axis: ScrollbarAxis) -> AnyElement {
+    let handle = gpui_kit::ScrollHandle::default();
+    match axis {
+        ScrollbarAxis::Vertical => element.vertical_scrollbar(&handle).into_any_element(),
+        ScrollbarAxis::Horizontal => element.horizontal_scrollbar(&handle).into_any_element(),
+        ScrollbarAxis::Both => element.overflow_scrollbar().into_any_element(),
+    }
+}
 
 pub type ClickFn = std::sync::Arc<dyn Fn() + Send + Sync>;
 
@@ -97,7 +230,8 @@ pub fn on_intents(
 }
 
 pub fn clickable(cx: &Cx<'_>, element: Div, make: impl Fn() -> Intent + Send + Sync + 'static) -> Div {
-    apply_click(hoverable(element, &palette(cx.mode)), on_intent(cx, make))
+    let p = palette(cx.mode);
+    apply_click(focus_visible(hoverable(element.tab_index(0), &p), &p), on_intent(cx, make))
 }
 
 pub fn clickable_many(
@@ -105,19 +239,79 @@ pub fn clickable_many(
     element: Div,
     make: impl Fn() -> Vec<Intent> + Send + Sync + 'static,
 ) -> Div {
-    apply_click(hoverable(element, &palette(cx.mode)), on_intents(cx, make))
+    let p = palette(cx.mode);
+    apply_click(focus_visible(hoverable(element.tab_index(0), &p), &p), on_intents(cx, make))
 }
 
-pub fn copy_clickable(text: String, element: Div, p: &Palette, tip: &'static str) -> Div {
-    let _ = tip;
+/// Stateful clickable with a native tooltip. Needed for icon-only chrome
+/// (rail, close buttons, reorder handles) where the icon carries no label.
+pub fn clickable_tip(
+    cx: &Cx<'_>,
+    element: Div,
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> impl gpui_kit::IntoElement {
+    let p = palette(cx.mode);
+    let handler = on_intent(cx, make);
+    let tip: SharedString = tip.into();
+    let hover = p.hover;
+    let ring = p.brand[4];
+    element
+        .id(id)
+        .tab_index(0)
+        .hover(move |style| gpui_kit::StyleRefinement {
+            background: Some(gpui_kit::Fill::Color(hover.into())),
+            ..style
+        })
+        .focus(move |style| style.border_color(ring).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
+        ]))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
+            if let Some(handler) = &handler { handler(); }
+        })
+}
+
+/// Stateful clickable that also handles double clicks (tab title rename).
+pub fn clickable_double(
+    cx: &Cx<'_>,
+    element: Div,
+    id: impl Into<ElementId>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+    on_double: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl gpui_kit::IntoElement {
+    let p = palette(cx.mode);
+    let handler = on_intent(cx, make);
+    let hover = p.hover;
+    let ring = p.brand[4];
+    element
+        .id(id)
+        .tab_index(0)
+        .hover(move |style| gpui_kit::StyleRefinement {
+            background: Some(gpui_kit::Fill::Color(hover.into())),
+            ..style
+        })
+        .focus(move |style| style.border_color(ring).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
+        ]))
+        .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
+            if let Some(handler) = &handler { handler(); }
+        })
+        .on_double_click(on_double)
+}
+
+pub fn copy_clickable(text: String, element: Div, p: &Palette, _tip: &'static str) -> Div {
+    let safe = crate::redact::redact_free_text(&text);
     apply_click_app(hoverable(element, p), move |app| {
-        app.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        app.write_to_clipboard(ClipboardItem::new_string(safe.clone()));
     })
 }
 
 pub fn save_clickable(file: String, content: String, element: Div, p: &Palette, dispatch: Option<std::sync::Arc<dyn Fn(Intent) + Send + Sync>>) -> Div {
+    let safe = crate::redact::redact_free_text(&content);
     let handler = dispatch.map(|d| {
-        std::sync::Arc::new(move || d(Intent::SaveExport(file.clone(), content.clone()))) as ClickFn
+        std::sync::Arc::new(move || d(Intent::SaveExport(file.clone(), safe.clone()))) as ClickFn
     });
     apply_click(hoverable(element, p), handler)
 }
@@ -162,7 +356,7 @@ pub fn chip(cx: &Cx<'_>, text: impl Into<SharedString>, active: bool, make: impl
     let cell = div().px(px(8.)).py(px(4.)).rounded(px(5.))
         .border_1().border_color(if active { p.brand[3] } else { p.border })
         .bg(if active { p.brand[0] } else { p.surface_muted })
-        .child(label(text, 10.5, if active { p.brand[5] } else { p.ink_soft }));
+        .child(label(text, 10.5, if active { p.brand[6] } else { p.ink_soft }));
     clickable(cx, cell, make)
 }
 
@@ -184,9 +378,11 @@ pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
 
 pub fn empty_state(title: &str, hint: &str, mode: ThemeMode) -> Div {
     let p = palette(mode);
-    div().flex_1().min_h(px(90.)).flex().flex_col().items_center().justify_center().gap(px(6.)).p(px(16.))
+    div().flex_1().min_h(px(96.)).m(px(12.)).flex().flex_col().items_center().justify_center().gap(px(7.))
+        .p(px(18.)).rounded(px(10.)).border_1().border_color(p.border).bg(p.surface_muted)
+        .child(icon(IconName::Inbox, 22., p.ink_faint))
         .child(div().text_size(px(13.)).child(label(title, 13., p.ink_soft)))
-        .child(div().text_size(px(11.)).child(label(hint, 11., p.ink_faint)))
+        .child(div().max_w(px(420.)).text_center().child(label(hint, 10.5, p.ink_faint)))
 }
 
 pub fn card(p: &Palette) -> Div {
@@ -265,8 +461,8 @@ pub fn result_box(cx: &Cx<'_>) -> Div {
         .child(mono(text.chars().take(1200).collect::<String>(), 10., p.code_ink))
 }
 
-pub fn toast_bar(cx: &Cx<'_>) -> Div {
-    let Some(toast) = &cx.snap.toast else { return div() };
+pub fn toast_bar(cx: &Cx<'_>) -> AnyElement {
+    let Some(toast) = &cx.snap.toast else { return div().into_any_element() };
     let p = palette(cx.mode);
     let level = toast.get("level").and_then(Value::as_str).unwrap_or("ok");
     let (fg, bg) = match level {
@@ -275,12 +471,16 @@ pub fn toast_bar(cx: &Cx<'_>) -> Div {
         _ => (p.ok, p.ok_soft),
     };
     let text = toast.get("text").and_then(Value::as_str).unwrap_or("");
-    let close = clickable(cx, div().px(px(6.)).child(label("×", 12., fg)), || Intent::DismissToast);
-    div().absolute().bottom(px(38.)).right(px(16.))
-        .px(px(12.)).py(px(8.)).rounded(px(8.)).border_1().border_color(fg).bg(bg)
-        .flex().items_center().gap(px(12.))
-        .child(label(text, 11., fg))
-        .child(close)
+    let close = clickable(cx, div().px(px(6.)).child(icon(IconName::X, 12., fg)), || Intent::DismissToast);
+    entrance_animation(
+        div().absolute().bottom(px(38.)).right(px(16.))
+            .px(px(12.)).py(px(8.)).rounded(px(8.)).border_1().border_color(fg).bg(bg)
+            .shadow(elevation(cx.mode))
+            .flex().items_center().gap(px(12.))
+            .child(label(text, 11., fg))
+            .child(close),
+        "reqora-toast",
+    )
 }
 
 pub fn kbd(text: &str, p: &Palette) -> Div {
@@ -307,3 +507,33 @@ pub trait ScrollExt: gpui_kit::Styled + Sized {
 }
 
 impl<T: gpui_kit::Styled> ScrollExt for T {}
+
+#[cfg(test)]
+mod visual_widget_tests {
+    use super::*;
+    use gpui_kit::component::scroll::ScrollbarAxis;
+
+    #[test]
+    fn visual_widgets_construct_without_an_app_context() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            assert_eq!(elevation(mode).len(), 2, "two-layer --wb-shadow equivalent");
+            let _ = surface_shadow(div(), mode);
+            let _ = modal_shadow(div(), mode);
+            let p = palette(mode);
+            let _ = send_pulse(&p);
+            let _ = entrance_animation(div(), "reqora-test-entrance");
+            let _ = empty_state("暂无请求", "创建或导入一个接口开始调试", mode);
+            let _ = status_pill(200, mode);
+            let _ = status_pill(500, mode);
+            let _ = brand_mark(30.);
+            let _ = icon(gpui_kit::assets::IconName::Inbox, 15., p.ink_faint);
+            let _ = checkbox(true, &p);
+            let _ = checkbox(false, &p);
+            let _ = focus_visible(div(), &p);
+            let _ = styled_scroll(div(), ScrollbarAxis::Vertical);
+            let _ = styled_scroll(div(), ScrollbarAxis::Horizontal);
+            let _ = styled_scroll(div(), ScrollbarAxis::Both);
+        }
+        assert_eq!(input_focus_ring(&palette(ThemeMode::Dark)), palette(ThemeMode::Dark).brand[4]);
+    }
+}

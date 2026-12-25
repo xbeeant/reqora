@@ -13,7 +13,9 @@ use crate::theme::palette;
 
 use super::widgets::ScrollExt;
 use super::Cx;
+use gpui_kit::assets::IconName;
 use super::widgets::{
+    icon,
     button, chip, clickable, clickable_many, danger_button, field, label, mono, pill, section_title,
 };
 
@@ -84,7 +86,7 @@ fn tab_bar(cx: &Cx<'_>) -> Div {
             div().px(px(9.)).py(px(5.)).rounded(px(6.))
                 .border_1().border_color(if active { p.brand[3] } else { p.border })
                 .bg(if active { p.brand[0] } else { p.surface_muted })
-                .child(label(text, 10.5, if active { p.brand[5] } else { p.ink_soft })),
+                .child(label(text, 10.5, if active { p.brand[6] } else { p.ink_soft })),
             move || Intent::SetSettingsTab(key_owned.clone())));
     }
     row
@@ -131,9 +133,6 @@ fn request_tab(cx: &Cx<'_>) -> Div {
                     move || Intent::UpdateSettings("set:httpVersion".into(), ver.clone())
                 })
             })))
-        .child(div().flex().items_center().gap(px(6.))
-            .child(label("界面语言", 11., p.ink_soft))
-            .child(button(cx, "settings-lang", if cx.snap.lang == "en" { "English / 中文" } else { "中文 / English" }, || Intent::ToggleLang)))
         .child(label("每个请求可在「请求设置」覆盖超时、重定向、TLS、Cookie 与 HTTP 版本。", 10., p.ink_faint))
 }
 
@@ -199,7 +198,7 @@ fn projects_tab(cx: &Cx<'_>) -> Div {
         let del_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.))
             .bg(if active { p.brand[0] } else { p.surface_muted })
-            .child(label(if active { "●" } else { "○" }, 10., p.brand[5]))
+            .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
             .child(label(name, 11., p.ink))
             .child(mono(id, 9., p.ink_faint))
             .child(div().ml_auto().flex().items_center().gap(px(4.))
@@ -281,7 +280,7 @@ fn admin_tab(cx: &Cx<'_>) -> Div {
     div().flex().flex_col().gap(px(8.))
         .child(section_title("本机管理", &p))
         .child(div().flex().items_center().gap(px(8.))
-            .child(pill(format!("历史 {:.1} KB", size as f64 / 1024.0), p.brand[5], p.brand[0]))
+            .child(pill(format!("历史 {:.1} KB", size as f64 / 1024.0), p.brand[6], p.brand[0]))
             .child(pill(format!("诊断日志 {logs} 条"), p.ink_soft, p.surface_muted))
             .child(pill(format!("项目 {} 个", cx.snap.projects.len()), p.ok, p.ok_soft)))
         .child(div().flex().items_center().gap(px(6.)).flex_wrap()

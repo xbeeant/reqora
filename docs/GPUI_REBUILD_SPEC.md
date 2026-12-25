@@ -11,10 +11,10 @@ src-tauri/crates/reqora-gpui/           GPUI 原生壳 crate
   ├─ src/state.rs                        Intent / SideView / DetailTab / EditorTab / ResponseTab / OpenTab
   ├─ src/engine.rs                       本机桥接：reqora-core 发送链、reqora-lib 协议/历史/压测/Mock/导入解析/保险库
   ├─ src/workspace.rs                    单写者串行队列 + 单调 generation、Intent 归约、快照发布
-  ├─ src/theme/mod.rs                    Web light/dark token 映射（Palette / method_color）
+  ├─ src/theme/mod.rs                    Web light/dark token 映射（Palette / method_color）+ WCAG AA 对比审计
   └─ src/ui/                             纯 GPUI 视图 + InputState 注册表，只发 Intent
        ├─ mod.rs                          顶栏、活动栏、标签栏、详情标签、分栏、控制台、状态栏、快捷键/actions、输入同步
-       ├─ widgets.rs                      基础控件、ScrollExt、toast、复制/下载、空态、滚动区
+       ├─ widgets.rs                      基础控件、矢量图标与 BrandMark、elevation/动画/滚动条主题、focus-visible/tooltip、toast、复制/下载、空态
        ├─ sidebar.rs                      7 视图侧栏：集合树/接口/用例/场景/套件/模型/文档/历史
        ├─ editor.rs                       请求编辑器 7 配置页 + ProtocolBar + 协议内联配置
        ├─ response.rs                     响应查看器 11 子页 + Pretty/Tree/Raw + 查找/复制/下载
@@ -36,10 +36,10 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 
 ## 测试与验证基线（本次提交前实测）
 
-- `cargo test -p reqora-gpui`：54 passed，0 failed（`engine.rs` 10、`redact.rs` 3、`theme/mod.rs` 1、`ui/mod.rs` 2、`workspace.rs` 38）。
+- `cargo test -p reqora-gpui`：74 passed，0 failed（`engine.rs` 12、`redact.rs` 3、`theme/mod.rs` 3、`ui/mod.rs` 12、`ui/widgets.rs` 1、`workspace.rs` 43；含视图层测试）。
 - `cargo clippy -p reqora-gpui --all-targets -- -D warnings`：0 error / 0 crate warning（仅上游 Cargo manifest 的 `redundant_homepage` 提示）。
 - `npm run contract:check`：`src/lib/wireContract.gen.ts`、`docs/reqora-contract.v1.json` 均 ok；`node --test test/dualImplementation.test.mjs`：2 passed（模板解析 + wireSpec golden vectors）。
-- 注：GPUI 视图层暂无自动化渲染测试，以上测试覆盖 workspace 归约、真实 loopback 发送/取消、MCP 与导入边界、输入注册表与主题映射；UI 通过编译与工作区行为测试共同验证。
+- 视图层自动化：当前环境无法启用 `gpui-kit` 的 `test-support`（离线源缺少 `gpui_bench_metrics`，`gpui 0.3.0 test-support` 依赖），因此没有 `TestAppContext` 像素截图测试。已补的视图层测试为纯 `#[test]`：状态栏/分栏几何/标签拖拽重命名/加载与发送遮罩/响应重试可见性助手测试，以及遍历 light/dark、7 个视图、DetailTab/EditorTab/ResponseTab 全集、9 个设置标签、50 个 modal key、发送中/加载中/加载失败/错误/冲突/重命名/拖拽状态的视图树构造冒烟测试（`ui/mod.rs`、`ui/widgets.rs`）。它验证视图函数在真实快照形状下可构造且不 panic，不等同于像素级截图验收；这项边界如实保留。
 
 ## P0 验收项逐项状态
 
@@ -52,18 +52,29 @@ src-tauri/crates/reqora-core/           唯一请求引擎（本分支未改动�
 | 5 | 协议面板与切换（WS/MQTT/SOAP/gRPC/TCP/MCP） | 已实现 | `ui/protocols.rs`（protocol_dock 可渲染）、`ui/editor.rs::protocol_inline`、`src-tauri/src/embedded.rs` + `engine.rs`：WS/MQTT 真实 `reqora-lib` 会话经 in-process 桥接推送帧事件；MQTT op 归一化；cookie-list/cookie-clear 真实调用；无 degraded 占位文案。 |
 | 6 | 设置中心 11 标签 + 环境 CRUD/私密/导入导出 + ProjectSwitcher + AiGeneratePanel | 已实现 | `ui/settings.rs` 11 标签全部有真实字段/操作（request/limits/ai/scripts/database/projects/runtime/collab/org/admin/danger；历史库说明为只读事实展示，不伪装成可编辑项）；`ui/modals.rs` 环境创建/重命名/删除/变量增改删/私密切换/导入导出、项目创建/切换/重命名、AI 生成面板。无后端项（协作/组织）明确显示边界说明，不提供伪操作。 |
 | 7 | 每标签页草稿、脏标、冻结、关闭确认 | 已实现 | `state.rs`（OpenTab、tab_drafts）、`workspace.rs`（`activate_tab`/`commit_draft`/冻结与 `UnlockTab`）、`ui/mod.rs`（标签脏标/冻结徽标/关闭确认 modal）。 |
-| 8 | 占位弹窗真实化或接入真实服务 | 已实现（含边界说明） | `ui/modals.rs` + `workspace.rs`：Confirm/About/Trash（真实还原/永久删除/清空）/CodeTemplate（8 类真实写入模板，health 使用 `{{baseUrl}}` 变量不硬编码主机）/BulkEdit（使用真实选中 ID，空选提示）/ConflictMerge（真实本地/远端抉择）/DocPages/DocSite（真实生成只读 HTML 到 exports 并可复制）/ErrorLog（读取脱敏日志尾部）。Org/SyncMode/CloudPull/UpdateChecker 无对应后端服务，对话框只展示真实本机 runtime/项目数据并明确边界原因，不执行伪动作。 |
+| 8 | 占位弹窗真实化或接入真实服务 | 已实现（含边界说明） | `ui/modals.rs` + `workspace.rs`：Confirm/About/Trash（真实还原/永久删除/清空）/CodeTemplate（8 类真实写入模板，health 使用 `{{baseUrl}}` 变量不硬编码主机）/BulkEdit（使用真实选中 ID，空选提示）/ConflictMerge（真实本地/远端抉择）/DocPages/DocSite（真实生成只读 HTML 到 exports 并可复制）/ErrorLog（读取脱敏日志尾部）。Org/SyncMode/CloudPull/UpdateChecker 中，Org/SyncMode/CloudPull 因无对应后端服务，对话框只展示真实本机 runtime/项目数据并明确边界原因，不执行伪动作；UpdateChecker 已接入 `engine::check_update` → `reqora-core::service::update::check_update`（Ed25519 验签，依赖 `update_manifest_url` 配置，未配置时返回真实本机版本对比结果），并非无后端占位。 |
 
 ## 合规与红线
 
 - `reqora-core` 未改动，发送链唯一；wire 契约检查 ok。
-- 私密变量掩码展示、导出不含私密值，环境导入/导出与保险库规则沿用 `reqora-lib`。
+- 私密变量掩码展示、导出不含私密值，环境导入/导出与保险库规则沿用 `reqora-lib`；cURL 导出/复制、响应下载、导出写盘、日志与 toast/错误消息出口均过 `redact_free_text`。
 - 表单占位符不含硬编码内网域名、密钥、固定主机端口或 API key；Mock 端口由用户输入且校验 1-65535。
 - 外部命令仅 MCP stdio 白名单裸命令（node/npx/bun/bunx/deno/uv/uvx/python/python3/docker），禁止路径、空白与内联执行参数，参数需要 JSON 校验与长度上限，不执行 shell。
 - 变更仅在本独立 worktree 分支 `xbeeant/reqora-gpui` 提交；未触碰主工作树、未推送、未开 PR。
 
-## P1（下一阶段，尚未完成）
+## 视觉与 P1 状态（分批推进）
 
 - 全局快捷键与菜单栏已完成：⌘Enter/⌘S/⌘K/⌘`/⌘W/⌘T/⌘,、Esc 关闭弹窗或取消发送；原生菜单栏（Reqora/文件/请求/视图）与 action 对应；focus context 覆盖活动标签、草稿 ID、弹窗、侧栏、设置/详情/编辑器子页；CancelSend 通过任务本地取消令牌中止在途发送。剩余核验：快捷键冲突与长按行为。
-- 视觉精修：统一矢量图标体系替换 Unicode 字形、阴影/层级/过渡、自定义滚动条、focus-visible、tooltip、暗色对比度审计。
-- 控制台过滤（全部/警告/错误）、自动滚动切换与清空已完成。剩余：分栏拖拽 clamp/比例记忆、标签双击重命名/拖拽重排、加载遮罩与重试、保存失败/冲突 toast、状态栏同步/类型、详情表单 i18n（zh/en）、gRPC 反射列表/流式/metadata、MCP 工具/资源/Prompt 浏览、TCP 会话面板、Mock 管理增强、自动同步/外部变更监听（本地服务存在时接入，否则文档化边界）。
+- 视觉 P0（1-4）已完成实现：
+  - 矢量图标体系：`ui/widgets.rs::icon` 使用 `gpui-kit` Lucide `IconName` 矢量图标，替换活动栏、顶栏、标签关闭/新建、编辑器、响应、详情、设置、弹窗、侧栏中的所有 Unicode 符号（`⚙ ☀ ☾ ▾ × ● ○ ⋮☐ ☑ ✓ ▸ → ←` 等）；`BrandMark` 按 Web `BrandMark.tsx` SVG 路径复刻（顶栏与关于弹窗）。
+  - 质感：两层 `--wb-shadow` 等价的 `elevation`/`surface_shadow`/`modal_shadow` 已接入 toast、协议坞、弹窗、加载/发送遮罩、focus ring；`send_pulse`（发送脉冲）接入编辑器操作栏、状态栏、响应发送遮罩、加载遮罩；`entrance_animation`（160ms opacity）接入弹窗、toast、加载遮罩；自定义滚动条主题 `apply_scrollbar_theme` 随主题切换，控制台使用 `styled_scroll` 细滚动条；模态遮罩改为真实半透明 backdrop，点击 backdrop 关闭；`focus_visible` 统一焦点环，`clickable_tip`/`clickable_double` 为图标按钮、标签关闭/新建、活动栏等接入原生 tooltip；空态卡 `empty_state` 与弹窗样式打磨。
+  - 暗色对比专项走查：修复 `theme::c()` RGB 通道打包缺陷（原先红色分量污染绿色通道，实际渲染色与 token 声明不符）；暗色 `PUT` 对齐 Web `(125,168,255)`，`WS/WSS/TCP/MQTT` 使用 `brand[6]`（暗色 `8.04:1` / 亮色 `4.94:1` on brand0）；为达到 WCAG AA，亮色 `brand[6]` 微调为 `(0,100,220)`、`ok` 为 `(4,125,82)`、`warn`/`json_bool`（POST）为 `(166,96,6)`，测试覆盖 light/dark 表面与 muted 表面上的 ink/ink_soft/brand/语义色/JSON 色及全部方法色（含 `ink_faint` 暗色提示文字 ≥3:1）。
+  - i18n 诚实边界：语言切换入口（顶栏按钮、原生菜单项、设置中心行）已全部移除，并删除 `LangAction`/`ToggleLang`/`ui/i18n.rs` 与假动作；`lang` 字段仅为存储兼容保留。其余界面为中文硬编码，未做假语言切换。
+- P1 体验项 5/8 已完成：
+  - 分栏：拖拽范围 clamp 到 20%–80% 且最小 200px（`split_drag_range`/`size_range`），比例写回 `settings.splitRatio` 并在加载时恢复（只初始化一次 `ResizableState`，不与用户拖拽打架）；布局方向持久化 `settings.splitStacked`。
+  - 标签：双击标题进入内联重命名（`BeginTabRename/SetTabRename/CommitTabRename/CancelTabRename`，Enter/失焦提交、Esc 取消、空白忽略，同步标签/集合项/草稿名）；拖动中目标反馈（`tab_is_dragging` 高亮）；关闭/新建按钮 tooltip。
+  - 加载/重试：`load_overlay` 展示加载中与带脱敏错误的失败卡，提供重试（`RetryLoadWorkspace`+`LoadWorkspace`）、忽略、打开错误日志；响应发送中覆盖层 + 取消，失败响应（status 0）显示重试按钮。
+  - 保存/冲突：保存失败 toast 与日志（脱敏）；自动保存前对比磁盘与 `disk_base` 检测外部写入（`detect_external_write`），触发冲突提示并暂停自动保存，`ResolveConflict` 的 local/remote 分支真实写盘或重新载入。
+  - 状态栏：发送/错误/就绪状态点与脉冲、协议/方法分色、视图 + 类型（接口/用例）标签、项目、`同步 本机模式`、版本、主题、快捷键。
+- QA L1/L2 脱敏项已闭合：`draft_to_curl`、复制 cURL/下载脚本（`copy_clickable`）、响应下载与 `SaveExport`（`save_clickable` + `engine::write_export_file`）、`push_log`、`toast`、`sanitize_error`、保存/冲突失败消息均在出口调用 `redact::redact_free_text`；与 Web `exportFormats.ts` 的确认/出口双闸一致，`engine.rs` 新增凭据导出与错误脱敏测试。
+- 仍未完成（下一批）：`details` 表单完整 zh/en i18n（入口已隐藏，不造伪切换）、gRPC 反射列表/流式/metadata、MCP 工具/资源/Prompt 浏览、TCP 会话面板、Mock 管理增强、历史两两 diff、修订树、场景/套件报告字段、URL 变量补全下拉、自动同步/外部变更监听（本地服务存在时接入，否则文档化边界）。
