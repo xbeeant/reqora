@@ -60,3 +60,21 @@ src-tauri/crates/reqora-core/  唯一请求引擎（不改动）
 3. 逐页补齐（协议、用例、场景、套件、文档、模型、历史、修订、压测、Mock、弹窗、控制台）→ `cargo check/test` → commit。
 4. 视觉打磨与对照 → commit。
 5. 全量验证：`cargo check/test/clippy`、`contract:check`、`npm test`、合规 grep、文档更新 → commit。
+
+## 阶段 3/4/5 实施结果（2026-12-25）
+
+### 已完成（分支 xbeeant/reqora-gpui，提交 34184ef → d997bcb）
+- 全量视图状态迁移到 `WorkspaceSnapshot`：所有点击/输入只发 `Intent`，单写者串行队列与单调 generation 保证快照发布顺序；`AppView` 订阅快照刷新主线程。
+- 发送链闭环：`WireRequestSpec` 完整携带 `headers`/`query`/`body`/`auth`/`variables`，`engine::send_request_async` 直接调用 `reqora-core::HttpService::execute`，不经任何第二实现；错误统一经 `ErrorPayload::new`。
+- 工具栏/侧栏/标签/详情/模态框/控制台均可交互：顶部搜索、环境、导入导出、控制台、AI、设置、主题、回收站、MCP、gRPC；侧栏 6 视图；8 详情子页；11 响应子签；输入栏 `InputState` 编辑 URL 并写入 `draft.url`；请求配置页支持 query/headers 行、body 类型、鉴权方式。
+- `TlsOptions` 可见性修复：根 crate 暴露 `pub mod` 后触发的 `private_interfaces` 警告已消除，workspace `clippy -D warnings` 仅剩上游 Cargo manifest 的 `redundant_homepage` 提示。
+
+### 验证
+- `cargo clippy --workspace --all-targets -- -D warnings`：0 errors（1 条 Cargo manifest 提示）
+- `cargo test --workspace --lib`：141 + 133 + 7 = 281 passed
+- `npm run contract:check`：ok；`npm test`：1142 passed
+- `target/debug/reqora-gpui` 原生窗口启动无 panic
+
+### 与 Web 版的已知差异（供 QA / 架构验收）
+- 请求体、脚本、断言、环境变量与导入导出对话框目前为只读展示/类型选择，尚未实现完整表单编辑与文件解析；协议面板（WS/TCP/MQTT/SOAP/gRPC/MCP）及压测/Mock/Docs 站点分享页为占位视图。
+- 密钥与私密变量仍由 `reqora-lib` 保险库/脱敏规则托管，GPUI 不新增任何凭据存储路径。

@@ -370,7 +370,7 @@ fn find_request<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::WireRequestSpec;
+    use crate::state::{SideView, WireRequestSpec};
 
     fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
 
@@ -409,6 +409,21 @@ mod tests {
         state = smol::block_on(apply(2, state, Intent::CloseTab(id)));
         assert!(state.tabs.is_empty());
         assert_eq!(state.active_tab, None);
+    }
+
+    #[test]
+    fn view_and_modal_intents_refresh_published_snapshot() {
+        let state = smol::block_on(apply(1, base(), Intent::SetView(SideView::Cases)));
+        assert_eq!(state.view, "cases");
+        let state = smol::block_on(apply(2, state, Intent::OpenModal("settings".into())));
+        assert_eq!(state.modal, "settings");
+        let state = smol::block_on(apply(3, state, Intent::CloseModal));
+        assert!(state.modal.is_empty());
+        let state = smol::block_on(apply(4, state, Intent::ToggleConsole));
+        assert!(state.show_console);
+        let state = smol::block_on(apply(5, state, Intent::ToggleSplitLayout));
+        assert!(state.stacked);
+        assert_eq!(state.generation, 5);
     }
 
     #[test]

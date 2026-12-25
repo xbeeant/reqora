@@ -7309,6 +7309,7 @@ dependencies = [
  "reqora-core",
  "serde",
  "serde_json",
+ "smol",
  "tokio",
 ]
 

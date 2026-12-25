@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// TLS knobs exposed on the wire by socket protocols. Secure by default.
 #[derive(Debug, Clone)]
-pub(crate) struct TlsOptions {
+pub struct TlsOptions {
     /// `false` accepts self-signed / hostname-mismatched server certificates.
     pub verify_tls: bool,
     /// PEM bundle appended to the webpki roots before verification.
