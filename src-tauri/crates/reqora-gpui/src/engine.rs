@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::Notify;
 
 /// Lazy single instance of the desktop service stack. The store opens the
@@ -59,6 +60,8 @@ struct Runtime {
     history: HistoryStore,
     mcp: reqora_lib::service::mcp::McpManager,
     grpc: Arc<reqora_lib::service::grpc::GrpcManager>,
+    grpc_streams: Arc<reqora_lib::service::grpc::GrpcStreamManager>,
+    grpc_events: Arc<Mutex<Vec<Value>>>,
     mock: reqora_core::service::mock::MockHandle,
     ws: WsBridge,
     mqtt: MqttBridge,
@@ -93,6 +96,7 @@ fn runtime() -> Result<&'static Runtime, String> {
         };
         let mcp = reqora_lib::service::mcp::McpManager::default();
         let grpc = Arc::new(reqora_lib::service::grpc::GrpcManager::default());
+        let grpc_streams = Arc::new(reqora_lib::service::grpc::GrpcStreamManager::new());
         let mock = Arc::new(Mutex::new(reqora_core::service::mock::MockRuntime::default()));
         Ok(Runtime {
             http,
@@ -103,6 +107,8 @@ fn runtime() -> Result<&'static Runtime, String> {
             history,
             mcp,
             grpc,
+            grpc_streams,
+            grpc_events: Arc::new(Mutex::new(Vec::new())),
             mock,
             ws: WsBridge::new(),
             mqtt: MqttBridge::new(),
@@ -990,8 +996,14 @@ const MCP_BLOCKED_INLINE_FLAGS: &[&str] = &[
 /// must be bounded plain strings without inline-exec flags, and HTTP URLs
 /// must be http(s).
 fn validate_mcp_server(config: &Value) -> Result<reqora_lib::service::mcp::McpServerConfig, String> {
-    let parsed: reqora_lib::service::mcp::McpServerConfig =
+    let mut parsed: reqora_lib::service::mcp::McpServerConfig =
         serde_json::from_value(config.clone()).map_err(|error| format!("MCP 配置无效: {error}"))?;
+    parsed.name = parsed.name.trim().to_string();
+    if parsed.name.is_empty() {
+        return Err("MCP 服务器名称不能为空".into());
+    }
+    parsed.command = parsed.command.trim().to_string();
+    parsed.url = parsed.url.trim().to_string();
     match parsed.transport.as_str() {
         "stdio" => {
             let command = parsed.command.trim();
@@ -1071,6 +1083,13 @@ fn validate_mcp_call_args(args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate and return the canonical MCP server config JSON (no process is
+/// spawned). Workspace persistence calls this before saving a server entry.
+pub fn normalize_mcp_server(config: &Value) -> Result<Value, String> {
+    let parsed = validate_mcp_server(config)?;
+    serde_json::to_value(parsed).map_err(|error| error.to_string())
+}
+
 /// MCP connect/call using `reqora-lib::service::mcp` (stdio/http, no shell).
 pub async fn mcp_connect(config: &Value) -> Result<Value, String> {
     let parsed = validate_mcp_server(config)?;
@@ -1097,24 +1116,250 @@ pub async fn mcp_disconnect(name: &str) -> bool {
     }
 }
 
-/// gRPC reflect / invoke using `reqora-lib::service::grpc`.
-pub async fn grpc_reflect(address: &str, headers: &BTreeMap<String, String>, timeout_ms: Option<u64>) -> Result<Value, String> {
-    let tls = reqora_lib::service::tls::TlsOptions::default();
-    let result = runtime()?.grpc.reflect(address, headers, timeout_ms, &tls).await?;
+const GRPC_MAX_FILES: usize = 64;
+const GRPC_MAX_PROTO_BYTES: usize = 1024 * 1024;
+const GRPC_MAX_HEADERS: usize = 64;
+const GRPC_MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+const GRPC_MAX_EVENTS: usize = 400;
+
+fn parse_grpc_headers(value: Option<&Value>) -> Result<BTreeMap<String, String>, String> {
+    let mut headers = BTreeMap::new();
+    match value {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (key, raw) in map {
+                let Some(text) = raw.as_str() else {
+                    return Err(format!("gRPC metadata 值必须是字符串: {key}"));
+                };
+                headers.insert(key.clone(), text.to_string());
+            }
+        }
+        Some(Value::Array(rows)) => {
+            for row in rows {
+                let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+                let text = row.get("value").and_then(Value::as_str).unwrap_or_default().to_string();
+                if key.is_empty() {
+                    continue;
+                }
+                headers.insert(key, text);
+            }
+        }
+        Some(_) => return Err("gRPC metadata 必须是对象或键值行数组".into()),
+    }
+    if headers.len() > GRPC_MAX_HEADERS {
+        return Err(format!("gRPC metadata 最多 {GRPC_MAX_HEADERS} 项"));
+    }
+    for (key, value) in &headers {
+        if key.is_empty()
+            || key.chars().any(|ch| ch.is_ascii_control() || ch == ' ')
+            || !key.is_ascii()
+        {
+            return Err(format!("gRPC metadata 键无效: {key}"));
+        }
+        if value.chars().any(|ch| matches!(ch, '\0' | '\n' | '\r')) {
+            return Err("gRPC metadata 值包含非法换行".into());
+        }
+    }
+    Ok(headers)
+}
+
+fn parse_ca_pem(value: Option<&Value>) -> Result<Option<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(None),
+        Some(Value::String(text)) => {
+            if text.len() > 256 * 1024 {
+                return Err("gRPC CA PEM 过大（最多 256 KiB）".into());
+            }
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err("gRPC caPem 必须是字符串".into()),
+    }
+}
+
+fn grpc_file_refs(raw: &Value) -> Result<Vec<reqora_lib::service::grpc::GrpcFileRef>, String> {
+    let items: Vec<&Value> = match raw {
+        Value::Array(items) => items.iter().collect(),
+        Value::String(_) | Value::Object(_) => vec![raw],
+        Value::Null => Vec::new(),
+        _ => return Err("files 必须是 .proto 路径数组".into()),
+    };
+    if items.is_empty() {
+        return Err("请至少填写一个 .proto 文件路径".into());
+    }
+    if items.len() > GRPC_MAX_FILES {
+        return Err(format!("一次最多编译 {GRPC_MAX_FILES} 个 .proto 文件"));
+    }
+    let mut refs = Vec::new();
+    for item in items {
+        let (path, name) = match item {
+            Value::String(path) => (path.trim().to_string(), String::new()),
+            Value::Object(_) => (
+                item.get("path").and_then(Value::as_str).unwrap_or_default().trim().to_string(),
+                item.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_string(),
+            ),
+            _ => return Err("files 项必须是路径字符串或 {path,name} 对象".into()),
+        };
+        if path.is_empty() {
+            return Err(".proto 文件路径不能为空".into());
+        }
+        if path.len() > 1024 || path.chars().any(|ch| ch.is_control()) {
+            return Err("proto 文件路径无效".into());
+        }
+        if std::path::Path::new(&path).extension().and_then(|ext| ext.to_str()) != Some("proto") {
+            return Err(format!("仅支持 .proto 文件: {path}"));
+        }
+        let canonical = std::fs::canonicalize(&path)
+            .map_err(|error| format!("无法读取 proto 文件 {path}: {error}"))?;
+        let metadata = std::fs::metadata(&canonical)
+            .map_err(|error| format!("无法读取 proto 文件 {path}: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!("proto 路径不是文件: {path}"));
+        }
+        if metadata.len() as usize > GRPC_MAX_PROTO_BYTES {
+            return Err(format!("proto 文件过大（最多 1 MiB）: {path}"));
+        }
+        let content = std::fs::read_to_string(&canonical)
+            .map_err(|error| format!("无法读取 proto 文件 {path}: {error}"))?;
+        let name = if name.is_empty() {
+            canonical.file_name().and_then(|value| value.to_str()).unwrap_or("file.proto").to_string()
+        } else {
+            name
+        };
+        refs.push(reqora_lib::service::grpc::GrpcFileRef {
+            name,
+            path: canonical.display().to_string(),
+            content,
+        });
+    }
+    Ok(refs)
+}
+
+/// Compile local `.proto` files into a descriptor pool for later invoke/stream calls.
+pub async fn grpc_compile(payload: &Value) -> Result<Value, String> {
+    let raw = payload.get("files").cloned().unwrap_or(Value::Null);
+    let files = grpc_file_refs(&raw)?;
+    let manager = runtime()?.grpc.clone();
+    let schema = tokio::task::spawn_blocking(move || manager.compile(&files))
+        .await
+        .map_err(|error| format!("gRPC 编译任务失败：{error}"))??;
+    serde_json::to_value(schema).map_err(|error| error.to_string())
+}
+
+/// gRPC server reflection with metadata and TLS options.
+pub async fn grpc_reflect(payload: &Value) -> Result<Value, String> {
+    let address = payload.get("address").and_then(Value::as_str).unwrap_or_default().trim();
+    if address.is_empty() {
+        return Err("gRPC 地址不能为空".into());
+    }
+    let headers = parse_grpc_headers(payload.get("headers"))?;
+    let timeout_ms = payload.get("timeoutMs").and_then(Value::as_u64).or(Some(10_000));
+    let verify_tls = payload.get("verifyTls").and_then(Value::as_bool);
+    let ca_pem = parse_ca_pem(payload.get("caPem"))?;
+    let tls = reqora_lib::service::tls::TlsOptions {
+        verify_tls: verify_tls.unwrap_or(true),
+        ca_pem,
+    };
+    let result = runtime()?.grpc.reflect(address, &headers, timeout_ms, &tls).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
 pub async fn grpc_invoke(spec: &Value) -> Result<Value, String> {
+    let mut normalized = spec.clone();
+    if let Some(obj) = normalized.as_object_mut() {
+        let headers = parse_grpc_headers(spec.get("headers"))?;
+        obj.insert("headers".into(), json!(headers));
+    }
     let parsed: reqora_lib::service::grpc::GrpcInvokeSpec =
-        serde_json::from_value(spec.clone()).map_err(|e| format!("gRPC 调用参数无效: {e}"))?;
+        serde_json::from_value(normalized).map_err(|e| format!("gRPC 调用参数无效: {e}"))?;
     let result = runtime()?.grpc.invoke(parsed).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
 
+fn push_grpc_event(events: &Arc<Mutex<Vec<Value>>>, value: Value) {
+    if let Ok(mut guard) = events.lock() {
+        if guard.len() >= GRPC_MAX_EVENTS {
+            let drop_count = guard.len() + 1 - GRPC_MAX_EVENTS;
+            guard.drain(..drop_count);
+        }
+        guard.push(value);
+    }
+}
+
+/// Open a client/server/bidi streaming call. Timeline frames are buffered in
+/// `drain_grpc_events` and folded into the workspace stream state.
+pub async fn grpc_stream_start(payload: &Value) -> Result<Value, String> {
+    let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("grpc-stream").trim().to_string();
+    if session_id.is_empty() {
+        return Err("gRPC 流式会话 ID 不能为空".into());
+    }
+    let mut normalized = payload.clone();
+    if let Some(obj) = normalized.as_object_mut() {
+        let headers = parse_grpc_headers(payload.get("headers"))?;
+        obj.insert("headers".into(), json!(headers));
+    }
+    let parsed: reqora_lib::service::grpc::GrpcStreamSpec =
+        serde_json::from_value(normalized).map_err(|e| format!("gRPC 流式参数无效: {e}"))?;
+    let rt = runtime()?;
+    let events = rt.grpc_events.clone();
+    let channel: Channel<reqora_lib::service::grpc::GrpcStreamMessage> = Channel::new(move |body: InvokeResponseBody| {
+        let text = match body {
+            InvokeResponseBody::Json(text) => text,
+            InvokeResponseBody::Raw(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        };
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            push_grpc_event(&events, value);
+        }
+        Ok(())
+    });
+    rt.grpc_streams.start(&rt.grpc, session_id.clone(), parsed, channel).await?;
+    Ok(json!({ "ok": true, "sessionId": session_id }))
+}
+
+pub async fn grpc_stream_send(payload: &Value) -> Result<Value, String> {
+    let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("grpc-stream");
+    let message = match payload.get("message") {
+        Some(Value::String(text)) => text.clone(),
+        Some(other) if !other.is_null() => serde_json::to_string(other).map_err(|e| e.to_string())?,
+        _ => payload.get("messageJson").and_then(Value::as_str).unwrap_or_default().to_string(),
+    };
+    if message.len() > GRPC_MAX_MESSAGE_BYTES {
+        return Err("gRPC 流消息过大（最多 1 MiB）".into());
+    }
+    if message.trim().is_empty() {
+        return Err("gRPC 流消息不能为空".into());
+    }
+    runtime()?.grpc_streams.send(session_id, &message).await?;
+    Ok(json!({ "ok": true }))
+}
+
+pub async fn grpc_stream_close(session_id: &str) -> Result<Value, String> {
+    runtime()?.grpc_streams.close(session_id).await?;
+    Ok(json!({ "ok": true }))
+}
+
+pub async fn grpc_stream_cancel(session_id: &str) -> Result<Value, String> {
+    runtime()?.grpc_streams.cancel(session_id).await?;
+    Ok(json!({ "ok": true }))
+}
+
+pub fn drain_grpc_events() -> Vec<Value> {
+    let Ok(rt) = runtime() else { return Vec::new() };
+    match rt.grpc_events.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// TCP debug using `reqora-lib::service::tcp`.
 pub async fn tcp_debug(spec: &Value) -> Result<Value, String> {
+    let mut normalized = spec.clone();
+    if let Some(obj) = normalized.as_object_mut() {
+        obj.remove("op");
+        obj.remove("sessionId");
+    }
     let parsed: reqora_lib::service::tcp::TcpDebugSpec =
-        serde_json::from_value(spec.clone()).map_err(|e| format!("TCP 参数无效: {e}"))?;
+        serde_json::from_value(normalized).map_err(|e| format!("TCP 参数无效: {e}"))?;
     let result = reqora_lib::service::tcp::debug(&parsed).await?;
     serde_json::to_value(result).map_err(|e| e.to_string())
 }
@@ -2239,6 +2484,50 @@ mod tests {
         assert!(validate_mcp_call_args(&Value::Null).is_err());
         let oversized = json!({ "text": "x".repeat(MCP_MAX_TOOL_ARGS_BYTES + 1) });
         assert!(validate_mcp_call_args(&oversized).is_err());
+    }
+
+    #[test]
+    fn normalize_mcp_server_and_grpc_input_validators_cover_boundaries() {
+        let http = normalize_mcp_server(&json!({
+            "name": " remote ", "transport": "http", "url": " https://example.test/mcp ",
+            "headers": {"X-Test": "ok"},
+        })).expect("remote config");
+        assert_eq!(http["name"], "remote");
+        assert_eq!(http["url"], "https://example.test/mcp");
+        assert_eq!(http["headers"]["X-Test"], "ok");
+
+        let stdio = normalize_mcp_server(&json!({
+            "name": "local", "transport": "stdio", "command": " npx ",
+            "args": ["-y", "server-pkg"], "env": {"A": "1"},
+        })).expect("stdio config");
+        assert_eq!(stdio["command"], "npx");
+        assert_eq!(stdio["args"], json!(["-y", "server-pkg"]));
+        assert_eq!(stdio["env"]["A"], "1");
+
+        assert!(normalize_mcp_server(&json!({"name": "  ", "transport": "stdio", "command": "npx"})).is_err());
+        assert!(normalize_mcp_server(&json!({"name": "x", "transport": "http", "url": "   "})).is_err());
+        assert!(normalize_mcp_server(&json!({"name": "x", "transport": "stdio", "command": "npx", "args": ["-e", "1"]})).is_err());
+
+        let headers = parse_grpc_headers(Some(&json!([
+            {"key": "x-token", "value": "abc"}, {"key": "  ", "value": "skipped"},
+        ]))).expect("header rows");
+        assert_eq!(headers.get("x-token").map(String::as_str), Some("abc"));
+        assert_eq!(headers.len(), 1);
+        assert!(parse_grpc_headers(Some(&json!({"bad key": "x"}))).is_err());
+        assert!(parse_grpc_headers(Some(&json!({"x": "line\r\n"}))).is_err());
+        assert!(parse_grpc_headers(Some(&json!({"x": 1}))).is_err());
+        assert!(parse_grpc_headers(Some(&json!("not-object"))).is_err());
+        assert!(parse_grpc_headers(Some(&Value::Null)).expect("null headers").is_empty());
+
+        assert_eq!(parse_ca_pem(Some(&json!("   "))).expect("blank CA"), None);
+        assert!(parse_ca_pem(Some(&json!("a".repeat(256 * 1024 + 1)))).is_err());
+        assert!(parse_ca_pem(Some(&json!(7))).is_err());
+        assert!(parse_ca_pem(None).expect("missing CA").is_none());
+
+        assert!(grpc_file_refs(&json!([])).is_err());
+        assert!(grpc_file_refs(&json!(["notes.txt"])).is_err());
+        let too_many = Value::Array((0..65).map(|index| json!(format!("f{index}.proto"))).collect());
+        assert!(grpc_file_refs(&too_many).unwrap_err().contains("64"));
     }
 
     #[test]

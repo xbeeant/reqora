@@ -546,11 +546,13 @@ fn benchmark_page(cx: &Cx<'_>) -> Div {
 fn mock_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let mock_port = parse_u64(cx, "mock.port", 0);
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
     let status = cx.snap.mock_status.clone().unwrap_or(Value::Null);
     let running = status.get("running").and_then(Value::as_bool).unwrap_or(false);
-    let port = status.get("port").and_then(Value::as_u64).unwrap_or_else(|| parse_u64(cx, "mock.port", 0));
+    let live_port = status.get("port").and_then(Value::as_u64);
+    let port = live_port.unwrap_or_else(|| parse_u64(cx, "mock.port", 0));
     let served = status.get("requestsServed").and_then(Value::as_u64).unwrap_or(0);
+    let tab = cx.snap.modal_fields.get("mock.tab").map(String::as_str).unwrap_or("server");
+    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
     col = col.child(div().flex().items_center().gap(px(8.))
         .child(label("本地 Mock 服务", 12., p.ink))
         .child(if running { pill("运行中", p.ok, p.ok_soft) } else { pill("已停止", p.ink_faint, p.surface_muted) })
@@ -564,51 +566,126 @@ fn mock_page(cx: &Cx<'_>) -> Div {
                     Intent::MockOp(json!({ "op": "start", "port": mock_port }))
                 })
             }))));
-    col = col.child(div().flex().items_center().gap(px(8.))
-        .child(div().w(px(52.)).child(label("端口", 10., p.ink_soft)))
-        .child(div().w(px(100.)).child(field(cx, "modal:mock.port", "监听端口")))
-        .child(label("监听 127.0.0.1；规则按顺序匹配方法+路径，支持 smart 动态响应与延迟", 10., p.ink_faint))
-        .child(div().ml_auto().child(small_action(cx, "+ 新增规则", vec![
-            Intent::SetModalField("mock.rule.id".into(), "".into()),
-            Intent::SetModalField("mock.rule.method".into(), "GET".into()),
-            Intent::SetModalField("mock.rule.path".into(), "/".into()),
-            Intent::SetModalField("mock.rule.status".into(), "200".into()),
-            Intent::SetModalField("mock.rule.contentType".into(), "application/json".into()),
-            Intent::SetModalField("mock.rule.body".into(), "{}".into()),
-            Intent::SetModalField("mock.rule.delayMs".into(), "0".into()),
-            Intent::SetModalField("mock.rule.description".into(), "".into()),
-            Intent::OpenModal("mock-rule".into()),
-        ]))));
-    let rules = cx.snap.snapshot.get("mockRules").and_then(Value::as_array).cloned().unwrap_or_default();
-    if rules.is_empty() {
-        col = col.child(empty_state("暂无 Mock 规则", "新增规则后启动本地服务，用「发送」直接请求 http://127.0.0.1:<port>/<path>", cx.mode));
+    col = col.child(div().flex().items_center().gap(px(6.))
+        .child(clickable_many(cx,
+            div().px(px(10.)).py(px(4.)).rounded(px(6.)).border_1()
+                .border_color(if tab != "preview" { p.brand[3] } else { p.border })
+                .bg(if tab != "preview" { p.brand[0] } else { p.surface_muted })
+                .child(label("服务与规则", 10., if tab != "preview" { p.brand[6] } else { p.ink_soft })),
+            || vec![Intent::SetModalField("mock.tab".into(), "server".into())]))
+        .child(clickable_many(cx,
+            div().px(px(10.)).py(px(4.)).rounded(px(6.)).border_1()
+                .border_color(if tab == "preview" { p.brand[3] } else { p.border })
+                .bg(if tab == "preview" { p.brand[0] } else { p.surface_muted })
+                .child(label("数据预览", 10., if tab == "preview" { p.brand[6] } else { p.ink_soft })),
+            || vec![Intent::SetModalField("mock.tab".into(), "preview".into())])));
+    if tab == "preview" {
+        let models = cx.snap.snapshot.get("dataModels").and_then(Value::as_array).cloned().unwrap_or_default();
+        let model_id = cx.snap.modal_fields.get("mock.previewModel").cloned().unwrap_or_default();
+        let (body, source) = crate::mock_tools::preview_body(&cx.snap.draft, &models, &model_id);
+        let auto_active = model_id.is_empty();
+        let mut picker = div().flex().items_center().gap(px(6.)).flex_wrap()
+            .child(clickable_many(cx,
+                div().px(px(8.)).py(px(3.)).rounded(px(5.)).border_1()
+                    .border_color(if auto_active { p.brand[3] } else { p.border })
+                    .bg(if auto_active { p.brand[0] } else { p.surface_muted })
+                    .child(label("自动（文档示例）", 9.5, if auto_active { p.brand[6] } else { p.ink_soft })),
+                || vec![Intent::SetModalField("mock.previewModel".into(), String::new())]));
+        for model in &models {
+            let id = model.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let name = model.get("name").and_then(Value::as_str).unwrap_or("未命名模型").to_string();
+            let active = model_id == id;
+            let pick_id = id;
+            picker = picker.child(clickable_many(cx,
+                div().px(px(8.)).py(px(3.)).rounded(px(5.)).border_1()
+                    .border_color(if active { p.brand[3] } else { p.border })
+                    .bg(if active { p.brand[0] } else { p.surface_muted })
+                    .child(label(name, 9.5, if active { p.brand[6] } else { p.ink_soft })),
+                move || vec![Intent::SetModalField("mock.previewModel".into(), pick_id.clone())]));
+        }
+        let copy = copy_clickable(body.clone(),
+            div().px(px(8.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
+                .child(label("复制响应体", 9.5, p.ink_soft)),
+            &p, "复制预览响应");
+        col = col.child(picker)
+            .child(label(source, 10., p.ink_faint))
+            .child(div().flex().items_center().gap(px(6.))
+                .child(label("预览响应体", 10.5, p.ink_soft))
+                .child(copy))
+            .child(div().flex_1().min_h(px(0.)).scroll_y().p(px(8.)).rounded(px(6.)).bg(p.surface_muted)
+                .child(mono(body, 10.5, p.ink)))
+            .child(label("预览优先使用所选数据模型的 Schema 示例；选择自动时读取当前接口文档响应示例与绑定模型，否则返回兜底 JSON。", 9.5, p.ink_faint));
     } else {
-        let mut list = div().flex().flex_col().gap(px(4.));
-        for rule in &rules {
-            let id = rule.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let method = rule.get("method").and_then(Value::as_str).unwrap_or("GET");
-            let path = rule.get("path").and_then(Value::as_str).unwrap_or("/");
-            let status_code = rule.get("status").and_then(Value::as_u64).unwrap_or(200);
-            let delay = rule.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
-            let desc = rule.get("description").and_then(Value::as_str).unwrap_or("");
-            let smart = rule.get("smart").and_then(Value::as_bool).unwrap_or(false);
-            let edit_id = id.clone();
-            let edit_method = method.to_string();
-            let edit_path = path.to_string();
-            let edit_status = status_code.to_string();
-            let edit_ct = rule.get("contentType").and_then(Value::as_str).unwrap_or("application/json").to_string();
-            let edit_body = rule.get("body").and_then(Value::as_str).unwrap_or("").to_string();
-            let edit_delay = delay.to_string();
-            let edit_desc = desc.to_string();
-            let del_id = id;
-            list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
-                .child(label(method.to_string(), 10., method_color(method, cx.mode)))
-                .child(mono(path.to_string(), 10.5, p.code_ink))
-                .child(status_pill(status_code, cx.mode))
-                .when(delay > 0, |el| el.child(label(format!("延迟 {delay}ms"), 9.5, p.ink_faint)))
-                .when(smart, |el| el.child(pill("smart", p.brand[6], p.brand[0])))
-                .child(label(desc.to_string(), 9.5, p.ink_faint))
-                .child(div().ml_auto().flex().items_center().gap(px(4.))
+        col = col.child(div().flex().items_center().gap(px(8.))
+            .child(div().w(px(52.)).child(label("端口", 10., p.ink_soft)))
+            .child(div().w(px(100.)).child(field(cx, "modal:mock.port", "监听端口")))
+            .child(label("监听 127.0.0.1；规则按顺序匹配方法+路径，先匹配带条件规则，支持 smart 动态响应与延迟", 10., p.ink_faint))
+            .child(div().ml_auto().child(small_action(cx, "+ 新增规则", vec![
+                Intent::SetModalField("mock.rule.id".into(), "".into()),
+                Intent::SetModalField("mock.rule.method".into(), "GET".into()),
+                Intent::SetModalField("mock.rule.path".into(), "/".into()),
+                Intent::SetModalField("mock.rule.status".into(), "200".into()),
+                Intent::SetModalField("mock.rule.contentType".into(), "application/json".into()),
+                Intent::SetModalField("mock.rule.body".into(), "{}".into()),
+                Intent::SetModalField("mock.rule.delayMs".into(), "0".into()),
+                Intent::SetModalField("mock.rule.description".into(), "".into()),
+                Intent::SetModalField("mock.rule.smart".into(), "true".into()),
+                Intent::SetModalField("mock.rule.conditionsText".into(), "".into()),
+                Intent::SetModalField("mock.rule.headersText".into(), "".into()),
+                Intent::OpenModal("mock-rule".into()),
+            ]))));
+        let rules = cx.snap.snapshot.get("mockRules").and_then(Value::as_array).cloned().unwrap_or_default();
+        if rules.is_empty() {
+            col = col.child(empty_state("暂无 Mock 规则", "新增规则后启动本地服务，用「发送」直接请求 http://127.0.0.1:<port>/<path>", cx.mode));
+        } else {
+            let mut list = div().flex().flex_col().gap(px(4.));
+            for rule in &rules {
+                let id = rule.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                let method = rule.get("method").and_then(Value::as_str).unwrap_or("GET");
+                let path = rule.get("path").and_then(Value::as_str).unwrap_or("/");
+                let status_code = rule.get("status").and_then(Value::as_u64).unwrap_or(200);
+                let delay = rule.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
+                let desc = rule.get("description").and_then(Value::as_str).unwrap_or("");
+                let smart = rule.get("smart").and_then(Value::as_bool).unwrap_or(false);
+                let conditions = rule.get("conditions").and_then(Value::as_array).cloned().unwrap_or_default();
+                let headers = rule.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
+                let cond_text = crate::mock_tools::format_conditions_text(rule);
+                let mut cond_summary = cond_text.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("; ");
+                if cond_summary.chars().count() > 48 {
+                    cond_summary = format!("{}…", cond_summary.chars().take(48).collect::<String>());
+                }
+                let url = crate::mock_tools::mock_url_for(live_port, rule);
+                let edit_id = id.clone();
+                let edit_method = method.to_string();
+                let edit_path = path.to_string();
+                let edit_status = status_code.to_string();
+                let edit_ct = rule.get("contentType").and_then(Value::as_str).unwrap_or("application/json").to_string();
+                let edit_body = rule.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+                let edit_delay = delay.to_string();
+                let edit_desc = desc.to_string();
+                let edit_smart = if smart { "true" } else { "false" }.to_string();
+                let edit_headers = crate::mock_tools::format_headers_text(rule);
+                let del_id = id;
+                let mut row = div().flex().items_center().flex_wrap().gap(px(6.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+                    .child(label(method.to_string(), 10., method_color(method, cx.mode)))
+                    .child(mono(path.to_string(), 10.5, p.code_ink))
+                    .child(status_pill(status_code, cx.mode))
+                    .when(delay > 0, |el| el.child(label(format!("延迟 {delay}ms"), 9.5, p.ink_faint)))
+                    .when(smart, |el| el.child(pill("smart", p.brand[6], p.brand[0])))
+                    .child(pill(format!("{} 条件", conditions.len()), if conditions.is_empty() { p.ink_faint } else { p.brand[6] }, if conditions.is_empty() { p.surface_muted } else { p.brand[0] }))
+                    .child(pill(format!("{} 响应头", headers.len()), if headers.is_empty() { p.ink_faint } else { p.brand[6] }, if headers.is_empty() { p.surface_muted } else { p.brand[0] }));
+                if !cond_summary.is_empty() {
+                    row = row.child(label(cond_summary, 9.5, p.ink_faint));
+                }
+                if !desc.is_empty() {
+                    row = row.child(label(desc.to_string(), 9.5, p.ink_faint));
+                }
+                if !url.is_empty() {
+                    row = row.child(copy_clickable(url.clone(),
+                        div().child(mono(url, 9.5, p.brand[6])),
+                        &p, "复制 Mock URL"));
+                }
+                row = row.child(div().ml_auto().flex().items_center().gap(px(4.))
                     .child(small_action(cx, "编辑", vec![
                         Intent::SetModalField("mock.rule.id".into(), edit_id),
                         Intent::SetModalField("mock.rule.method".into(), edit_method),
@@ -618,20 +695,52 @@ fn mock_page(cx: &Cx<'_>) -> Div {
                         Intent::SetModalField("mock.rule.body".into(), edit_body),
                         Intent::SetModalField("mock.rule.delayMs".into(), edit_delay),
                         Intent::SetModalField("mock.rule.description".into(), edit_desc),
+                        Intent::SetModalField("mock.rule.smart".into(), edit_smart),
+                        Intent::SetModalField("mock.rule.conditionsText".into(), cond_text),
+                        Intent::SetModalField("mock.rule.headersText".into(), edit_headers),
                         Intent::OpenModal("mock-rule".into()),
                     ]))
-                    .child(small_action(cx, "删除", vec![Intent::MockOp(json!({ "op": "delete-rule", "id": del_id }))]))));
+                    .child(small_action(cx, "删除", vec![Intent::MockOp(json!({ "op": "delete-rule", "id": del_id }))])));
+                list = list.child(row);
+            }
+            col = col.child(div().flex_1().min_h(px(0.)).scroll_y().child(list));
         }
-        col = col.child(div().flex_1().min_h(px(0.)).scroll_y().child(list));
-    }
-    let log = status.get("log").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !log.is_empty() {
-        let mut rows = div().max_h(px(120.)).scroll_y().flex().flex_col().gap(px(2.));
-        for entry in log.iter().rev().take(40) {
-            rows = rows.child(mono(serde_json::to_string(entry).unwrap_or_default(), 9.5, p.ink_faint));
+        col = col.child(label("smart 占位符：@cname @name @email @phone @idCard @integer(1,100) @float(0,100) @boolean @guid @url @ip @date @datetime @time @province @city @ctitle @cparagraph @string(8) @increment；支持 {{request.query.userId}} / {{request.body.name}} 请求上下文", 9.5, p.ink_faint));
+        let log = status.get("log").and_then(Value::as_array).cloned().unwrap_or_default();
+        let json_export = crate::mock_tools::serialize_mock_log(&log, "json");
+        let csv_export = crate::mock_tools::serialize_mock_log(&log, "csv");
+        let export_style = || div().px(px(8.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted);
+        let mut log_section = div().flex().flex_col().gap(px(4.))
+            .child(div().flex().items_center().gap(px(6.))
+                .child(label("最近请求日志", 10.5, p.ink_soft))
+                .child(label(format!("{} 条", log.len()), 9.5, p.ink_faint))
+                .child(div().ml_auto().flex().items_center().gap(px(4.))
+                    .child(super::widgets::save_clickable("mock-access-log.json".into(), json_export,
+                        export_style().child(label("导出 JSON", 9.5, p.ink_soft)), &p, cx.dispatch.clone()))
+                    .child(super::widgets::save_clickable("mock-access-log.csv".into(), csv_export,
+                        export_style().child(label("导出 CSV", 9.5, p.ink_soft)), &p, cx.dispatch.clone()))));
+        if log.is_empty() {
+            log_section = log_section.child(label("暂无访问日志；请求本地 Mock 服务后在此显示方法、路径、命中规则、状态码与耗时。", 9.5, p.ink_faint));
+        } else {
+            let mut rows = div().max_h(px(140.)).scroll_y().flex().flex_col().gap(px(2.));
+            for entry in log.iter().rev().take(40) {
+                let at = entry.get("at").and_then(Value::as_u64).unwrap_or(0);
+                let method = entry.get("method").and_then(Value::as_str).unwrap_or("");
+                let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
+                let matched = entry.get("matchedId").and_then(Value::as_str).unwrap_or("");
+                let code = entry.get("status").and_then(Value::as_u64).unwrap_or(0);
+                let duration = entry.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
+                rows = rows.child(div().flex().items_center().gap(px(6.)).px(px(6.)).py(px(3.)).rounded(px(4.)).bg(p.surface_muted)
+                    .child(mono(fmt_time(at), 9.5, p.ink_faint))
+                    .child(label(method.to_string(), 9.5, method_color(method, cx.mode)))
+                    .child(mono(path.to_string(), 9.5, p.code_ink))
+                    .child(status_pill(code, cx.mode))
+                    .child(mono(format!("{duration}ms"), 9.5, p.ink_faint))
+                    .child(label(if matched.is_empty() { "未命中规则".to_string() } else { format!("规则 {matched}") }, 9.5, p.ink_faint)));
+            }
+            log_section = log_section.child(rows);
         }
-        col = col.child(div().flex().flex_col().gap(px(4.))
-            .child(label("最近请求日志", 10.5, p.ink_soft)).child(rows));
+        col = col.child(log_section);
     }
     if let Some(error) = &cx.snap.error {
         col = col.child(div().px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.danger_soft).child(label(error, 10., p.danger)));

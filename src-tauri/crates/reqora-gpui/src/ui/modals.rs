@@ -918,32 +918,57 @@ fn mock_rule_body(cx: &Cx<'_>) -> Div {
     let delay = m(cx, "mock.rule.delayMs");
     let desc = m(cx, "mock.rule.description");
     let smart = m_bool(cx, "mock.rule.smart", false);
+    let conditions_text = m(cx, "mock.rule.conditionsText");
+    let headers_text = m(cx, "mock.rule.headersText");
     let status_num = status.trim().parse::<u64>().unwrap_or(200);
     let delay_num = delay.trim().parse::<u64>().unwrap_or(0);
-    let mut methods = div().flex().items_center().gap(px(4.));
-    for mth in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+    let mut methods = div().flex().items_center().gap(px(4.)).flex_wrap();
+    for mth in crate::mock_tools::MOCK_SUPPORTED_METHODS {
         methods = methods.child(chip(cx, mth, method == mth, move || Intent::SetModalField("mock.rule.method".into(), mth.into())));
     }
-    div().flex().flex_col().gap(px(6.))
-        .child(div().flex().items_center().gap(px(6.))
+    let preview_port = cx
+        .snap
+        .mock_status
+        .as_ref()
+        .and_then(|status| status.get("port"))
+        .and_then(Value::as_u64)
+        .or_else(|| m(cx, "mock.port").trim().parse::<u64>().ok());
+    let preview = preview_port
+        .filter(|port| *port > 0)
+        .map(|port| crate::mock_tools::mock_url_for(Some(port), &json!({ "path": if path.is_empty() { "/" } else { path.as_str() } })));
+    div().flex().flex_col().gap(px(6.)).max_h(px(420.)).scroll_y()
+        .child(div().flex().items_center().gap(px(6.)).flex_wrap()
             .child(label("方法", 10.5, p.ink_soft)).child(methods)
             .child(div().ml_auto().child(chip(cx, "smart 动态响应", smart, {
                 let next = (!smart).to_string();
                 move || Intent::SetModalField("mock.rule.smart".into(), next.clone())
             }))))
         .child(field(cx, "modal:mock.rule.path", "匹配路径，如 /users/1"))
+        .when(preview.is_some(), |col| col.child(label(
+            format!("Mock URL: {}", preview.unwrap_or_default()), 9.5, p.brand[6],
+        )))
         .child(div().flex().items_center().gap(px(6.))
             .child(div().w(px(100.)).child(field(cx, "modal:mock.rule.status", "状态码 100-599")))
             .child(div().flex_1().child(field(cx, "modal:mock.rule.contentType", "Content-Type")))
             .child(div().w(px(100.)).child(field(cx, "modal:mock.rule.delayMs", "延迟 ms"))))
         .child(field(cx, "modal:mock.rule.description", "规则描述"))
-        .child(modal_field(cx, "mock.rule.body", "响应体", "响应内容（smart 模式支持模板动态响应）", Some(110.)))
+        .child(modal_field(cx, "mock.rule.body", "响应体", "响应内容（smart 模式支持 @token 模板动态响应）", Some(90.)))
+        .child(modal_field(
+            cx, "mock.rule.conditionsText",
+            "匹配条件（每行 source.key op value；source=query/header/body/cookie，op=eq/ne/exists/contains）",
+            "query.userId eq 42\nheader.X-Test contains demo", Some(52.),
+        ))
+        .child(modal_field(
+            cx, "mock.rule.headersText", "响应头（每行 Key: Value，如 Set-Cookie: a=b）",
+            "X-Trace: abc", Some(44.),
+        ))
         .child(row_actions(cx, div().child(primary_button(cx, "mock-rule-submit", "保存规则", move || {
             Intent::MockOp(json!({
                 "op": if id.is_empty() { "add-rule" } else { "update-rule" },
                 "id": id.clone(), "method": method.clone(), "path": path.clone(), "status": status_num,
                 "contentType": ct.clone(), "body": body.clone(), "delayMs": delay_num,
                 "description": desc.clone(), "smart": smart,
+                "conditionsText": conditions_text.clone(), "headersText": headers_text.clone(),
             }))
         }))))
 }

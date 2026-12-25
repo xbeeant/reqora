@@ -7312,6 +7312,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smol",
+ "tauri",
  "tokio",
  "tokio-tungstenite",
 ]

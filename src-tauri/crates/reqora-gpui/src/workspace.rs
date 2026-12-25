@@ -73,6 +73,12 @@ pub struct WorkspaceSnapshot {
     pub modal_fields: HashMap<String, String>,
     pub export_text: String,
     pub protocol_result: Option<Value>,
+    /// Last compiled/reflected gRPC schema (services, methods, streaming flags).
+    pub grpc_schema: Option<Value>,
+    /// gRPC streaming timeline state (`sessionId`, status, messages, error).
+    pub grpc_stream: Option<Value>,
+    /// Live MCP catalogs keyed by configured server name (tools/resources/prompts).
+    pub mcp_catalog: BTreeMap<String, Value>,
     pub bench_result: Option<Value>,
     pub conflict: Option<String>,
     pub protocol_tab: String,
@@ -145,7 +151,9 @@ impl Default for WorkspaceSnapshot {
             show_console: false, stacked: false, modal: String::new(),
             search_query: String::new(), logs: Vec::new(),
             modal_fields: HashMap::new(), export_text: String::new(),
-            protocol_result: None, bench_result: None, conflict: None,
+            protocol_result: None, grpc_schema: None, grpc_stream: None,
+            mcp_catalog: BTreeMap::new(),
+            bench_result: None, conflict: None,
             protocol_tab: "ws".into(),
             protocol_events: Vec::new(),
             mock_status: None,
@@ -447,6 +455,22 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     state.response = result.response.clone();
     state.is_sending = result.is_sending;
     state.protocol_result = result.protocol_result.clone();
+    state.grpc_schema = result.grpc_schema.clone();
+    state.grpc_stream = result.grpc_stream.clone();
+    for (name, catalog) in &result.mcp_catalog {
+        if base.mcp_catalog.get(name) != Some(catalog)
+            && state.mcp_catalog.get(name) == base.mcp_catalog.get(name)
+        {
+            state.mcp_catalog.insert(name.clone(), catalog.clone());
+        }
+    }
+    for name in base.mcp_catalog.keys() {
+        if !result.mcp_catalog.contains_key(name)
+            && state.mcp_catalog.get(name) == base.mcp_catalog.get(name)
+        {
+            state.mcp_catalog.remove(name);
+        }
+    }
     state.bench_result = result.bench_result.clone();
     state.batch_result = result.batch_result.clone();
     state.mock_status = result.mock_status.clone();
@@ -1483,12 +1507,21 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
         "grpc" => {
             state.is_sending = false;
             let grpc = draft.get("grpc").cloned().unwrap_or_else(|| json!({}));
+            let message = grpc.get("message").cloned().unwrap_or_else(|| json!("{}"));
+            let message_json = match message {
+                Value::String(text) => text,
+                other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".into()),
+            };
             let payload = json!({
-                "descriptorId": "", "address": grpc.get("address").cloned().unwrap_or(json!("")),
+                "descriptorId": grpc.get("descriptorId").cloned().unwrap_or(json!("")),
+                "address": grpc.get("address").cloned().unwrap_or(json!("")),
                 "service": grpc.get("service").cloned().unwrap_or(json!("")),
                 "method": grpc.get("method").cloned().unwrap_or(json!("")),
-                "messageJson": grpc.get("message").cloned().unwrap_or(json!("{}")),
-                "headers": {}, "timeoutMs": 60000
+                "messageJson": message_json,
+                "headers": grpc.get("headers").cloned().unwrap_or_else(|| json!({})),
+                "timeoutMs": grpc.get("timeoutMs").cloned().unwrap_or(json!(60000)),
+                "verifyTls": grpc.get("verifyTls").cloned().unwrap_or(json!(true)),
+                "caPem": grpc.get("caPem").cloned().unwrap_or(Value::Null),
             });
             run_protocol(state, "grpc-invoke", &payload).await;
         }
@@ -1514,7 +1547,296 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
 // Protocol operations (shared by protocol dock, protocol bar and dialogs)
 // ---------------------------------------------------------------------------
 
+fn parse_kv_lines(text: &str) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let eq = trimmed.find('=');
+        let colon = trimmed.find(':');
+        let split_at = match (eq, colon) {
+            (Some(eq), Some(colon)) => eq.min(colon),
+            (Some(eq), None) => eq,
+            (None, Some(colon)) => colon,
+            (None, None) => continue,
+        };
+        let key = trimmed[..split_at].trim();
+        let value = trimmed[split_at + 1..].trim();
+        if key.is_empty() {
+            continue;
+        }
+        map.insert(key.to_string(), json!(value));
+    }
+    map
+}
+
+fn mcp_string_map(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::Object(map)) => {
+            let mut out = serde_json::Map::new();
+            for (key, raw) in map {
+                if let Some(text) = raw.as_str() {
+                    out.insert(key.clone(), json!(text));
+                }
+            }
+            Value::Object(out)
+        }
+        Some(Value::String(text)) => Value::Object(parse_kv_lines(text)),
+        _ => json!({}),
+    }
+}
+
+fn mcp_args_array(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| json!(item))
+            .collect(),
+        Some(Value::String(text)) => text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| json!(line))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Build an MCP config object from flat UI fields (Web `fromForm` shape).
+fn mcp_config_from_fields(payload: &Value) -> Value {
+    let transport = payload
+        .get("transport")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if payload.get("url").and_then(Value::as_str).is_some_and(|url| !url.trim().is_empty()) {
+                "http".to_string()
+            } else {
+                "stdio".to_string()
+            }
+        });
+    json!({
+        "name": payload.get("name").and_then(Value::as_str).unwrap_or_default().trim(),
+        "transport": transport,
+        "command": payload.get("command").and_then(Value::as_str).unwrap_or_default().trim(),
+        "args": mcp_args_array(payload.get("args")),
+        "env": mcp_string_map(payload.get("env")),
+        "url": payload.get("url").and_then(Value::as_str).unwrap_or_default().trim(),
+        "headers": mcp_string_map(payload.get("headers")),
+    })
+}
+
+/// Resolve an MCP config for `mcp-connect`: explicit `config`, flat fields, or
+/// the saved server under `name`.
+fn mcp_config_for_connect(state: &WorkspaceSnapshot, payload: &Value) -> Result<Value, String> {
+    if let Some(config) = payload.get("config").filter(|value| value.is_object()) {
+        return Ok(config.clone());
+    }
+    let has_fields = ["transport", "command", "args", "env", "url", "headers"]
+        .iter()
+        .any(|key| payload.get(key).is_some());
+    if has_fields {
+        return Ok(mcp_config_from_fields(payload));
+    }
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or_default().trim();
+    if name.is_empty() {
+        return Err("MCP 服务器名称不能为空".into());
+    }
+    state
+        .snapshot
+        .get("mcpServers")
+        .and_then(Value::as_array)
+        .and_then(|servers| {
+            servers.iter().find(|server| {
+                server.get("name").and_then(Value::as_str).map(str::trim) == Some(name)
+            })
+        })
+        .cloned()
+        .ok_or_else(|| format!("MCP 服务器 {name} 未保存，请先填写并保存配置"))
+}
+
+fn mcp_connect_name(payload: &Value) -> String {
+    payload
+        .get("config")
+        .and_then(|config| config.get("name"))
+        .or_else(|| payload.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Save a validated MCP server config. With `conflict` (Web `upsertMcpServer`
+/// semantics) a name owned by another record fails instead of overwriting.
+fn upsert_mcp_server(
+    state: &mut WorkspaceSnapshot,
+    config: &Value,
+    editing: Option<&str>,
+    conflict: bool,
+) -> Result<(), String> {
+    let name = config.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return Err("MCP 服务器名称不能为空".into());
+    }
+    if !state.snapshot.is_object() {
+        state.snapshot = json!({});
+    }
+    let servers_val = state
+        .snapshot
+        .as_object_mut()
+        .expect("snapshot object")
+        .entry("mcpServers")
+        .or_insert_with(|| json!([]));
+    if !servers_val.is_array() {
+        *servers_val = json!([]);
+    }
+    let servers = servers_val.as_array_mut().expect("servers array");
+    let old_name = editing.unwrap_or_default().trim();
+    if conflict {
+        let old_index = if old_name.is_empty() {
+            None
+        } else {
+            servers.iter().position(|server| server.get("name").and_then(Value::as_str) == Some(old_name))
+        };
+        let taken = servers.iter().enumerate().any(|(index, server)| {
+            Some(index) != old_index
+                && server.get("name").and_then(Value::as_str).map(str::trim) == Some(name.as_str())
+        });
+        if taken {
+            return Err(format!("已存在同名 MCP 服务器：{name}"));
+        }
+        if let Some(index) = old_index {
+            servers[index] = config.clone();
+        } else {
+            servers.push(config.clone());
+        }
+        return Ok(());
+    }
+    if let Some(index) = servers
+        .iter()
+        .position(|server| server.get("name").and_then(Value::as_str).map(str::trim) == Some(name.as_str()))
+    {
+        servers[index] = config.clone();
+    } else {
+        servers.push(config.clone());
+    }
+    Ok(())
+}
+
+fn apply_protocol_success(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value, value: &Value) {
+    match kind {
+        "grpc-compile" | "grpc-reflect" => {
+            state.grpc_schema = Some(value.clone());
+        }
+        "grpc-stream-start" => {
+            let session_id = value
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .or_else(|| payload.get("sessionId").and_then(Value::as_str))
+                .unwrap_or("grpc-stream");
+            state.grpc_stream = Some(json!({
+                "sessionId": session_id, "status": "starting", "messages": [],
+            }));
+        }
+        "grpc-stream-close" => {
+            if let Some(stream) = state.grpc_stream.as_mut().and_then(Value::as_object_mut) {
+                stream.insert("halfClosed".into(), json!(true));
+            }
+        }
+        "grpc-stream-cancel" => {
+            if let Some(stream) = state.grpc_stream.as_mut().and_then(Value::as_object_mut) {
+                stream.insert("status".into(), json!("closed"));
+                stream.insert("canceled".into(), json!(true));
+            }
+        }
+        "mcp-connect" => {
+            let name = mcp_connect_name(payload);
+            if !name.is_empty() {
+                state.mcp_catalog.insert(name, value.clone());
+            }
+        }
+        "mcp-disconnect" | "mcp-delete" => {
+            let name = payload.get("name").and_then(Value::as_str).unwrap_or_default().trim();
+            state.mcp_catalog.remove(name);
+        }
+        _ => {}
+    }
+}
+
+fn apply_protocol_failure(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value, error: &str) {
+    if kind == "grpc-stream-start" {
+        let session_id = payload.get("sessionId").and_then(Value::as_str).unwrap_or("grpc-stream");
+        state.grpc_stream = Some(json!({
+            "sessionId": session_id, "status": "error", "error": error, "messages": [],
+        }));
+    } else if matches!(kind, "grpc-stream-send" | "grpc-stream-close" | "grpc-stream-cancel")
+        && let Some(stream) = state.grpc_stream.as_mut().and_then(Value::as_object_mut)
+    {
+        stream.insert("error".into(), json!(error));
+    }
+}
+
+fn mcp_save_flow(state: &mut WorkspaceSnapshot, payload: &Value) -> Result<Value, String> {
+    let raw = if payload.get("config").is_some_and(Value::is_object) {
+        payload.get("config").cloned().unwrap_or(Value::Null)
+    } else {
+        mcp_config_from_fields(payload)
+    };
+    let normalized = crate::engine::normalize_mcp_server(&raw)?;
+    let editing = payload.get("editing").and_then(Value::as_str).unwrap_or_default();
+    upsert_mcp_server(state, &normalized, Some(editing), true)?;
+    let name = normalized.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    state.modal_fields.remove("mcp.editing");
+    state.modal_fields.insert("mcp.name".into(), name);
+    state.modal_fields.insert("mcp.transport".into(), normalized.get("transport").and_then(Value::as_str).unwrap_or("stdio").to_string());
+    state.modal_fields.insert("mcp.command".into(), normalized.get("command").and_then(Value::as_str).unwrap_or_default().to_string());
+    state.modal_fields.insert("mcp.url".into(), normalized.get("url").and_then(Value::as_str).unwrap_or_default().to_string());
+    Ok(json!({ "ok": true, "saved": true, "config": normalized }))
+}
+
+async fn mcp_delete_flow(state: &mut WorkspaceSnapshot, payload: &Value) -> Result<Value, String> {
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return Err("MCP 服务器名称不能为空".into());
+    }
+    if let Some(servers) = state.snapshot.get_mut("mcpServers").and_then(Value::as_array_mut) {
+        servers.retain(|server| server.get("name").and_then(Value::as_str).map(str::trim) != Some(name.as_str()));
+    }
+    let was_connected = state.mcp_catalog.contains_key(&name);
+    if was_connected {
+        let _ = crate::engine::mcp_disconnect(&name).await;
+    }
+    state.mcp_catalog.remove(&name);
+    Ok(json!({ "ok": true, "deleted": true, "name": name }))
+}
+
+async fn mcp_connect_flow(state: &mut WorkspaceSnapshot, payload: &Value) -> Result<Value, String> {
+    let raw = mcp_config_for_connect(state, payload)?;
+    let normalized = crate::engine::normalize_mcp_server(&raw)?;
+    let connected = crate::engine::mcp_connect(&normalized)
+        .await
+        .map_err(|error| crate::engine::sanitize_message(&error))?;
+    upsert_mcp_server(state, &normalized, None, false)?;
+    let name = normalized.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    if payload.get("save").and_then(Value::as_bool) == Some(true) {
+        state.modal_fields.remove("mcp.editing");
+        state.modal_fields.insert("mcp.name".into(), name.clone());
+        state.modal_fields.insert("mcp.callServer".into(), name.clone());
+        state.modal_fields.insert("mcp.expanded".into(), name);
+    }
+    Ok(connected)
+}
+
 async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value) {
+    if kind == "clear-result" {
+        state.protocol_result = None;
+        return;
+    }
     let result: Result<Value, String> = match kind {
         "ws-connect" => crate::engine::ws_connect(payload).await,
         "ws-send" => {
@@ -1548,13 +1870,26 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
             Ok(json!({ "ok": true, "cleared": true }))
         }
         "tcp" => crate::engine::tcp_debug(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
-        "grpc-reflect" => {
-            let address = payload.get("address").and_then(Value::as_str).unwrap_or_default();
-            crate::engine::grpc_reflect(address, &BTreeMap::new(), payload.get("timeoutMs").and_then(Value::as_u64).or(Some(10_000)))
-                .await.map_err(|error| crate::engine::sanitize_message(&error))
-        }
+        "grpc-compile" => crate::engine::grpc_compile(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "grpc-reflect" => crate::engine::grpc_reflect(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
         "grpc-invoke" => crate::engine::grpc_invoke(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
-        "mcp-connect" => crate::engine::mcp_connect(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "grpc-stream-start" => crate::engine::grpc_stream_start(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "grpc-stream-send" => crate::engine::grpc_stream_send(payload).await.map_err(|error| crate::engine::sanitize_message(&error)),
+        "grpc-stream-close" => {
+            let session = payload.get("sessionId").and_then(Value::as_str).unwrap_or("grpc-stream");
+            crate::engine::grpc_stream_close(session).await.map_err(|error| crate::engine::sanitize_message(&error))
+        }
+        "grpc-stream-cancel" => {
+            let session = payload.get("sessionId").and_then(Value::as_str).unwrap_or("grpc-stream");
+            crate::engine::grpc_stream_cancel(session).await.map_err(|error| crate::engine::sanitize_message(&error))
+        }
+        "mcp-save" => mcp_save_flow(state, payload),
+        "mcp-form-cancel" => {
+            state.modal_fields.remove("mcp.editing");
+            Ok(json!({ "ok": true }))
+        }
+        "mcp-delete" => mcp_delete_flow(state, payload).await,
+        "mcp-connect" => mcp_connect_flow(state, payload).await,
         "mcp-call" => {
             let name = payload.get("name").and_then(Value::as_str).unwrap_or_default();
             let tool = payload.get("tool").and_then(Value::as_str).unwrap_or_default();
@@ -1595,12 +1930,14 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
         }
         other => Err(format!("未知协议操作: {other}")),
     };
-    match result {
+    match &result {
         Ok(value) => {
+            apply_protocol_success(state, kind, payload, value);
             state.protocol_result = Some(json!({ "ok": true, "kind": kind, "result": value }));
             push_log(state, format!("协议操作成功: {kind}"));
         }
         Err(error) => {
+            apply_protocol_failure(state, kind, payload, error);
             state.protocol_result = Some(json!({ "ok": false, "kind": kind, "error": error }));
             push_log(state, format!("协议操作失败: {kind} — {error}"));
             state.error = Some(format!("协议操作失败: {kind} — {error}"));
@@ -1610,8 +1947,70 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
     drain_events(state);
 }
 
+fn fold_grpc_event(state: &mut WorkspaceSnapshot, event: &Value) {
+    let kind = event.get("kind").and_then(Value::as_str).unwrap_or_default();
+    let mut stream = state
+        .grpc_stream
+        .clone()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "messages": [] }));
+    let Some(obj) = stream.as_object_mut() else { return };
+    match kind {
+        "open" => {
+            for key in ["sessionId", "methodPath"] {
+                if let Some(value) = event.get(key) {
+                    obj.insert(key.into(), value.clone());
+                }
+            }
+            obj.insert("clientStreaming".into(), event.get("clientStreaming").cloned().unwrap_or(json!(false)));
+            obj.insert("serverStreaming".into(), event.get("serverStreaming").cloned().unwrap_or(json!(false)));
+            obj.insert("status".into(), json!("open"));
+            if let Some(at) = event.get("atMs") {
+                obj.insert("openedAtMs".into(), at.clone());
+            }
+        }
+        "message" => {
+            let messages = obj.entry("messages").or_insert_with(|| json!([]));
+            if !messages.is_array() {
+                *messages = json!([]);
+            }
+            if let Some(list) = messages.as_array_mut() {
+                list.push(json!({
+                    "direction": event.get("direction").cloned().unwrap_or(json!("in")),
+                    "json": event.get("json").cloned().unwrap_or(Value::Null),
+                    "atMs": event.get("atMs").cloned().unwrap_or(json!(0)),
+                }));
+                if list.len() > 200 {
+                    let drop_count = list.len() - 200;
+                    list.drain(..drop_count);
+                }
+            }
+        }
+        "done" => {
+            obj.insert("status".into(), json!("closed"));
+            obj.insert("statusCode".into(), event.get("status").cloned().unwrap_or(json!(0)));
+            obj.insert("message".into(), event.get("message").cloned().unwrap_or(json!("")));
+            if let Some(at) = event.get("atMs") {
+                obj.insert("closedAtMs".into(), at.clone());
+            }
+        }
+        "error" => {
+            obj.insert("status".into(), json!("error"));
+            obj.insert("code".into(), event.get("code").cloned().unwrap_or(json!("")));
+            obj.insert("error".into(), event.get("message").cloned().unwrap_or(json!("")));
+        }
+        _ => {}
+    }
+    state.grpc_stream = Some(stream);
+}
+
 fn drain_events(state: &mut WorkspaceSnapshot) {
-    let events = crate::engine::drain_protocol_events();
+    let mut events = crate::engine::drain_protocol_events();
+    let grpc_events = crate::engine::drain_grpc_events();
+    for event in &grpc_events {
+        fold_grpc_event(state, event);
+    }
+    events.extend(grpc_events);
     if events.is_empty() {
         return;
     }
@@ -3628,13 +4027,94 @@ async fn apply_mock_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 state.error = Some("Mock 状态码必须在 100-599 之间".into());
                 return;
             }
+            if !crate::mock_tools::MOCK_SUPPORTED_METHODS.contains(&method.as_str()) {
+                state.error = Some(format!("Mock 规则方法无效: {method}"));
+                return;
+            }
+            if !path.starts_with('/') {
+                state.error = Some("Mock 规则路径必须以 / 开头".into());
+                return;
+            }
+            let delay_ms = payload.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
+            if delay_ms > 60_000 {
+                state.error = Some("Mock 延迟最多 60000 ms".into());
+                return;
+            }
+            let existing_rule = state
+                .snapshot
+                .get("mockRules")
+                .and_then(Value::as_array)
+                .and_then(|rules| {
+                    rules
+                        .iter()
+                        .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                })
+                .cloned();
+            let conditions = if let Some(items) = payload.get("conditions").and_then(Value::as_array) {
+                match crate::mock_tools::validate_conditions_array(items) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        state.error = Some(error);
+                        return;
+                    }
+                }
+            } else if let Some(text) = payload
+                .get("conditionsText")
+                .and_then(Value::as_str)
+                .or_else(|| payload.get("conditions").and_then(Value::as_str))
+            {
+                match crate::mock_tools::parse_condition_text(text) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        state.error = Some(error);
+                        return;
+                    }
+                }
+            } else {
+                existing_rule
+                    .as_ref()
+                    .and_then(|rule| rule.get("conditions"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let headers = if let Some(items) = payload.get("headers").and_then(Value::as_array) {
+                match crate::mock_tools::validate_headers_array(items) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        state.error = Some(error);
+                        return;
+                    }
+                }
+            } else if let Some(text) = payload
+                .get("headersText")
+                .and_then(Value::as_str)
+                .or_else(|| payload.get("headers").and_then(Value::as_str))
+            {
+                match crate::mock_tools::parse_headers_text(text) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        state.error = Some(error);
+                        return;
+                    }
+                }
+            } else {
+                existing_rule
+                    .as_ref()
+                    .and_then(|rule| rule.get("headers"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            };
             let rule = json!({
                 "id": id, "method": method, "path": path, "status": status,
                 "contentType": if str_at("contentType").is_empty() { "application/json".to_string() } else { str_at("contentType") },
                 "body": str_at("body"),
-                "delayMs": payload.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
+                "delayMs": delay_ms,
                 "description": str_at("description"),
                 "smart": payload.get("smart").and_then(Value::as_bool).unwrap_or(false),
+                "conditions": conditions,
+                "headers": headers,
             });
             if let Some(rules) = state.snapshot.get_mut("mockRules").and_then(Value::as_array_mut) {
                 if let Some(existing) = rules.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
@@ -5726,5 +6206,208 @@ mod visual_p1_tests {
         assert!(crate::ui::response::response_retry_visible(Some(&json!({ "status": 0 }))));
         assert!(!crate::ui::response::response_retry_visible(Some(&json!({ "status": 200 }))));
         assert!(!crate::ui::response::response_retry_visible(None));
+    }
+}
+
+#[cfg(test)]
+mod protocol_p1_tests {
+    use super::*;
+
+    #[test]
+    fn mock_rule_conditions_headers_validate_and_preserve_on_update() {
+        let mut state = WorkspaceSnapshot {
+            snapshot: json!({"mockRules": [], "collections": [], "environments": [], "settings": {}}),
+            ..Default::default()
+        };
+        smol::block_on(apply_mock_op(&mut state, &json!({
+            "op": "add-rule", "id": "r1", "method": "post", "path": "/users", "status": 201,
+            "delayMs": 50, "smart": true, "contentType": "application/json", "body": "{\"id\":1}",
+            "description": "创建用户",
+            "conditionsText": "query.userId eq 42\nheader X-Test contains hi there\ncookie.session exists",
+            "headersText": "X-Mock: yes\nSet-Cookie= sid=1",
+        })));
+        assert!(state.error.is_none(), "{:?}", state.error);
+        let rules = state.snapshot["mockRules"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rules.len(), 1);
+        let rule = &rules[0];
+        assert_eq!(rule["method"], "POST");
+        assert_eq!(rule["status"], 201);
+        assert_eq!(rule["smart"], true);
+        assert_eq!(rule["conditions"].as_array().map(Vec::len), Some(3));
+        assert_eq!(rule["conditions"][0]["source"], "query");
+        assert_eq!(rule["conditions"][0]["key"], "userId");
+        assert_eq!(rule["conditions"][0]["op"], "eq");
+        assert_eq!(rule["conditions"][0]["value"], "42");
+        assert_eq!(rule["conditions"][1]["source"], "header");
+        assert_eq!(rule["conditions"][1]["op"], "contains");
+        assert_eq!(rule["conditions"][1]["value"], "hi there");
+        assert_eq!(rule["conditions"][2]["source"], "cookie");
+        assert_eq!(rule["conditions"][2]["op"], "exists");
+        assert_eq!(rule["headers"].as_array().map(Vec::len), Some(2));
+        assert_eq!(rule["headers"][0]["key"], "X-Mock");
+        assert_eq!(rule["headers"][0]["value"], "yes");
+        assert_eq!(rule["headers"][1]["key"], "Set-Cookie");
+        assert_eq!(rule["headers"][1]["value"], "sid=1");
+        assert_eq!(crate::mock_tools::format_conditions_text(rule).lines().count(), 3);
+
+        smol::block_on(apply_mock_op(&mut state, &json!({
+            "op": "update-rule", "id": "r1", "method": "POST", "path": "/users", "status": 202,
+            "delayMs": 0, "smart": true, "description": "更新", "contentType": "application/json",
+            "body": "{\"ok\":true}",
+        })));
+        assert!(state.error.is_none(), "{:?}", state.error);
+        let updated = &state.snapshot["mockRules"][0];
+        assert_eq!(updated["status"], 202);
+        assert_eq!(updated["description"], "更新");
+        assert_eq!(updated["conditions"].as_array().map(Vec::len), Some(3));
+        assert_eq!(updated["headers"].as_array().map(Vec::len), Some(2));
+
+        smol::block_on(apply_mock_op(&mut state, &json!({
+            "op": "add-rule", "id": "r2", "method": "GET", "path": "/bad",
+            "conditionsText": "bogus.x eq 1",
+        })));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("条件")), "{:?}", state.error);
+        assert_eq!(state.snapshot["mockRules"].as_array().map(Vec::len), Some(1));
+
+        smol::block_on(apply_mock_op(&mut state, &json!({"op": "add-rule", "id": "r3", "method": "TRACE", "path": "/x"})));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("方法")));
+        smol::block_on(apply_mock_op(&mut state, &json!({"op": "add-rule", "id": "r4", "method": "GET", "path": "no-slash"})));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("路径")));
+        smol::block_on(apply_mock_op(&mut state, &json!({"op": "add-rule", "id": "r5", "method": "GET", "path": "/", "status": 700})));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("状态码")));
+        assert_eq!(state.snapshot["mockRules"].as_array().map(Vec::len), Some(1));
+
+        smol::block_on(apply_mock_op(&mut state, &json!({"op": "delete-rule", "id": "r1"})));
+        assert!(state.snapshot["mockRules"].as_array().is_some_and(Vec::is_empty));
+    }
+
+    #[test]
+    fn mcp_save_conflict_rename_and_catalog_state() {
+        let mut state = WorkspaceSnapshot {
+            snapshot: json!({}),
+            ..Default::default()
+        };
+        let first = mcp_save_flow(&mut state, &json!({
+            "op": "mcp-save", "editing": "", "name": " demo ", "transport": "stdio", "command": " npx ",
+            "args": "-y\n@modelcontextprotocol/server-filesystem\n/tmp",
+            "env": "A=1\nB=2", "url": "", "headers": "",
+        })).expect("save first");
+        assert_eq!(first["saved"], true);
+        assert_eq!(first["config"]["name"], "demo");
+        assert_eq!(first["config"]["command"], "npx");
+        assert_eq!(first["config"]["args"], json!(["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]));
+        assert_eq!(first["config"]["env"], json!({"A": "1", "B": "2"}));
+        assert_eq!(first["config"]["headers"], json!({}));
+        assert_eq!(state.modal_fields.get("mcp.name").map(String::as_str), Some("demo"));
+        assert_eq!(state.modal_fields.get("mcp.command").map(String::as_str), Some("npx"));
+        assert!(!state.modal_fields.contains_key("mcp.editing"));
+
+        let duplicate = mcp_save_flow(&mut state, &json!({
+            "op": "mcp-save", "editing": "", "name": "demo", "transport": "http",
+            "url": "http://127.0.0.1:9999/mcp", "headers": "Authorization: Bearer abc",
+        }));
+        assert!(duplicate.expect_err("duplicate must fail").contains("同名"));
+        assert_eq!(state.snapshot["mcpServers"].as_array().map(Vec::len), Some(1));
+
+        let renamed = mcp_save_flow(&mut state, &json!({
+            "op": "mcp-save", "editing": "demo", "name": "remote", "transport": "http",
+            "url": " http://127.0.0.1:9999/mcp ", "headers": "Authorization: Bearer abc\nX-Test=1",
+        })).expect("rename");
+        assert_eq!(renamed["config"]["name"], "remote");
+        assert_eq!(renamed["config"]["url"], "http://127.0.0.1:9999/mcp");
+        assert_eq!(renamed["config"]["headers"]["Authorization"], "Bearer abc");
+        assert_eq!(renamed["config"]["headers"]["X-Test"], "1");
+        let servers = state.snapshot["mcpServers"].as_array().cloned().unwrap_or_default();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["name"], "remote");
+
+        let second = mcp_save_flow(&mut state, &json!({
+            "op": "mcp-save", "editing": "", "name": "local", "transport": "stdio",
+            "command": "node", "args": "server.js",
+        })).expect("second");
+        assert_eq!(second["config"]["name"], "local");
+        let collision = mcp_save_flow(&mut state, &json!({
+            "op": "mcp-save", "editing": "local", "name": "remote", "transport": "stdio", "command": "node",
+        }));
+        assert!(collision.expect_err("rename collision").contains("同名"));
+        assert_eq!(state.snapshot["mcpServers"].as_array().map(Vec::len), Some(2));
+
+        assert!(mcp_save_flow(&mut state, &json!({"name": "x", "transport": "http", "url": "ftp://example.test"})).is_err());
+        assert!(mcp_save_flow(&mut state, &json!({"name": "x", "transport": "stdio", "command": "sh"})).is_err());
+        assert!(mcp_save_flow(&mut state, &json!({"name": "   ", "transport": "stdio", "command": "node"})).is_err());
+
+        apply_protocol_success(
+            &mut state,
+            "mcp-connect",
+            &json!({"name": "remote"}),
+            &json!({"serverInfo": "demo", "tools": [], "resources": [], "prompts": []}),
+        );
+        assert!(state.mcp_catalog.contains_key("remote"));
+        apply_protocol_success(&mut state, "mcp-disconnect", &json!({"name": "remote"}), &json!({"ok": true}));
+        assert!(!state.mcp_catalog.contains_key("remote"));
+        let deleted = smol::block_on(mcp_delete_flow(&mut state, &json!({"name": "remote"})));
+        assert_eq!(deleted.expect("delete")["deleted"], true);
+        assert_eq!(state.snapshot["mcpServers"].as_array().map(Vec::len), Some(1));
+        assert!(smol::block_on(mcp_delete_flow(&mut state, &json!({"name": ""}))).is_err());
+    }
+
+    #[test]
+    fn grpc_stream_events_fold_into_timeline_and_session_state() {
+        let mut state = WorkspaceSnapshot::default();
+        apply_protocol_success(&mut state, "grpc-reflect", &json!({}), &json!({"services": [{"name": "demo.Echo"}]}));
+        assert_eq!(state.grpc_schema.as_ref().unwrap()["services"][0]["name"], "demo.Echo");
+        apply_protocol_success(&mut state, "grpc-stream-start", &json!({"sessionId": "s1"}), &json!({"sessionId": "s1"}));
+        let stream = state.grpc_stream.as_ref().expect("stream");
+        assert_eq!(stream["sessionId"], "s1");
+        assert_eq!(stream["status"], "starting");
+
+        fold_grpc_event(&mut state, &json!({
+            "kind": "open", "sessionId": "s1", "methodPath": "/demo.Echo/Watch",
+            "clientStreaming": false, "serverStreaming": true, "atMs": 100,
+        }));
+        let stream = state.grpc_stream.as_ref().expect("stream");
+        assert_eq!(stream["status"], "open");
+        assert_eq!(stream["methodPath"], "/demo.Echo/Watch");
+        assert_eq!(stream["serverStreaming"], true);
+        assert_eq!(stream["openedAtMs"], 100);
+
+        fold_grpc_event(&mut state, &json!({
+            "kind": "message", "direction": "in", "json": {"event": "tick"}, "atMs": 110,
+        }));
+        fold_grpc_event(&mut state, &json!({
+            "kind": "message", "direction": "out", "json": {"ack": true}, "atMs": 115,
+        }));
+        let messages = state.grpc_stream.as_ref().unwrap()["messages"].as_array().cloned().unwrap_or_default();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["direction"], "in");
+        assert_eq!(messages[0]["json"]["event"], "tick");
+        assert_eq!(messages[0]["atMs"], 110);
+        assert_eq!(messages[1]["direction"], "out");
+
+        fold_grpc_event(&mut state, &json!({"kind": "done", "status": 0, "message": "", "atMs": 120}));
+        let stream = state.grpc_stream.as_ref().unwrap();
+        assert_eq!(stream["status"], "closed");
+        assert_eq!(stream["statusCode"], 0);
+        assert_eq!(stream["closedAtMs"], 120);
+        assert_eq!(stream["messages"].as_array().map(Vec::len), Some(2));
+
+        fold_grpc_event(&mut state, &json!({"kind": "error", "code": "UNAVAILABLE", "message": "gone"}));
+        let stream = state.grpc_stream.as_ref().unwrap();
+        assert_eq!(stream["status"], "error");
+        assert_eq!(stream["code"], "UNAVAILABLE");
+        assert_eq!(stream["error"], "gone");
+
+        apply_protocol_success(&mut state, "grpc-stream-start", &json!({"sessionId": "s2"}), &json!({"sessionId": "s2"}));
+        apply_protocol_success(&mut state, "grpc-stream-close", &json!({"sessionId": "s2"}), &json!({"ok": true}));
+        assert_eq!(state.grpc_stream.as_ref().unwrap()["halfClosed"], true);
+        apply_protocol_success(&mut state, "grpc-stream-cancel", &json!({"sessionId": "s2"}), &json!({"ok": true}));
+        assert_eq!(state.grpc_stream.as_ref().unwrap()["status"], "closed");
+        assert_eq!(state.grpc_stream.as_ref().unwrap()["canceled"], true);
+
+        apply_protocol_failure(&mut state, "grpc-stream-start", &json!({"sessionId": "s3"}), "连接失败");
+        let failed = state.grpc_stream.as_ref().unwrap();
+        assert_eq!(failed["sessionId"], "s3");
+        assert_eq!(failed["status"], "error");
+        assert_eq!(failed["error"], "连接失败");
     }
 }

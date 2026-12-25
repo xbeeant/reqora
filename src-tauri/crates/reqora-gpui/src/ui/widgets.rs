@@ -447,8 +447,11 @@ pub fn modal_field(cx: &Cx<'_>, key: &str, title: &str, placeholder: &str, heigh
 pub fn is_textarea_key(key: &str) -> bool {
     matches!(key,
         "import.text" | "env.import.text" | "curl.text" | "bulk.text" | "ai.prompt"
-        | "mock.rule.body" | "model.gen.sample" | "doc.create.body" | "step.dbSql"
-        | "proto.tcp.payload" | "grpc.message" | "mcp.args"
+        | "mock.rule.body" | "mock.rule.conditionsText" | "mock.rule.headersText"
+        | "model.gen.sample" | "doc.create.body" | "step.dbSql"
+        | "proto.tcp.payload" | "grpc.message" | "grpc.files" | "grpc.headers"
+        | "grpc.caPem" | "grpc.streamMessage" | "mcp.argsText" | "mcp.envText"
+        | "mcp.headersText" | "mcp.args"
     )
 }
 
