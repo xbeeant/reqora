@@ -916,7 +916,7 @@ fn check_external_changes(state: &mut WorkspaceSnapshot) {
                 if has_pending_edits(state) {
                     return;
                 }
-                let rev = read_workspace_rev().or(disk_rev).unwrap_or(baseline);
+                let rev = disk_rev.unwrap_or(baseline);
                 apply_external_reload(state, snapshot, rev);
             }
         }
@@ -4418,11 +4418,12 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
         Ok(switched) => {
             apply_project_state(state);
             if switched {
+                let baseline_rev = read_workspace_rev();
                 match crate::engine::load_workspace() {
                     Ok(snapshot) => {
                         state.snapshot = snapshot;
                         state.disk_base = Some(state.snapshot.clone());
-                        state.workspace_rev = read_workspace_rev();
+                        state.workspace_rev = baseline_rev;
                         state.tabs.clear();
                         state.tab_drafts.clear();
                         state.active_tab = None;
@@ -5040,6 +5041,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             persist = false;
             state.modal_fields.remove("tab.rename");
             state.renaming_tab = None;
+            let baseline_rev = read_workspace_rev();
             match crate::engine::load_workspace() {
                 Ok(snapshot) => {
                     state.snapshot = snapshot;
@@ -5063,7 +5065,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     ensure_arrays(&mut state.snapshot);
                 }
             }
-            state.workspace_rev = if state.load_error.is_none() { read_workspace_rev() } else { None };
+            state.workspace_rev = if state.load_error.is_none() { baseline_rev } else { None };
             state.loading = false;
             apply_project_state(&mut state);
             state.history_stats = crate::engine::history_stats().ok();
@@ -5707,12 +5709,14 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                         }
                     }
                 }
-                "remote" => match crate::engine::load_workspace() {
+                "remote" => {
+                    let baseline_rev = read_workspace_rev();
+                    match crate::engine::load_workspace() {
                     Ok(snapshot) => {
                         state.snapshot = snapshot;
                         ensure_arrays(&mut state.snapshot);
                         state.disk_base = Some(state.snapshot.clone());
-                        state.workspace_rev = read_workspace_rev();
+                        state.workspace_rev = baseline_rev;
                         recompute_preview(&mut state);
                         state_toast_and_log(&mut state, "ok", "已采用外部版本");
                     }
@@ -5720,7 +5724,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                         let message = crate::redact::redact_free_text(&error);
                         state.error = Some(message);
                     }
-                },
+                }}
                 other => state_toast_and_log(&mut state, "ok", format!("冲突已按 {other} 处理")),
             }
         }
