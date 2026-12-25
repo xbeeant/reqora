@@ -7309,6 +7309,7 @@ dependencies = [
  "regex",
  "reqora",
  "reqora-core",
+ "rfd",
  "serde",
  "serde_json",
  "smol",

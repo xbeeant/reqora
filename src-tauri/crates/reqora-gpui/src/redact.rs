@@ -15,6 +15,12 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("redact regex"))
 }
 
+/// Whether a field/key name conventionally carries a credential
+/// (shared by snapshot redaction and credential restore).
+pub fn is_sensitive_name(name: &str) -> bool {
+    sensitive_name().is_match(name)
+}
+
 fn sensitive_name() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     regex(&R, r"(?i)(authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|token|secret|password|passwd|pwd|credential|private[_-]?key|client[_-]?secret|access[_-]?key|session[_-]?id)")

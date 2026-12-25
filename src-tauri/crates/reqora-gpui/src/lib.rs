@@ -7,5 +7,6 @@ pub mod ui;
 pub mod theme;
 pub mod workspace;
 pub mod engine;
+pub mod git_native;
 pub mod i18n;
 pub mod redact;

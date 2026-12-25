@@ -12,6 +12,7 @@ reqora-core = { path = "../reqora-core" }
 tokio = { workspace = true }
 smol = "2"
 regex = "1"
+rfd = "0.15"
 reqora = { path = "../.." }
 tauri = { version = "2", features = [] }
 
