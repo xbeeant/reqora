@@ -190,23 +190,22 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         .border_b_1().border_color(p.border).bg(p.surface);
     for tab in EditorTab::ALL {
         let active = cx.editor_tab == tab;
-        let cell = div().h_full().flex().items_center().gap(px(5.)).px(px(11.))
-            .border_b(if active { px(2.) } else { px(0.) })
-            .border_color(if active { p.brand[5] } else { p.border })
-            .child(label(tab.label(), 11., if active { p.brand[6] } else { p.ink_soft }));
+        let cell = div().h_full().flex().items_center().gap(px(5.)).px(px(10.))
+            .border_b_2().border_color(if active { p.brand[5] } else { gpui_kit::rgba(0x00000000) })
+            .child(label(tab.label(), 11., if active { p.brand[6] } else { p.ink_faint }));
         cfg = cfg.child(clickable(cx, cell, move || Intent::SetEditorTab(tab)));
     }
     cfg = cfg.child(div().ml_auto().flex().items_center().gap(px(6.)).pr(px(8.))
-        .child(label(format!("{} · {}", protocol.to_uppercase(), method), 10., p.ink_faint)));
+        .child(label(format!("TLS · {}s", cx.snap.snapshot.get("settings").and_then(Value::as_object).and_then(|s| s.get("timeoutSecs")).and_then(Value::as_u64).unwrap_or(30)), 10., p.ink_faint)));
 
     let send_id = if cx.snap.is_sending { "editor-cancel" } else { "editor-send" };
     let send_button = if cx.snap.is_sending {
         danger_button(cx, send_id, "取消发送", || Intent::CancelSend(String::new()))
     } else {
-        primary_button(cx, send_id, "发送 ⌘↩", || Intent::SendCurrent)
+        primary_button(cx, send_id, "发送", || Intent::SendCurrent)
     };
     let download_button = button(cx, "editor-send-download", "发送并下载", || Intent::SendCurrentDownload);
-    let save_button = button(cx, "editor-save", if frozen { "只读冻结" } else { "保存 ⌘S" }, || Intent::SaveRequest);
+    let save_button = button(cx, "editor-save", if frozen { "只读冻结" } else { "保存" }, || Intent::SaveRequest);
     let curl_button = button(cx, "editor-import-curl", "导入 cURL", || Intent::OpenModal("curl-current".into()));
 
     // Resolved URL bar: environment switcher, resolved preview, missing vars.

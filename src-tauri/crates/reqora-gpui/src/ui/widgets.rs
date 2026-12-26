@@ -17,6 +17,31 @@ use crate::theme::{Palette, ThemeMode, palette};
 
 use super::Cx;
 
+use std::cell::Cell;
+
+thread_local! {
+    static LABEL_SEQ: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Reset the per-frame label id sequence at the start of each render pass.
+pub fn reset_label_ids() {
+    LABEL_SEQ.with(|seq| seq.set(0));
+}
+
+/// GPUI identifies a11y nodes by their element-id path. `Label::new` defaults
+/// to a code-location id, so every label built through these helpers would
+/// share one id and trip the debug duplicate-node assertion as soon as two
+/// labels sit under the same parent. A render-order sequence keeps each id
+/// unique and stable across frames.
+fn next_label_id() -> ElementId {
+    let seq = LABEL_SEQ.with(|seq| {
+        let value = seq.get();
+        seq.set(value + 1);
+        value
+    });
+    ElementId::NamedInteger("reqora-label".into(), seq)
+}
+
 // ---------------------------------------------------------------------------
 // Visual tokens mirrored from Web `src/index.css`
 // ---------------------------------------------------------------------------
@@ -61,9 +86,12 @@ pub fn focus_visible(element: Div, p: &Palette) -> Div {
 /// Reqora `BrandMark` from `src/components/BrandMark.tsx`: a request going
 /// out and a response coming back, on the `#0B84FF` rounded square.
 pub fn brand_mark(size: f32) -> Div {
-    const BRAND_SVG: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#0B84FF"/><path d="M17 25h21" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/><path d="M34 19.5l6.5 5.5-6.5 5.5" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M47 39H26" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" opacity="0.72"/><path d="M30 33.5L23.5 39l6.5 5.5" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/></svg>"##.as_bytes();
-    div().w(px(size)).h(px(size))
-        .child(gpui_kit::svg().data(BRAND_SVG).w(px(size)).h(px(size)))
+    // GPUI paints an SVG as an alpha mask tinted by `text_color`, so the blue
+    // tile is a rounded div and only the arrow strokes live in the SVG.
+    const BRAND_ARROWS_SVG: &[u8] = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M17 25h21" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round"/><path d="M34 19.5l6.5 5.5-6.5 5.5" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M47 39H26" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" opacity="0.72"/><path d="M30 33.5L23.5 39l6.5 5.5" fill="none" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/></svg>"##.as_bytes();
+    div().w(px(size)).h(px(size)).rounded(px(size * 0.25)).overflow_hidden()
+        .bg(gpui_kit::rgb(0x0B84FF))
+        .child(gpui_kit::svg().data(BRAND_ARROWS_SVG).w(px(size)).h(px(size)).text_color(gpui_kit::rgb(0xFFFFFF)))
 }
 
 /// `--wb-shadow`: two-layer elevation used for cards, popovers and toasts.
@@ -124,16 +152,53 @@ pub fn entrance_animation(element: Div, id: &'static str) -> AnyElement {
     ).into_any_element()
 }
 
-/// Custom thin scrollbars matching `.scrollbar-thin` in Web `index.css`.
+/// Align gpui-component's built-in controls (buttons, inputs) and scrollbars
+/// with Web `src/index.css` tokens for the active theme mode.
 pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
+    use gpui_kit::component::ThemeMode as ComponentMode;
     let p = palette(mode);
     let scroll: gpui_kit::Hsla = p.scroll.into();
     let hover: gpui_kit::Hsla = p.brand[4].into();
+    let primary: gpui_kit::Hsla = p.brand[6].into();
+    // Web `--wb-brand-600` with white hover/active overlays (alpha 0.25 / 0.55).
+    // Keeping derived hover shades lighter preserves white button text contrast.
+    let white_overlay = gpui_kit::hsla(0., 0., 1., 0.25);
+    let primary_hover = primary.blend(white_overlay);
+    let primary_active = primary.blend(gpui_kit::hsla(0., 0., 1., 0.55));
+    let danger: gpui_kit::Hsla = p.danger.into();
+    let secondary: gpui_kit::Hsla = p.surface.into();
+    let secondary_hover: gpui_kit::Hsla = p.hover.into();
+    let secondary_foreground: gpui_kit::Hsla = p.ink_soft.into();
+    let foreground: gpui_kit::Hsla = p.ink.into();
+    let white: gpui_kit::Hsla = gpui_kit::rgb(0xFFFFFF).into();
+    let border: gpui_kit::Hsla = p.border.into();
+    let input: gpui_kit::Hsla = p.surface_muted.into();
+    let component_mode = match mode {
+        ThemeMode::Light => ComponentMode::Light,
+        ThemeMode::Dark => ComponentMode::Dark,
+    };
+    gpui_kit::component::Theme::change(component_mode, None, cx);
     gpui_kit::component::Theme::update(cx, |theme| {
+        theme.radius = px(7.);
         theme.colors.scrollbar = gpui_kit::transparent_black();
         theme.colors.scrollbar_thumb = scroll;
         theme.colors.scrollbar_thumb_hover = hover;
         theme.scrollbar_mode = gpui_kit::base::ScrollbarMode::Hover;
+        theme.colors.button_primary = primary;
+        theme.colors.button_primary_hover = primary_hover;
+        theme.colors.button_primary_active = primary_active;
+        theme.colors.button_primary_foreground = white;
+        theme.colors.button_danger = danger;
+        theme.colors.button_danger_hover = danger;
+        theme.colors.button_danger_active = danger;
+        theme.colors.button_danger_foreground = white;
+        theme.colors.button_secondary = secondary;
+        theme.colors.button_secondary_hover = secondary_hover;
+        theme.colors.button_secondary_active = secondary_hover;
+        theme.colors.button_secondary_foreground = secondary_foreground;
+        theme.colors.foreground = foreground;
+        theme.colors.border = border;
+        theme.colors.input = input;
     });
 }
 
@@ -153,6 +218,7 @@ pub fn raw_label(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba
     let raw: SharedString = data_text(&text.into()).into();
     div().child(
         gpui_kit::component::label::Label::new(raw)
+            .id(next_label_id())
             .text_size(px(size))
             .text_color(color),
     )
@@ -162,6 +228,7 @@ pub fn raw_mono(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba)
     let raw: SharedString = data_text(&text.into()).into();
     div().font_family("Menlo").child(
         gpui_kit::component::label::Label::new(raw)
+            .id(next_label_id())
             .text_size(px(size))
             .text_color(color),
     )
@@ -171,6 +238,7 @@ pub fn raw_wrap(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba)
     let raw: SharedString = data_text(&text.into()).into();
     div().child(
         gpui_kit::component::label::Label::new(raw)
+            .id(next_label_id())
             .text_size(px(size))
             .text_color(color),
     )

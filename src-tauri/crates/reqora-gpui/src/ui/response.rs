@@ -112,8 +112,8 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
 pub fn response_tab_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let Some(resp) = response(cx) else {
-        return div().flex_1().min_h(px(0.)).bg(p.code_bg)
-            .child(empty_state("尚未发送请求", "点击「发送 ⌘↩」后将在此查看响应；支持 ⌘Enter 快捷发送", cx.mode));
+        return div().flex_1().min_h(px(0.)).bg(p.surface)
+            .child(empty_state("还没有响应", "填写 URL 点击「发送」，响应体、状态码、脚本日志与断言结果会出现在这里。", cx.mode));
     };
     match cx.response_tab {
         ResponseTab::Body => body_tab(cx, resp),

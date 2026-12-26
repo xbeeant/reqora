@@ -72,10 +72,10 @@ impl DetailTab {
             Self::Docs => "文档",
             Self::Edit => "编辑",
             Self::Debug => "调试",
-            Self::History => "运行历史",
-            Self::Revisions => "修订",
+            Self::History => "历史",
+            Self::Revisions => "版本",
             Self::Benchmark => "压测",
-            Self::Cases => "用例",
+            Self::Cases => "测试用例",
             Self::Mock => "Mock",
         }
     }
@@ -106,13 +106,13 @@ impl EditorTab {    pub fn as_str(self) -> &'static str {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Params => "请求参数",
-            Self::Headers => "请求头",
-            Self::Body => "请求体",
-            Self::Auth => "鉴权",
-            Self::Scripts => "脚本",
-            Self::Assertions => "断言",
-            Self::Settings => "设置",
+            Self::Params => "Params",
+            Self::Headers => "Headers",
+            Self::Body => "Body",
+            Self::Auth => "Auth",
+            Self::Scripts => "Pre-request Script",
+            Self::Assertions => "Tests / 后置脚本",
+            Self::Settings => "Settings",
         }
     }
 }
@@ -149,9 +149,9 @@ impl ResponseTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Body => "Body",
-            Self::Sse => "SSE",
-            Self::Timing => "Timing",
-            Self::Raw => "Raw",
+            Self::Sse => "SSE / 时间线",
+            Self::Timing => "耗时",
+            Self::Raw => "原始报文",
             Self::Headers => "Headers",
             Self::Cookies => "Cookies",
             Self::Tests => "Tests",

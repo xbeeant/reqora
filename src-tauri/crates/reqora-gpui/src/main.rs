@@ -20,7 +20,7 @@ fn main() {
         }
     };
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             reqora_gpui::ui::widgets::apply_scrollbar_theme(cx, reqora_gpui::theme::ThemeMode::Light);

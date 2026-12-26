@@ -19,31 +19,30 @@ use super::widgets::{
 pub fn rail(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let views = [
-        (SideView::Apis, IconName::Braces, "apis", "接口视图"),
-        (SideView::Cases, IconName::ListChecks, "cases", "测试用例"),
-        (SideView::Scenarios, IconName::Workflow, "scenarios", "测试场景"),
-        (SideView::Suites, IconName::Boxes, "suites", "测试套件"),
-        (SideView::Models, IconName::Database, "models", "数据模型"),
-        (SideView::Docs, IconName::FileText, "docs", "文档"),
-        (SideView::History, IconName::Clock, "history", "运行历史"),
+        (SideView::Apis, IconName::Boxes, "apis", "core.view.apis"),
+        (SideView::Cases, IconName::TestTube, "cases", "core.view.cases"),
+        (SideView::Scenarios, IconName::ListChecks, "scenarios", "core.view.scenarios"),
+        (SideView::Suites, IconName::Workflow, "suites", "测试套件"),
+        (SideView::Models, IconName::Component, "models", "core.view.models"),
+        (SideView::Docs, IconName::FileText, "docs", "core.view.docs"),
+        (SideView::History, IconName::Clock, "history", "core.view.history"),
     ];
-    let mut col = div().w(px(46.)).flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
-        .py(px(10.)).border_r_1().border_color(p.border).bg(p.surface_muted);
+    let mut col = div().w(px(44.)).flex_shrink_0().flex().flex_col().items_center().gap(px(2.))
+        .py(px(12.)).border_r_1().border_color(p.border).bg(p.surface_muted);
     for (item, symbol, key, tip) in views {
         let active = cx.view == item;
-        let cell = div().w(px(34.)).h(px(34.)).rounded(px(8.))
-            .border_1().border_color(if active { p.brand[3] } else { p.surface_muted })
+        let cell = div().w(px(32.)).h(px(32.)).rounded(px(8.))
             .bg(if active { p.brand[0] } else { p.surface_muted })
             .flex().items_center().justify_center()
-            .child(icon(symbol, 15., if active { p.brand[6] } else { p.ink_faint }));
+            .child(icon(symbol, 17., if active { p.brand[6] } else { p.ink_faint }));
         col = col.child(clickable_tip(cx, cell, format!("rail-{key}"), tip, move || Intent::SetView(item)));
     }
-    let theme = div().w(px(34.)).h(px(34.)).rounded(px(8.)).flex().items_center().justify_center()
-        .child(icon(if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, 14., p.ink_faint));
-    let about = div().w(px(34.)).h(px(34.)).rounded(px(8.)).flex().items_center().justify_center()
-        .child(icon(IconName::Info, 14., p.ink_faint));
-    let settings = div().w(px(34.)).h(px(34.)).rounded(px(8.)).flex().items_center().justify_center()
-        .child(icon(IconName::Settings, 14., p.ink_faint));
+    let theme = div().w(px(32.)).h(px(32.)).rounded(px(8.)).flex().items_center().justify_center()
+        .child(icon(if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, 17., p.ink_faint));
+    let about = div().w(px(32.)).h(px(32.)).rounded(px(8.)).flex().items_center().justify_center()
+        .child(icon(IconName::Info, 17., p.ink_faint));
+    let settings = div().w(px(32.)).h(px(32.)).rounded(px(8.)).flex().items_center().justify_center()
+        .child(icon(IconName::Settings2, 17., p.ink_faint));
     let theme_tip = if cx.mode == ThemeMode::Dark { "切换浅色模式" } else { "切换深色模式" };
     col.child(div().mt_auto().flex().flex_col().items_center().gap(px(4.))
         .child(clickable_tip(cx, theme, "rail-theme", theme_tip, || Intent::ToggleTheme))
