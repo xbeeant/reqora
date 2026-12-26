@@ -295,7 +295,7 @@ fn default_draft(id: &str, name: &str, method: &str) -> Value {
     })
 }
 
-fn draft_from_request(request: &Value) -> Value {
+pub(crate) fn draft_from_request(request: &Value) -> Value {
     let mut draft = default_draft(
         request.get("id").and_then(Value::as_str).unwrap_or_default(),
         request.get("name").and_then(Value::as_str).unwrap_or("未命名请求"),
@@ -303,9 +303,10 @@ fn draft_from_request(request: &Value) -> Value {
     );
     if let Some(target) = draft.as_object_mut() {
         for key in [
-            "url", "folder", "protocol", "httpVersion", "headers", "query", "body", "auth",
+            "url", "folder", "protocol", "httpVersion", "headers", "query", "pathVariables", "body", "auth",
             "assertions", "preScript", "postScript", "variables", "grpc", "mqtt", "soap",
-            "timeoutSecs", "followRedirects", "verifyTls", "proxyUrl", "useCookies",
+            "timeoutSecs", "followRedirects", "verifyTls", "proxyUrl", "useCookies", "stream",
+            "doc", "updatedAt", "contentUpdatedAt", "description",
         ] {
             if let Some(value) = request.get(key) {
                 target.insert(key.into(), value.clone());
@@ -1420,10 +1421,27 @@ fn draft_items_equal(a: &Value, b: &Value) -> bool {
         let mut value = value.clone();
         if let Some(obj) = value.as_object_mut() {
             obj.remove("updatedAt");
+            obj.remove("contentUpdatedAt");
         }
         value
     };
     strip(a) == strip(b)
+}
+
+/// Interface content (everything except documentation/metadata/identity) —
+/// used to stamp `contentUpdatedAt`, which drives case staleness. Web
+/// `contentUpdatedAt` is bumped only by request-definition edits: renames,
+/// folders and documentation edits never mark cases stale.
+fn request_content_face(value: &Value) -> Value {
+    let mut face = value.clone();
+    if let Some(obj) = face.as_object_mut() {
+        for key in [
+            "updatedAt", "contentUpdatedAt", "doc", "folder", "name", "description", "createdAt",
+        ] {
+            obj.remove(key);
+        }
+    }
+    face
 }
 
 /// Write the active draft back into `snapshot.collections` so autosave
@@ -1443,11 +1461,17 @@ fn sync_draft_to_snapshot(state: &mut WorkspaceSnapshot, record_revision: bool) 
         'outer: for collection in collections.iter_mut() {
             if let Some(items) = collection.get_mut("items").and_then(Value::as_array_mut)
                 && let Some(existing) = items.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                    let content_changed = request_content_face(existing) != request_content_face(&item);
                     if let (Some(target), Some(prev)) = (item.as_object_mut(), existing.as_object()) {
                         for key in ["doc", "folder"] {
                             if let Some(value) = prev.get(key) {
                                 target.entry(key).or_insert_with(|| value.clone());
                             }
+                        }
+                        if content_changed {
+                            target.insert("contentUpdatedAt".into(), json!(now_ms()));
+                        } else if let Some(stamp) = prev.get("contentUpdatedAt") {
+                            target.insert("contentUpdatedAt".into(), stamp.clone());
                         }
                     }
                     if draft_items_equal(existing, &item) {
@@ -1627,6 +1651,7 @@ fn item_from_draft(draft: &Value, id: &str) -> Value {
         obj.entry("method").or_insert_with(|| json!("GET"));
         obj.entry("url").or_insert_with(|| json!(""));
         obj.remove("updatedAt");
+        obj.remove("contentUpdatedAt");
     }
     item
 }
@@ -1794,11 +1819,17 @@ fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> 
                     let old = existing.clone();
                     old_revision = Some(old.clone());
                     // Preserve documentation-only keys to avoid data loss.
+                    let content_changed = request_content_face(&old) != request_content_face(&item);
                     if let (Some(target), Some(prev)) = (item.as_object_mut(), old.as_object()) {
                         for key in ["doc", "folder"] {
                             if let Some(value) = prev.get(key) {
                                 target.entry(key).or_insert_with(|| value.clone());
                             }
+                        }
+                        if content_changed {
+                            target.insert("contentUpdatedAt".into(), json!(now_ms()));
+                        } else if let Some(stamp) = prev.get("contentUpdatedAt") {
+                            target.insert("contentUpdatedAt".into(), stamp.clone());
                         }
                     }
                     *existing = item.clone();
@@ -1811,6 +1842,9 @@ fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> 
         && !draft_items_equal(&old, &item) {
             push_revision(state, &id, &old);
         }
+    if !found && item.get("contentUpdatedAt").is_none() {
+        item["contentUpdatedAt"] = json!(now_ms());
+    }
     if !found
         && let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
             if collections.is_empty() {
@@ -2101,27 +2135,41 @@ fn record_history(
     }
 }
 
-fn collection_auth_for_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value {
+pub(crate) fn collection_auth_for_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value {
     let auth_type = draft.get("auth").and_then(|a| a.get("type")).and_then(Value::as_str).unwrap_or("none");
-    if auth_type != "none" && auth_type != "inherit" {
+    if auth_type != "inherit" {
         return draft.clone();
     }
     let id = draft.get("id").and_then(Value::as_str).unwrap_or_default();
     let snap = &state.snapshot;
-    let inherited = snap.get("collections").and_then(Value::as_array).and_then(|cols| {
-        cols.iter().find(|col| {
-            col.get("items").and_then(Value::as_array).map(|items| {
-                items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-            }).unwrap_or(false)
-        }).and_then(|col| col.get("auth")).cloned()
+    // Cases keep a copy of the interface request with a fresh id; map the copy
+    // back to its interface id through the case list (Web `caseOwnerRequestId`).
+    let owner_id = snap.get("cases").and_then(Value::as_array).and_then(|cases| {
+        cases.iter().find(|case| {
+            case.get("request").and_then(|request| request.get("id")).and_then(Value::as_str) == Some(id)
+        }).and_then(|case| case.get("requestId")).and_then(Value::as_str).map(str::to_string)
     });
+    let collection_for = |request_id: &str| -> Option<Value> {
+        snap.get("collections").and_then(Value::as_array).and_then(|cols| {
+            cols.iter().find(|col| {
+                col.get("items").and_then(Value::as_array).map(|items| {
+                    items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(request_id))
+                }).unwrap_or(false)
+            }).and_then(|col| col.get("auth")).cloned()
+        })
+    };
+    let inherited = collection_for(id).or_else(|| owner_id.as_deref().and_then(collection_for));
     match inherited {
-        Some(auth) if auth_type == "inherit" => {
+        Some(auth) if auth.get("type").and_then(Value::as_str) != Some("inherit") => {
             let mut next = draft.clone();
             next["auth"] = auth;
             next
         }
-        _ => draft.clone(),
+        _ => {
+            let mut next = draft.clone();
+            next["auth"] = json!({ "type": "none" });
+            next
+        }
     }
 }
 
@@ -4081,42 +4129,418 @@ fn apply_doc_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     }
 }
 
+fn unique_dom_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{}-{seq}", now_ms())
+}
+
+fn case_index_of(state: &WorkspaceSnapshot, id: &str) -> Option<usize> {
+    state.snapshot.get("cases").and_then(Value::as_array)
+        .and_then(|cases| cases.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(id)))
+}
+
+fn case_snapshot(state: &WorkspaceSnapshot, id: &str) -> Option<Value> {
+    state.snapshot.get("cases").and_then(Value::as_array)
+        .and_then(|cases| cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id)).cloned())
+}
+
+fn open_case_tab(state: &mut WorkspaceSnapshot, case_id: &str) {
+    let Some(case) = case_snapshot(state, case_id) else { return; };
+    let tab_id = format!("case:{case_id}");
+    let name = case.get("name").and_then(Value::as_str).unwrap_or("用例").to_string();
+    let request = case.get("request").cloned().unwrap_or_else(|| default_draft("", "用例", "GET"));
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+    state.selected_case = Some(case_id.to_string());
+    if let Some(index) = state.tabs.iter().position(|tab| tab.id == tab_id) {
+        stash_active_draft(state);
+        let draft = state.tab_drafts.get(&tab_id).cloned().unwrap_or_else(|| draft_from_request(&request));
+        state.active_tab = Some(tab_id.clone());
+        state.draft = draft;
+        let tab = &mut state.tabs[index];
+        tab.name = name;
+        tab.method = method;
+        tab.frozen = false;
+        recompute_preview(state);
+    } else {
+        open_new_tab(state, tab_id, "case", &name, &method, draft_from_request(&request), false);
+        if let Some(tab) = state.tabs.last_mut() {
+            tab.frozen = false;
+        }
+    }
+    state.view = "cases".into();
+}
+
+/// Persist a request documentation object into the collection item (and any
+/// open draft) without bumping `updatedAt`/`contentUpdatedAt`, so doc edits
+/// never mark cases stale (Web `updateDoc` / `patchDoc`).
+fn persist_doc_for_request(state: &mut WorkspaceSnapshot, request_id: &str, doc: &Value) {
+    if request_id.is_empty() {
+        return;
+    }
+    ensure_arrays(&mut state.snapshot);
+    if let Some(collections) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+        'outer: for collection in collections.iter_mut() {
+            if let Some(items) = collection.get_mut("items").and_then(Value::as_array_mut)
+                && let Some(item) = items.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(request_id)) {
+                    item["doc"] = doc.clone();
+                    break 'outer;
+                }
+        }
+    }
+    for draft in state.tab_drafts.values_mut() {
+        if draft.get("id").and_then(Value::as_str) == Some(request_id) {
+            draft["doc"] = doc.clone();
+        }
+    }
+    if state.draft.get("id").and_then(Value::as_str) == Some(request_id) {
+        state.draft["doc"] = doc.clone();
+        if let Some(active) = state.active_tab.clone() {
+            state.tab_drafts.insert(active, state.draft.clone());
+        }
+    }
+}
+
+fn update_doc_state(state: &mut WorkspaceSnapshot, doc: Value) {
+    let id = state.draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    state.draft["doc"] = doc.clone();
+    if let Some(active) = state.active_tab.clone() {
+        state.tab_drafts.insert(active, state.draft.clone());
+    }
+    persist_doc_for_request(state, &id, &doc);
+}
+
+fn patch_doc_responses(state: &mut WorkspaceSnapshot, update: impl FnOnce(&mut Vec<Value>)) {
+    let mut doc = crate::ui::doc_model::doc_of(&state.draft);
+    let mut responses = doc.get("responses").and_then(Value::as_array).cloned().unwrap_or_default();
+    update(&mut responses);
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("responses".into(), Value::Array(responses));
+        obj.insert("updatedAt".into(), json!(now_ms()));
+    }
+    update_doc_state(state, doc);
+}
+
+fn apply_api_doc_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    ensure_arrays(&mut state.snapshot);
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let now = now_ms();
+    match op {
+        "update" => {
+            let mut doc = crate::ui::doc_model::doc_of(&state.draft);
+            if let (Some(target), Some(patch)) = (doc.as_object_mut(), payload.as_object()) {
+                for (key, value) in patch {
+                    if key == "op" { continue; }
+                    target.insert(key.clone(), value.clone());
+                }
+                target.insert("updatedAt".into(), json!(now));
+            }
+            if payload.get("description").is_some() {
+                state.modal_fields.remove("docs.editingDesc");
+                state.modal_fields.remove("docs.descDraft");
+            }
+            update_doc_state(state, doc);
+        }
+        "update-param-meta" => {
+            let key = str_at("key");
+            let mut doc = crate::ui::doc_model::doc_of(&state.draft);
+            let mut current = doc.get("paramMeta").and_then(Value::as_object)
+                .and_then(|map| map.get(&key)).and_then(Value::as_object).cloned()
+                .unwrap_or_default();
+            if let Some(patch) = payload.get("patch").and_then(Value::as_object) {
+                for (field, value) in patch {
+                    current.insert(field.clone(), value.clone());
+                }
+            }
+            if let Some(obj) = doc.as_object_mut() {
+                let meta = obj.entry("paramMeta").or_insert_with(|| json!({}));
+                if !meta.is_object() {
+                    *meta = json!({});
+                }
+                if let Some(map) = meta.as_object_mut() {
+                    map.insert(key, Value::Object(current));
+                }
+                obj.insert("updatedAt".into(), json!(now));
+            }
+            update_doc_state(state, doc);
+        }
+        "save-example" => {
+            let base = crate::ui::doc_model::doc_of(&state.draft);
+            let result = match state.response.clone() {
+                Some(response) => {
+                    let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+                    let name = if str_at("name").trim().is_empty() {
+                        format!("示例 {status}")
+                    } else {
+                        str_at("name").trim().to_string()
+                    };
+                    let description = str_at("description");
+                    match crate::ui::doc_model::build_response_example(
+                        &response, &base, &name, &description, now, unique_dom_id("ex"),
+                    ) {
+                        crate::ui::doc_model::BuiltExample::Added { doc, .. } => {
+                            update_doc_state(state, doc);
+                            "added"
+                        }
+                        crate::ui::doc_model::BuiltExample::Duplicate => "duplicate",
+                    }
+                }
+                None => "missing",
+            };
+            let hint = crate::ui::doc_model::response_example_hint(result, "doc");
+            state.modal_fields.insert("docs.hint".into(), hint.clone());
+            toast(state, if result == "added" { "ok" } else { "warn" }, hint);
+        }
+        "save-case-example" => {
+            let case_id = str_at("caseId");
+            let case = case_snapshot(state, &case_id);
+            let response = state.response.clone();
+            let result = match (case.as_ref(), response.as_ref()) {
+                (Some(case_item), Some(response)) => {
+                    let request_id = case_item.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
+                    match find_request(&state.snapshot, &request_id).cloned() {
+                        Some(request) => {
+                            let base = crate::ui::doc_model::doc_of(&request);
+                            let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
+                            let case_name = case_item.get("name").and_then(Value::as_str).unwrap_or("用例");
+                            let result = crate::ui::doc_model::build_response_example(
+                                response, &base, &format!("示例 {status}"),
+                                &format!("来自用例「{case_name}」"), now, unique_dom_id("ex"),
+                            );
+                            match result {
+                                crate::ui::doc_model::BuiltExample::Added { doc, .. } => {
+                                    persist_doc_for_request(state, &request_id, &doc);
+                                    "added"
+                                }
+                                crate::ui::doc_model::BuiltExample::Duplicate => "duplicate",
+                            }
+                        }
+                        None => "missing",
+                    }
+                }
+                _ => "missing",
+            };
+            let hint = crate::ui::doc_model::response_example_hint(result, "case");
+            state.modal_fields.insert("docs.hint".into(), hint.clone());
+            toast(state, if result == "added" { "ok" } else { "warn" }, hint);
+        }
+        "update-example" => {
+            let example_id = str_at("id");
+            let patch = payload.get("patch").and_then(Value::as_object).cloned().unwrap_or_default();
+            let mut doc = crate::ui::doc_model::doc_of(&state.draft);
+            if let Some(obj) = doc.as_object_mut() {
+                if let Some(responses) = obj.get_mut("responses").and_then(Value::as_array_mut) {
+                    for example in responses.iter_mut() {
+                        if example.get("id").and_then(Value::as_str) == Some(example_id.as_str())
+                            && let Some(target) = example.as_object_mut() {
+                                for (field, value) in &patch {
+                                    target.insert(field.clone(), value.clone());
+                                }
+                            }
+                    }
+                }
+                obj.insert("updatedAt".into(), json!(now));
+            }
+            if patch.contains_key("body") {
+                state.modal_fields.remove("docs.editingBody");
+                state.modal_fields.remove("docs.bodyDraft");
+            }
+            update_doc_state(state, doc);
+        }
+        "delete-example" => {
+            let example_id = str_at("id");
+            let mut doc = crate::ui::doc_model::doc_of(&state.draft);
+            if let Some(obj) = doc.as_object_mut() {
+                if let Some(responses) = obj.get_mut("responses").and_then(Value::as_array_mut) {
+                    responses.retain(|example| example.get("id").and_then(Value::as_str) != Some(example_id.as_str()));
+                }
+                obj.insert("updatedAt".into(), json!(now));
+            }
+            update_doc_state(state, doc);
+        }
+        "add-param" => {
+            let example_id = str_at("exampleId");
+            let location = if str_at("location") == "header" { "header" } else { "body" };
+            let new_row = crate::ui::doc_model::empty_response_param(location, unique_dom_id("rparam"));
+            patch_doc_responses(state, |responses| {
+                for example in responses.iter_mut() {
+                    if example.get("id").and_then(Value::as_str) == Some(example_id.as_str()) {
+                        let mut params = crate::ui::doc_model::normalize_response_params(example.get("params"));
+                        params.push(new_row.clone());
+                        example["params"] = Value::Array(params);
+                    }
+                }
+            });
+        }
+        "update-param" => {
+            let example_id = str_at("exampleId");
+            let param_id = str_at("paramId");
+            let patch = payload.get("patch").and_then(Value::as_object).cloned().unwrap_or_default();
+            patch_doc_responses(state, |responses| {
+                for example in responses.iter_mut() {
+                    if example.get("id").and_then(Value::as_str) == Some(example_id.as_str()) {
+                        let mut params = crate::ui::doc_model::normalize_response_params(example.get("params"));
+                        for row in params.iter_mut() {
+                            if row.get("id").and_then(Value::as_str) == Some(param_id.as_str())
+                                && let Some(target) = row.as_object_mut() {
+                                    for (field, value) in &patch {
+                                        target.insert(field.clone(), value.clone());
+                                    }
+                                }
+                        }
+                        example["params"] = Value::Array(params);
+                    }
+                }
+            });
+        }
+        "delete-param" => {
+            let example_id = str_at("exampleId");
+            let param_id = str_at("paramId");
+            patch_doc_responses(state, |responses| {
+                for example in responses.iter_mut() {
+                    if example.get("id").and_then(Value::as_str) == Some(example_id.as_str()) {
+                        let params: Vec<Value> = crate::ui::doc_model::normalize_response_params(example.get("params"))
+                            .into_iter()
+                            .filter(|row| row.get("id").and_then(Value::as_str) != Some(param_id.as_str()))
+                            .collect();
+                        example["params"] = Value::Array(params);
+                    }
+                }
+            });
+        }
+        "generate-params" => {
+            let example_id = str_at("exampleId");
+            let doc = crate::ui::doc_model::doc_of(&state.draft);
+            let example = doc.get("responses").and_then(Value::as_array)
+                .and_then(|responses| responses.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(example_id.as_str())))
+                .cloned();
+            if let Some(example) = example {
+                let existing = crate::ui::doc_model::normalize_response_params(example.get("params"));
+                let body = example.get("body").and_then(Value::as_str).unwrap_or("");
+                let content_type = example.get("contentType").and_then(Value::as_str).unwrap_or("application/json");
+                let derived = crate::ui::doc_model::derive_response_params(body, content_type);
+                let keys: HashSet<String> = existing.iter().map(|row| format!(
+                    "{}:{}",
+                    row.get("location").and_then(Value::as_str).unwrap_or("body"),
+                    row.get("name").and_then(Value::as_str).unwrap_or(""),
+                )).collect();
+                let added = derived.iter().filter(|row| {
+                    let key = format!(
+                        "{}:{}",
+                        row.get("location").and_then(Value::as_str).unwrap_or("body"),
+                        row.get("name").and_then(Value::as_str).unwrap_or(""),
+                    );
+                    !keys.contains(&key)
+                }).count();
+                if !derived.is_empty() {
+                    let merged = crate::ui::doc_model::merge_response_params(&existing, &derived);
+                    patch_doc_responses(state, |responses| {
+                        for item in responses.iter_mut() {
+                            if item.get("id").and_then(Value::as_str) == Some(example_id.as_str()) {
+                                item["params"] = Value::Array(merged.clone());
+                            }
+                        }
+                    });
+                }
+                state.modal_fields.insert("docs.paramHint".into(), added.to_string());
+            }
+        }
+        "save-as-case" => {
+            let request_id = state.draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let draft_name = state.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+            let name = if str_at("name").trim().is_empty() {
+                format!("{draft_name} 用例")
+            } else {
+                str_at("name").trim().to_string()
+            };
+            let now = now_ms();
+            let mut case = crate::case_tools::new_case_from_request(
+                &state.draft, &name, "正向",
+                unique_dom_id("case"), unique_dom_id("req"), now,
+            );
+            case["requestId"] = json!(request_id);
+            let case_id = case.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                cases.push(case);
+            }
+            state.selected_case = Some(case_id);
+            toast(state, "ok", "已保存为用例");
+        }
+        _ => {}
+    }
+}
+
 fn apply_case_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     ensure_arrays(&mut state.snapshot);
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "create" => {
-            let id = format!("case-{}", state.generation);
-            let request_id = str_at("requestId");
-            let request = if request_id.is_empty() {
+            let now = now_ms();
+            let requested_id = str_at("requestId");
+            let source = if let Some(request) = payload.get("request").filter(|value| value.is_object()) {
+                request.clone()
+            } else if requested_id.is_empty() {
                 state.draft.clone()
             } else {
-                find_request(&state.snapshot, &request_id).map(draft_from_request).unwrap_or_else(|| state.draft.clone())
+                find_request(&state.snapshot, &requested_id).cloned()
+                    .or_else(|| (state.draft.get("id").and_then(Value::as_str) == Some(requested_id.as_str())).then(|| state.draft.clone()))
+                    .unwrap_or_else(|| state.draft.clone())
             };
-            let name = if str_at("name").is_empty() { format!("用例 {}", state.generation) } else { str_at("name") };
-            let group = if str_at("group").is_empty() { "正向".to_string() } else { str_at("group") };
-            let expected_status = payload.get("expectedStatus").and_then(Value::as_u64);
-            let case = json!({
-                "id": id, "requestId": request_id, "name": name, "group": group,
-                "description": str_at("description"), "enabled": true, "request": request,
-                "expectedStatus": expected_status, "syncedAt": now_ms(),
-                "createdAt": now_ms(), "updatedAt": now_ms(),
-                "runHistory": [],
-            });
+            let source_id = source.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+            let request_id = if requested_id.is_empty() { source_id } else { requested_id };
+            let default_name = format!(
+                "{} 用例",
+                source.get("name").and_then(Value::as_str).unwrap_or("未命名请求"),
+            );
+            let requested_name = str_at("name");
+            let name = if requested_name.trim().is_empty() { default_name } else { requested_name.trim().to_string() };
+            let requested_group = str_at("group");
+            let group = if requested_group.trim().is_empty() { "正向".to_string() } else { requested_group.trim().to_string() };
+            let mut case = crate::case_tools::new_case_from_request(
+                &source, &name, &group,
+                unique_dom_id("case"), unique_dom_id("req"), now,
+            );
+            case["requestId"] = json!(request_id);
+            if payload.get("description").is_some() {
+                case["description"] = json!(str_at("description"));
+            } else {
+                case["description"] = json!("");
+            }
+            if let Some(expected) = payload.get("expectedStatus") {
+                if expected.is_u64() {
+                    case["expectedStatus"] = expected.clone();
+                } else if expected.is_null() {
+                    case["expectedStatus"] = Value::Null;
+                }
+            }
+            case["enabled"] = json!(payload.get("enabled").and_then(Value::as_bool).unwrap_or(true));
+            case["runHistory"] = json!([]);
+            let id = case.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
                 cases.push(case);
             }
-            state.selected_case = Some(id);
+            state.selected_case = Some(id.clone());
             state.modal.clear();
             toast(state, "ok", "已新建用例");
+            let should_open = payload.get("open").and_then(Value::as_bool).unwrap_or(false)
+                || payload.get("open").and_then(Value::as_str) == Some("1");
+            if should_open {
+                open_case_tab(state, &id);
+            }
         }
         "update" => {
             let id = str_at("id");
-            if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
-                && let Some(case) = cases.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-                    if !str_at("name").is_empty() { case["name"] = json!(str_at("name")); }
-                    if !str_at("group").is_empty() { case["group"] = json!(str_at("group")); }
+            if let Some(index) = case_index_of(state, &id) {
+                let now = now_ms();
+                if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                    let case = &mut cases[index];
+                    let name = str_at("name");
+                    if !name.trim().is_empty() { case["name"] = json!(name.trim()); }
+                    let group = str_at("group");
+                    if !group.trim().is_empty() { case["group"] = json!(group.trim()); }
                     if payload.get("description").is_some() { case["description"] = json!(str_at("description")); }
                     if let Some(expected) = payload.get("expectedStatus") {
                         if expected.is_u64() { case["expectedStatus"] = expected.clone(); }
@@ -4125,8 +4549,39 @@ fn apply_case_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     if let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) {
                         case["enabled"] = json!(enabled);
                     }
-                    case["updatedAt"] = json!(now_ms());
+                    if let Some(request) = payload.get("request").cloned() {
+                        let mut request = request;
+                        if !request.is_object() {
+                            request = state.draft.clone();
+                        }
+                        if let Some(obj) = request.as_object_mut() {
+                            obj.insert("updatedAt".into(), json!(0));
+                            obj.remove("doc");
+                        }
+                        case["request"] = request;
+                    }
+                    case["updatedAt"] = json!(now);
                 }
+                if let Some(request) = payload.get("request").cloned() {
+                    let tab_id = format!("case:{id}");
+                    let name = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| cases.get(index))
+                        .and_then(|case| case.get("name")).and_then(Value::as_str).unwrap_or("用例").to_string();
+                    let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                    if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                        tab.name = name;
+                        tab.method = method;
+                        tab.dirty = false;
+                        if state.active_tab.as_deref() == Some(tab_id.as_str()) {
+                            let mut draft = draft_from_request(&request);
+                            if let Some(obj) = draft.as_object_mut() {
+                                obj.insert("updatedAt".into(), json!(now));
+                            }
+                            state.draft = draft.clone();
+                            state.tab_drafts.insert(tab_id, draft.clone());
+                        }
+                    }
+                }
+            }
             state.modal.clear();
         }
         "delete" => {
@@ -4139,40 +4594,76 @@ fn apply_case_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             if let Some(case_item) = removed {
                 push_trash(state, json!({ "kind": "case", "caseItem": case_item }));
             }
+            if state.selected_case.as_deref() == Some(id.as_str()) {
+                state.selected_case = None;
+            }
+            let tab_id = format!("case:{id}");
+            if state.tabs.iter().any(|tab| tab.id == tab_id) {
+                close_tab(state, &tab_id, true);
+            }
+            state.modal.clear();
+        }
+        "duplicate" => {
+            let id = str_at("id");
+            if let Some(source) = case_snapshot(state, &id) {
+                let now = now_ms();
+                let mut copy = source.clone();
+                let copy_id = unique_dom_id("case");
+                if let Some(obj) = copy.as_object_mut() {
+                    let source_name = source.get("name").and_then(Value::as_str).unwrap_or("用例");
+                    obj.insert("id".into(), json!(copy_id));
+                    obj.insert("name".into(), json!(format!("{source_name} 副本")));
+                    obj.insert("createdAt".into(), json!(now));
+                    obj.insert("updatedAt".into(), json!(now));
+                    obj.remove("lastRun");
+                    obj.remove("runHistory");
+                }
+                if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                    cases.push(copy);
+                }
+                state.selected_case = Some(copy_id);
+                toast(state, "ok", "已复制用例");
+            }
             state.modal.clear();
         }
         "sync" => {
             let id = str_at("id");
-            let request_id = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| {
-                cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-            }).and_then(|case| case.get("requestId")).and_then(Value::as_str).unwrap_or_default().to_string();
-            if let Some(request) = find_request(&state.snapshot, &request_id).map(draft_from_request) {
-                if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
-                    && let Some(case) = cases.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-                        case["request"] = request;
-                        case["syncedAt"] = json!(now_ms());
+            if let Some(case_item) = case_snapshot(state, &id) {
+                let request_id = case_item.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
+                if let Some(request) = find_request(&state.snapshot, &request_id).cloned() {
+                    let merged = crate::case_tools::sync_case_from_request(&case_item, &request, now_ms());
+                    if let Some(index) = case_index_of(state, &id)
+                        && let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                            cases[index] = merged.clone();
+                        }
+                    let tab_id = format!("case:{id}");
+                    let request_copy = merged.get("request").cloned().unwrap_or_else(|| request.clone());
+                    if state.tabs.iter().any(|tab| tab.id == tab_id) {
+                        let draft = draft_from_request(&request_copy);
+                        state.tab_drafts.insert(tab_id.clone(), draft.clone());
+                        if state.active_tab.as_deref() == Some(tab_id.as_str()) {
+                            state.draft = draft;
+                            recompute_preview(state);
+                        }
+                    } else if state.draft.get("id").and_then(Value::as_str) == request_copy.get("id").and_then(Value::as_str) {
+                        state.draft = draft_from_request(&request_copy);
+                        if let Some(active) = state.active_tab.clone() {
+                            state.tab_drafts.insert(active, state.draft.clone());
+                        }
+                        recompute_preview(state);
                     }
-                toast(state, "ok", "已从接口同步用例请求");
+                    toast(state, "ok", "已从接口同步用例请求");
+                }
             }
             state.modal.clear();
         }
-        "select" => {
-            let id = str_at("id");
-            state.selected_case = Some(id.clone());
-            let request = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| {
-                cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-            }).and_then(|case| case.get("request")).map(draft_from_request).unwrap_or_else(|| default_draft("", "用例", "GET"));
-            let name = state.snapshot.get("cases").and_then(Value::as_array).and_then(|cases| {
-                cases.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
-            }).and_then(|case| case.get("name").and_then(Value::as_str)).unwrap_or("用例").to_string();
-            let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
-            open_new_tab(state, format!("case:{id}"), "case", &name, &method, request, true);
-            state.view = "cases".into();
+        "save-example" => {
+            let case_id = str_at("id");
+            apply_api_doc_op(state, &json!({ "op": "save-case-example", "caseId": case_id }));
         }
-        "open" => {
+        "select" | "open" => {
             let id = str_at("id");
-            state.selected_case = Some(id);
-            state.view = "cases".into();
+            open_case_tab(state, &id);
         }
         "edit" => {
             let id = str_at("id");
@@ -4783,7 +5274,37 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
         Some(rest) => (true, rest),
         None => (false, key),
     };
-    let bool_keys = ["followRedirects", "verifyTls", "manageCookies", "sseMerge", "httpVersionAuto"];
+    // Web `setSseMergeConfig`: SSE merge settings live as one object
+    // `settings.sseMerge = { mode, jsonPath, reasoningPath }`.
+    if let Some(field) = key.strip_prefix("sseMerge.") {
+        let current = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+        let mut config = crate::ui::sse::SseMergeConfig::from_settings(Some(&current));
+        match field {
+            "mode" => {
+                let mode = value.trim();
+                if crate::ui::sse::SSE_MODES.iter().any(|(id, _, _)| *id == mode) {
+                    config.mode = mode.to_string();
+                } else {
+                    state.error = Some(format!("不支持的 SSE 合并模式：{mode}"));
+                    return;
+                }
+            }
+            "jsonPath" => config.json_path = value.to_string(),
+            "reasoningPath" => config.reasoning_path = value.to_string(),
+            _ => return,
+        }
+        let settings = state.snapshot.as_object_mut()
+            .map(|obj| obj.entry("settings").or_insert_with(|| json!({})))
+            .expect("snapshot object");
+        if !settings.is_object() {
+            *settings = json!({});
+        }
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert("sseMerge".into(), config.to_value());
+        }
+        return;
+    }
+    let bool_keys = ["followRedirects", "verifyTls", "manageCookies", "httpVersionAuto"];
     let number_keys = [
         "scriptTimeoutMs", "maxResponseBytes", "maxRequestBodyBytes", "inlineBodyBytes",
         "maxBodySpoolBytes", "maxWorkspaceBytes", "autoSyncMinutes",
@@ -7030,10 +7551,42 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.modal_fields.insert("search.input".into(), state.search_query.clone());
         }
         Intent::SetModalField(key, value) => {
-            state.modal_fields.insert(key.clone(), value.clone());
+            if key == "docs.status" {
+                apply_api_doc_op(&mut state, &json!({ "op": "update", "status": value }));
+            } else if key == "docs.requestModel" {
+                let model = if value.is_empty() { Value::Null } else { json!(value) };
+                apply_api_doc_op(&mut state, &json!({ "op": "update", "requestModelId": model }));
+            } else if let Some(example_id) = key.strip_prefix("docs.exampleModel:") {
+                let model = if value.is_empty() { Value::Null } else { json!(value) };
+                apply_api_doc_op(&mut state, &json!({
+                    "op": "update-example", "id": example_id, "patch": { "modelId": model },
+                }));
+            } else if let Some(case_id) = key.strip_prefix("case.group:") {
+                apply_case_op(&mut state, &json!({ "op": "update", "id": case_id, "group": value }));
+            } else {
+                state.modal_fields.insert(key.clone(), value.clone());
+                match key.as_str() {
+                    "search.input" => state.search_query = value,
+                    "import.text" => state.export_text.clear(),
+                    // Switching language/template discards the manual code edit
+                    // copy, mirroring Web's reset on generated-code change.
+                    "response.code.target" => { state.modal_fields.remove("response.code.edit"); }
+                    "case.groupFilter" | "case.search" | "docs.editingDesc" => {}
+                    _ => {}
+                }
+            }
+        }
+        Intent::ResetModalField(key) => {
+            state.modal_fields.remove(&key);
             match key.as_str() {
-                "search.input" => state.search_query = value,
-                "import.text" => state.export_text.clear(),
+                "docs.editingDesc" => {
+                    state.modal_fields.remove("docs.descDraft");
+                }
+                "docs.editingBody" => {
+                    state.modal_fields.remove("docs.bodyDraft");
+                }
+                "case.renaming" => {}
+                "case.editingName" => {}
                 _ => {}
             }
         }
@@ -7603,6 +8156,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
         Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
         Intent::DocOp(payload) => { apply_doc_op(&mut state, &payload); }
+        Intent::ApiDocOp(payload) => { apply_api_doc_op(&mut state, &payload); }
         Intent::CaseOp(payload) => {
             apply_case_op(&mut state, &payload);
             match payload.get("op").and_then(Value::as_str).unwrap_or_default() {
@@ -9829,5 +10383,243 @@ mod scenario_p1_tests {
             let spec = crate::engine::spec_from_draft(&state.draft, &state.snapshot["settings"]).unwrap();
             assert_eq!(spec.method, method, "wire request must use the clicked method");
         }
+    }
+}
+
+#[cfg(test)]
+mod case_doc_ops_tests {
+    use super::*;
+
+    fn state_with_request() -> WorkspaceSnapshot {
+        let mut state = WorkspaceSnapshot {
+            snapshot: json!({
+            "collections": [{
+                "id": "col-1", "name": "Users",
+                "items": [{
+                    "id": "req-1", "name": "Create user", "method": "POST",
+                    "url": "https://api.test/users",
+                    "query": [{ "id": "q1", "key": "page", "value": "1" }],
+                    "headers": [{ "id": "h1", "key": "X-A", "value": "1" }],
+                    "body": { "type": "json", "content": "{\"name\":\"a\"}" },
+                    "auth": { "type": "none" },
+                    "doc": { "status": "开发中", "owner": "", "description": "", "responses": [], "paramMeta": {} },
+                    "updatedAt": 1000, "contentUpdatedAt": 2000,
+                }],
+            }],
+            "cases": [], "dataModels": [], "docPages": [], "codeTemplates": [], "trash": [],
+            "settings": {},
+            }),
+            ..Default::default()
+        };
+        ensure_arrays(&mut state.snapshot);
+        state.draft = draft_from_request(find_request(&state.snapshot, "req-1").unwrap());
+        state
+    }
+
+    fn first_case(state: &WorkspaceSnapshot) -> Value {
+        state.snapshot["cases"][0].clone()
+    }
+
+    #[test]
+    fn create_case_from_interface_opens_tab_and_strips_doc() {
+        let mut state = state_with_request();
+        apply_case_op(&mut state, &json!({
+            "op": "create", "requestId": "req-1", "name": "  ", "group": "", "open": true,
+        }));
+        let case = first_case(&state);
+        assert_eq!(case["name"], "Create user 用例");
+        assert_eq!(case["group"], "正向");
+        assert_eq!(case["requestId"], "req-1");
+        assert_eq!(case["syncedAt"], 2000);
+        assert_eq!(case["request"]["updatedAt"], 0);
+        assert_ne!(case["request"]["id"], "req-1");
+        assert!(case["request"].get("doc").is_none());
+        let case_id = case["id"].as_str().unwrap().to_string();
+        assert_eq!(state.selected_case.as_deref(), Some(case_id.as_str()));
+        let tab_id = format!("case:{case_id}");
+        assert!(state.tabs.iter().any(|tab| tab.id == tab_id && tab.kind == "case" && !tab.frozen));
+        assert_eq!(state.active_tab.as_deref(), Some(tab_id.as_str()));
+    }
+
+    #[test]
+    fn quick_add_uses_live_draft_request_payload() {
+        let mut state = state_with_request();
+        let mut draft = state.draft.clone();
+        draft["url"] = json!("https://api.test/live");
+        draft["doc"] = json!({ "status": "开发中" });
+        apply_case_op(&mut state, &json!({
+            "op": "create", "requestId": "req-1", "name": "用例 1",
+            "request": draft, "open": false,
+        }));
+        let case = first_case(&state);
+        assert_eq!(case["request"]["url"], "https://api.test/live");
+        assert!(case["request"].get("doc").is_none());
+        assert_eq!(case["requestId"], "req-1");
+    }
+
+    #[test]
+    fn update_expected_null_and_group_and_sync_keeps_case_values() {
+        let mut state = state_with_request();
+        apply_case_op(&mut state, &json!({ "op": "create", "requestId": "req-1", "name": "C1" }));
+        let id = first_case(&state)["id"].as_str().unwrap().to_string();
+
+        apply_case_op(&mut state, &json!({ "op": "update", "id": id, "expectedStatus": 201 }));
+        assert_eq!(first_case(&state)["expectedStatus"], 201);
+        apply_case_op(&mut state, &json!({ "op": "update", "id": id, "expectedStatus": null }));
+        assert!(first_case(&state)["expectedStatus"].is_null());
+
+        // Saved case header value differs from the interface; syncing accepts new
+        // interface rows while keeping the case's own saved value.
+        apply_case_op(&mut state, &json!({
+            "op": "update", "id": id, "group": "负向",
+            "request": {
+                "id": "case-req", "name": "Create user", "method": "POST",
+                "url": "https://api.test/users",
+                "headers": [{ "id": "h1", "key": "X-A", "value": "case-value" }],
+                "body": { "type": "json", "content": "{\"name\":\"a\"}" },
+                "auth": { "type": "none" },
+            },
+        }));
+        apply_case_op(&mut state, &json!({ "op": "update", "id": id, "group": "负向" }));
+        assert_eq!(first_case(&state)["group"], "负向");
+
+        // Interface gains a new header + newer content stamp.
+        state.snapshot["collections"][0]["items"][0]["headers"].as_array_mut().unwrap()
+            .push(json!({ "id": "h2", "key": "X-New", "value": "iface" }));
+        state.snapshot["collections"][0]["items"][0]["contentUpdatedAt"] = json!(3000);
+        assert!(crate::case_tools::is_case_stale(&first_case(&state), find_request(&state.snapshot, "req-1")));
+        apply_case_op(&mut state, &json!({ "op": "sync", "id": id }));
+        let case = first_case(&state);
+        assert_eq!(case["syncedAt"], 3000);
+        let headers = case["request"]["headers"].as_array().unwrap();
+        assert!(headers.iter().any(|h| h["key"] == "X-New"));
+        assert_eq!(
+            headers.iter().find(|h| h["key"] == "X-A").unwrap()["value"],
+            "case-value",
+        );
+    }
+
+    #[test]
+    fn duplicate_delete_and_save_example_ops() {
+        let mut state = state_with_request();
+        apply_case_op(&mut state, &json!({ "op": "create", "requestId": "req-1", "name": "C1", "open": true }));
+        let id = first_case(&state)["id"].as_str().unwrap().to_string();
+        apply_case_op(&mut state, &json!({ "op": "duplicate", "id": id }));
+        let cases = state.snapshot["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 2);
+        let copy = cases[1].clone();
+        assert_ne!(copy["id"], id.as_str());
+        assert_eq!(copy["name"], "C1 副本");
+        assert!(copy.get("lastRun").is_none());
+        assert!(copy.get("runHistory").is_none());
+        let copy_id = copy["id"].as_str().unwrap().to_string();
+        assert_eq!(state.selected_case.as_deref(), Some(copy_id.as_str()));
+
+        apply_case_op(&mut state, &json!({ "op": "delete", "id": copy_id }));
+        assert_eq!(state.snapshot["cases"].as_array().unwrap().len(), 1);
+        assert_eq!(state.snapshot["trash"][0]["payload"]["kind"], "case");
+        assert!(state.selected_case.is_none());
+
+        // Case editor save-example stores the example on the interface doc.
+        state.response = Some(json!({
+            "status": 200, "body": "{\"id\":1,\"name\":\"ok\"}", "truncated": false,
+            "headers": [{ "name": "Content-Type", "value": "application/json" }],
+        }));
+        apply_case_op(&mut state, &json!({ "op": "save-example", "id": id }));
+        let doc = &state.snapshot["collections"][0]["items"][0]["doc"];
+        assert_eq!(doc["responses"].as_array().unwrap().len(), 1);
+        assert!(state.modal_fields.get("docs.hint").unwrap().contains("返回示例"));
+    }
+
+    #[test]
+    fn api_doc_ops_persist_without_bumping_content_stamp() {
+        let mut state = state_with_request();
+        apply_api_doc_op(&mut state, &json!({ "op": "update", "status": "联调中", "owner": "amy", "description": "hi" }));
+        let doc = &state.snapshot["collections"][0]["items"][0]["doc"];
+        assert_eq!(doc["status"], "联调中");
+        assert_eq!(doc["owner"], "amy");
+        assert_eq!(state.draft["doc"]["description"], "hi");
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["contentUpdatedAt"], 2000);
+
+        apply_api_doc_op(&mut state, &json!({
+            "op": "update-param-meta", "key": "q:q1", "patch": { "type": "integer", "required": true, "description": "页数" },
+        }));
+        let meta = &state.draft["doc"]["paramMeta"]["q:q1"];
+        assert_eq!(meta["type"], "integer");
+        assert_eq!(meta["required"], true);
+        assert_eq!(meta["description"], "页数");
+
+        state.response = Some(json!({
+            "status": 200, "body": "{\"id\":1,\"name\":\"ok\"}", "truncated": false,
+            "headers": [{ "name": "Content-Type", "value": "application/json" }],
+        }));
+        apply_api_doc_op(&mut state, &json!({ "op": "save-example" }));
+        let responses = state.draft["doc"]["responses"].as_array().unwrap().clone();
+        assert_eq!(responses.len(), 1);
+        let example = responses[0].clone();
+        assert_eq!(example["name"], "示例 200");
+        assert!(!example["params"].as_array().unwrap().is_empty());
+
+        apply_api_doc_op(&mut state, &json!({ "op": "save-example" }));
+        assert_eq!(state.draft["doc"]["responses"].as_array().unwrap().len(), 1);
+
+        let example_id = example["id"].as_str().unwrap().to_string();
+        apply_api_doc_op(&mut state, &json!({
+            "op": "update-example", "id": example_id,
+            "patch": { "name": "成功", "modelId": "m1" },
+        }));
+        assert_eq!(state.draft["doc"]["responses"][0]["name"], "成功");
+        assert_eq!(state.draft["doc"]["responses"][0]["modelId"], "m1");
+
+        apply_api_doc_op(&mut state, &json!({ "op": "add-param", "exampleId": example_id, "location": "header" }));
+        let params = state.draft["doc"]["responses"][0]["params"].as_array().unwrap().clone();
+        let heading = params.iter().find(|row| row["location"] == "header").cloned().unwrap();
+        let param_id = heading["id"].as_str().unwrap().to_string();
+        apply_api_doc_op(&mut state, &json!({
+            "op": "update-param", "exampleId": example_id, "paramId": param_id,
+            "patch": { "name": "X-Trace", "location": "body", "required": true },
+        }));
+        let updated = state.draft["doc"]["responses"][0]["params"].as_array().unwrap()
+            .iter().find(|row| row["id"] == param_id.as_str()).cloned().unwrap();
+        assert_eq!(updated["name"], "X-Trace");
+        assert_eq!(updated["location"], "body");
+        assert_eq!(updated["required"], true);
+        apply_api_doc_op(&mut state, &json!({
+            "op": "delete-param", "exampleId": example_id, "paramId": param_id,
+        }));
+        assert!(state.draft["doc"]["responses"][0]["params"].as_array().unwrap()
+            .iter().all(|row| row["id"] != param_id.as_str()));
+
+        apply_api_doc_op(&mut state, &json!({ "op": "generate-params", "exampleId": example_id }));
+        assert!(state.modal_fields.contains_key("docs.paramHint"));
+
+        apply_api_doc_op(&mut state, &json!({ "op": "delete-example", "id": example_id }));
+        assert!(state.draft["doc"]["responses"].as_array().unwrap().is_empty());
+
+        apply_api_doc_op(&mut state, &json!({ "op": "save-as-case" }));
+        let cases = state.snapshot["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["requestId"], "req-1");
+        assert_eq!(cases[0]["name"], "Create user 用例");
+        assert!(cases[0]["request"].get("doc").is_none());
+    }
+
+    #[test]
+    fn sse_merge_settings_persist_and_validate() {
+        let mut state = state_with_request();
+        update_settings(&mut state, "sseMerge.mode", "jsonPath");
+        update_settings(&mut state, "sseMerge.jsonPath", "$.delta.content");
+        update_settings(&mut state, "set:sseMerge.reasoningPath", "$.reasoning");
+        let config = &state.snapshot["settings"]["sseMerge"];
+        assert_eq!(config["mode"], "jsonPath");
+        assert_eq!(config["jsonPath"], "$.delta.content");
+        assert_eq!(config["reasoningPath"], "$.reasoning");
+
+        update_settings(&mut state, "sseMerge.mode", "bogus");
+        assert!(state.error.as_deref().unwrap_or("").contains("不支持的 SSE 合并模式"));
+        assert_eq!(state.snapshot["settings"]["sseMerge"]["mode"], "jsonPath");
+
+        update_settings(&mut state, "sseMerge.mode", "off");
+        assert_eq!(state.snapshot["settings"]["sseMerge"]["mode"], "off");
     }
 }

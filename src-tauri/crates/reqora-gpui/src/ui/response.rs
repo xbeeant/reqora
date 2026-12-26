@@ -70,12 +70,9 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
         rows.iter().filter(|t| t.get("ok").and_then(Value::as_bool).unwrap_or(false)).count()
     }).unwrap_or(0);
     let body = body_text(cx);
-    let sse_active = headers.iter().any(|h| {
-        h.get("name").and_then(Value::as_str).map(|n| n.eq_ignore_ascii_case("content-type")).unwrap_or(false)
-            && h.get("value").and_then(Value::as_str).map(|v| v.to_ascii_lowercase().contains("text/event-stream")).unwrap_or(false)
-    });
+    let sse_active = resp.is_some_and(super::sse::is_stream_response);
     let sse_frames = if sse_active {
-        body.lines().filter(|line| line.starts_with("data:")).count()
+        resp.map(super::sse::frames_for_response).map(|frames| frames.len()).unwrap_or(0)
     } else { 0 };
     let validate_issues = resp.map(|r| {
         let status = r.get("status").and_then(Value::as_u64).unwrap_or(0);
@@ -428,31 +425,7 @@ fn scalar_line(value: &Value, query: &str, p: &Palette) -> Div {
 }
 
 fn sse_tab(cx: &Cx<'_>, resp: &Value) -> Div {
-    let p = palette(cx.mode);
-    let text = body_text(cx);
-    let is_sse = resp.get("headers").and_then(Value::as_array).map(|headers| {
-        headers.iter().any(|h| {
-            h.get("name").and_then(Value::as_str).map(|n| n.eq_ignore_ascii_case("content-type")).unwrap_or(false)
-                && h.get("value").and_then(Value::as_str).map(|v| v.contains("text/event-stream")).unwrap_or(false)
-        })
-    }).unwrap_or(false);
-    let events: Vec<&str> = text.lines().filter(|line| line.starts_with("data:") || line.starts_with("event:")).take(500).collect();
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col();
-    col = col.child(div().px(px(12.)).py(px(6.)).border_b_1().border_color(p.border).bg(p.surface)
-        .flex().items_center().gap(px(8.))
-        .child(pill(if is_sse { "SSE 流" } else { "非 SSE" }, if is_sse { p.ok } else { p.ink_faint }, if is_sse { p.ok_soft } else { p.surface_muted }))
-        .child(label(format!("事件行 {} 条", events.len()), 10., p.ink_faint))
-        .child(label("响应体已由 reqora-core 收集，可复制/下载原始流", 10., p.ink_faint)));
-    let mut list = div().flex().flex_col().gap(px(4.));
-    if events.is_empty() {
-        list = list.child(label(if is_sse { "流中没有 data/event 行" } else { "响应不是 text/event-stream；切换到 Body 查看内容" }, 10.5, p.ink_faint));
-    }
-    for (index, line) in events.iter().enumerate() {
-        list = list.child(div().flex().items_start().gap(px(8.)).px(px(8.)).py(px(4.)).rounded(px(5.)).bg(p.surface_muted)
-            .child(label(format!("{}", index + 1), 9.5, p.ink_faint))
-            .child(raw_mono(line.trim_start_matches("data:").trim_start_matches("event:").trim(), 10.5, p.code_ink)));
-    }
-    col.child(div().flex_1().min_h(px(0.)).scroll_y().p(px(12.)).child(list))
+    super::sse_view::sse_tab(cx, resp)
 }
 
 fn timing_tab(cx: &Cx<'_>, resp: &Value) -> Div {
@@ -769,20 +742,7 @@ fn draft_has_header(draft: &Value, name: &str) -> bool {
 }
 
 fn curl_tab(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let command = draft_to_curl(&cx.snap.draft);
-    let copy = copy_clickable(command.clone(),
-        div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
-            .child(label("复制 cURL", 10., p.ink_soft)), &p, "复制");
-    let download = super::widgets::save_clickable("request.curl.sh".into(), command.clone(),
-        div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
-            .child(label("下载脚本", 10., p.ink_soft)), &p, cx.dispatch.clone());
-    div().flex_1().min_h(px(0.)).flex().flex_col()
-        .child(div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(6.)).border_b_1().border_color(p.border)
-            .child(label("cURL 代码生成（与当前请求草稿一致）", 11., p.ink_soft))
-            .child(div().ml_auto().flex().items_center().gap(px(5.)).child(copy).child(download)))
-        .child(div().flex_1().min_h(px(0.)).scroll_y().p(px(12.)).bg(p.code_bg)
-            .child(raw_mono(command, 11., p.code_ink)))
+    super::code_view::code_tab(cx)
 }
 
 #[allow(dead_code)]

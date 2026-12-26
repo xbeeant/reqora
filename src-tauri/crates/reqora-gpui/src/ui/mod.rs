@@ -25,8 +25,13 @@ use crate::workspace::WorkspaceSnapshot;
 
 use self::widgets::icon;
 
+pub mod api_doc_view;
+pub mod case_views;
+pub mod code_view;
+pub mod codegen;
 pub mod context_menu;
 pub mod detail;
+pub mod doc_model;
 pub mod editor;
 pub mod modals;
 pub mod protocols;
@@ -34,6 +39,8 @@ pub mod response;
 pub mod settings;
 pub mod side_pages;
 pub mod sidebar;
+pub mod sse;
+pub mod sse_view;
 pub mod widgets;
 
 actions!(
@@ -105,7 +112,7 @@ pub fn active_tab_frozen(snap: &WorkspaceSnapshot) -> bool {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-enum InputBinding {
+pub(crate) enum InputBinding {
     Url,
     DraftName,
     DraftPath(String),
@@ -119,10 +126,20 @@ enum InputBinding {
     DocField { id: String, field: String },
     Setting(String),
     TabRename,
+    /// Inline case edits (`CaseEditor` header / `CasePanel` table rows).
+    CaseField { case_id: String, field: String },
+    /// Structured API documentation header fields (owner / status text).
+    ApiDocField { field: String },
+    /// Per-request parameter metadata (type / example / description).
+    ApiDocParamMeta { key: String, field: String },
+    /// Response example name / description.
+    ApiDocExample { example_id: String, field: String },
+    /// Response parameter row fields (name / type / example / description).
+    ApiDocParam { example_id: String, param_id: String, field: String },
 }
 
 impl InputBinding {
-    fn intent(&self, value: String) -> Intent {
+    pub(crate) fn intent(&self, value: String) -> Intent {
         match self {
             Self::Url => Intent::SetUrl(value),
             Self::DraftName => Intent::SetDraftName(value),
@@ -149,18 +166,63 @@ impl InputBinding {
             }
             Self::Setting(key) => Intent::SetModalField(format!("settingDraft.{key}"), value),
             Self::TabRename => Intent::SetTabRename(value),
+            Self::CaseField { case_id, field } => match field.as_str() {
+                "expected" => {
+                    let trimmed = value.trim();
+                    let expected = if trimmed.is_empty() {
+                        Value::Null
+                    } else {
+                        trimmed.parse::<u64>().map(Value::from).unwrap_or(Value::Null)
+                    };
+                    Intent::CaseOp(json!({
+                        "op": "update", "id": case_id, "expectedStatus": expected,
+                    }))
+                }
+                other => Intent::CaseOp(json!({
+                    "op": "update", "id": case_id, other: value,
+                })),
+            },
+            Self::ApiDocField { field } => {
+                Intent::ApiDocOp(json!({ "op": "update", field: value }))
+            }
+            Self::ApiDocParamMeta { key, field } => {
+                Intent::ApiDocOp(json!({
+                    "op": "update-param-meta", "key": key,
+                    "patch": { field: value },
+                }))
+            }
+            Self::ApiDocExample { example_id, field } => {
+                Intent::ApiDocOp(json!({
+                    "op": "update-example", "id": example_id,
+                    "patch": { field: value },
+                }))
+            }
+            Self::ApiDocParam { example_id, param_id, field } => {
+                if let Some(prefix) = field.strip_prefix("leaf:") {
+                    let next = if value.trim().is_empty() { String::new() } else { format!("{prefix}{value}") };
+                    Intent::ApiDocOp(json!({
+                        "op": "update-param", "exampleId": example_id, "paramId": param_id,
+                        "patch": { "name": next },
+                    }))
+                } else {
+                    Intent::ApiDocOp(json!({
+                        "op": "update-param", "exampleId": example_id, "paramId": param_id,
+                        "patch": { field: value },
+                    }))
+                }
+            }
         }
     }
 }
 
 #[derive(Clone)]
-struct InputSpec {
-    id: String,
-    value: String,
-    placeholder: String,
-    multiline: bool,
-    sync: bool,
-    binding: InputBinding,
+pub(crate) struct InputSpec {
+    pub(crate) id: String,
+    pub(crate) value: String,
+    pub(crate) placeholder: String,
+    pub(crate) multiline: bool,
+    pub(crate) sync: bool,
+    pub(crate) binding: InputBinding,
 }
 
 fn value_at<'a>(root: &'a Value, path: &str) -> &'a Value {
@@ -257,6 +319,8 @@ fn placeholder_for(id: &str) -> String {
             "dbUrl" => "postgres://user@host/db",
             "autoSyncMinutes" => "5",
             "cloudBaseUrl" => "",
+            "sseMerge.jsonPath" => "$.choices[0].delta.content",
+            "sseMerge.reasoningPath" => "$.choices[0].delta.reasoning_content",
             _ => "",
         }.to_string();
     }
@@ -326,7 +390,7 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
 const SETTING_INPUT_KEYS: &[&str] = &[
     "timeoutSecs", "proxyUrl", "maxResponseBytes", "maxRequestBodyBytes", "inlineBodyBytes",
     "maxBodySpoolBytes", "maxWorkspaceBytes", "scriptTimeoutMs", "aiBaseUrl", "aiApiKey",
-    "aiModel", "dbUrl", "autoSyncMinutes", "cloudBaseUrl",
+    "aiModel", "dbUrl", "autoSyncMinutes", "cloudBaseUrl", "sseMerge.jsonPath", "sseMerge.reasoningPath",
 ];
 
 /// Web renders `VariableInput` on every URL / Header / Query / Body / Auth field.
@@ -567,10 +631,10 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         let draft_key = format!("settingDraft.{key}");
         let value = match snap.modal_fields.get(&draft_key) {
             Some(text) => text.clone(),
-            None => match settings.get(*key) {
-                Some(Value::Bool(flag)) => flag.to_string(),
-                Some(Value::Number(num)) => num.to_string(),
-                Some(Value::String(text)) => text.clone(),
+            None => match value_at(&settings, key) {
+                Value::Bool(flag) => flag.to_string(),
+                Value::Number(num) => num.to_string(),
+                Value::String(text) => text.clone(),
                 _ => String::new(),
             },
         };
@@ -582,6 +646,10 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         let multiline = widgets::is_textarea_key(key);
         push(format!("modal:{key}"), value, multiline, true, InputBinding::Modal((*key).to_string()));
     }
+    specs.extend(sse_view::input_specs(snap));
+    specs.extend(code_view::input_specs(snap));
+    specs.extend(case_views::input_specs(snap));
+    specs.extend(api_doc_view::input_specs(snap));
     specs
 }
 
@@ -843,7 +911,10 @@ pub fn detail_tab_icon(tab: DetailTab) -> IconName {
 pub fn detail_tabs(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
-    let case_count = cx.snap.snapshot.get("cases").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let draft_id = cx.snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
+    let case_count = cx.snap.snapshot.get("cases").and_then(Value::as_array)
+        .map(|cases| cases.iter().filter(|case| case.get("requestId").and_then(Value::as_str) == Some(draft_id)).count())
+        .unwrap_or(0);
     let mut row = div().min_h(px(38.)).flex().items_center().gap(px(2.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface);
     for tab in DetailTab::ALL {
@@ -931,6 +1002,11 @@ pub fn main_pane(cx: &Cx<'_>) -> Div {
             .child(div().ml_auto().child(widgets::clickable(cx,
                 div().px(px(5.)).child(icon(IconName::X, 11., p.warn)),
                 || Intent::DismissError))));
+    }
+    let case_tab = cx.snap.active_tab.as_deref().and_then(|id| cx.snap.tabs.iter().find(|tab| tab.id == id))
+        .is_some_and(|tab| tab.kind == "case");
+    if case_tab {
+        return col.child(case_views::case_editor(cx));
     }
     col = col.child(detail_tabs(cx));
     col = col.child(match cx.detail_tab {
@@ -1530,9 +1606,22 @@ impl AppView {
                     });
                     let sender = sender.clone();
                     let is_tab_rename = spec_id == "tab.rename";
+                    let case_rename_commit: Option<Intent> = if spec_id.starts_with("case-rename-") {
+                        Some(Intent::ResetModalField("case.renaming".into()))
+                    } else if spec_id == "case-editor-name" {
+                        Some(Intent::ResetModalField("case.editingName".into()))
+                    } else {
+                        None
+                    };
                     let sub = cx.subscribe(&state, move |_this, input, event: &InputEvent, cx| {
                         if is_tab_rename && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                             let _ = sender.send(Intent::CommitTabRename);
+                            return;
+                        }
+                        if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                            && let Some(commit) = &case_rename_commit
+                        {
+                            let _ = sender.send(commit.clone());
                             return;
                         }
                         if matches!(event, InputEvent::Change) {

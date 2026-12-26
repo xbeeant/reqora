@@ -91,34 +91,6 @@ fn request_doc_markdown(draft: &Value) -> String {
     out
 }
 
-fn docs_page(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let markdown = request_doc_markdown(&cx.snap.draft);
-    let title = cx.snap.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
-    let copy = copy_clickable(markdown.clone(),
-        div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
-            .child(label("复制 Markdown", 10., p.ink_soft)), &p, "复制");
-    let page_body = markdown.clone();
-    let page_title = title;
-    let save_doc = clickable_many(cx,
-        div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
-            .child(label("保存为文档页", 10., p.ink_soft)),
-        move || vec![
-            Intent::SetModalField("doc.id".into(), "".into()),
-            Intent::SetModalField("doc.title".into(), page_title.clone()),
-            Intent::SetModalField("doc.body".into(), page_body.clone()),
-            Intent::DocOp(json!({ "op": "update", "id": "", "title": page_title, "body": page_body })),
-        ]);
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
-    col = col.child(div().flex().items_center().gap(px(8.))
-        .child(label("接口文档", 12., p.ink))
-        .child(div().ml_auto().flex().items_center().gap(px(5.)).child(copy).child(save_doc)));
-    col = col.child(div().flex_1().min_h(px(0.)).scroll_y()
-        .rounded(px(8.)).border_1().border_color(p.border).bg(p.code_bg).p(px(14.))
-        .child(raw_mono(markdown, 11., p.code_ink)));
-    col
-}
-
 fn signed(delta: i64) -> String {
     if delta >= 0 { format!("+{delta}") } else { delta.to_string() }
 }
@@ -476,7 +448,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
     col
 }
 
-fn benchmark_page(cx: &Cx<'_>) -> Div {
+pub(crate) fn benchmark_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
     let total = parse_u64(cx, "bench.total", 10);
@@ -754,11 +726,11 @@ pub fn detail_content(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     match cx.detail_tab {
         DetailTab::Debug | DetailTab::Edit => div(),
-        DetailTab::Docs => docs_page(cx),
+        DetailTab::Docs => super::api_doc_view::api_doc_view(cx),
         DetailTab::History => history_page(cx),
         DetailTab::Revisions => revisions_page(cx),
         DetailTab::Benchmark => benchmark_page(cx),
-        DetailTab::Cases => cases_page(cx),
+        DetailTab::Cases => super::case_views::case_panel(cx),
         DetailTab::Mock => mock_page(cx),
     }
     .child(div().h(px(0.)))

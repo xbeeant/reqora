@@ -344,6 +344,8 @@ pub enum Intent {
     ImportText(String, String),
     ExportSnapshot,
     SetModalField(String, String),
+    /// Remove a transient modal field (discard edit draft / restore generated).
+    ResetModalField(String),
     InvokeProtocol(String, serde_json::Value),
     RunBenchmark(serde_json::Value),
     StartMock(serde_json::Value),
@@ -389,6 +391,9 @@ pub enum Intent {
     SuiteOp(serde_json::Value),
     ModelOp(serde_json::Value),
     DocOp(serde_json::Value),
+    /// Per-request API documentation edits (`ApiDocView`): update doc,
+    /// param meta, response examples, response params, save example/case.
+    ApiDocOp(serde_json::Value),
     RevisionOp(serde_json::Value),
     SyncOp(serde_json::Value),
     TrashOp(serde_json::Value),
