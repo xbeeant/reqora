@@ -899,6 +899,13 @@ pub fn url_input(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
     styled_input(cx, id, placeholder, 34., 12., true, 7., 11.)
 }
 
+/// Dropdown anchored below any single-line `VariableInput`. Mirrors
+/// `editor::variable_menu` and dispatches completions through the field's
+/// owning `InputBinding`; used for Header/Query/Body/Auth fields.
+pub fn var_menu_for(cx: &Cx<'_>, menu: &crate::ui::VarMenu) -> Div {
+    crate::ui::editor::variable_menu(cx, menu)
+}
+
 pub fn area_box(cx: &Cx<'_>, id: &str, height: f32) -> Div {
     let p = palette(cx.mode);
     cx.textareas.get(id).map(|state| {

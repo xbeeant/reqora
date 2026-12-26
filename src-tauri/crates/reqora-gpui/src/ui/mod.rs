@@ -25,6 +25,7 @@ use crate::workspace::WorkspaceSnapshot;
 
 use self::widgets::icon;
 
+pub mod context_menu;
 pub mod detail;
 pub mod editor;
 pub mod modals;
@@ -55,6 +56,7 @@ actions!(
 
 #[derive(Clone)]
 pub struct VarMenu {
+    pub input_id: String,
     pub query: String,
     pub trigger: CompletionTrigger,
     pub suggestions: Vec<VariableSuggestion>,
@@ -84,6 +86,7 @@ pub struct Cx<'a> {
     pub inputs: &'a HashMap<String, gpui_kit::Entity<InputState>>,
     pub textareas: &'a HashMap<String, gpui_kit::Entity<TextareaState>>,
     pub var_menu: Option<&'a VarMenu>,
+    pub context_menu: Option<&'a self::context_menu::ContextMenu>,
     pub window_width: f32,
     pub window_height: f32,
     pub split_h: Option<&'a gpui_kit::Entity<ResizableState>>,
@@ -312,6 +315,7 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("mcp.transport", "stdio"), ("mcp.argsText", ""), ("mcp.envText", ""),
     ("mcp.headersText", ""), ("mcp.callServer", ""),
     ("confirmTab", ""), ("gitSyncDir", ""), ("gitCommitMessage", ""),
+    ("cloudBaseUrl", ""), ("loginName", ""), ("loginPassword", ""),
 ];
 
 const SETTING_INPUT_KEYS: &[&str] = &[
@@ -319,6 +323,81 @@ const SETTING_INPUT_KEYS: &[&str] = &[
     "maxBodySpoolBytes", "maxWorkspaceBytes", "scriptTimeoutMs", "aiBaseUrl", "aiApiKey",
     "aiModel", "dbUrl", "autoSyncMinutes",
 ];
+
+/// Web renders `VariableInput` on every URL / Header / Query / Body / Auth field.
+/// These are the single-line `InputState` keys where `{{` completion applies.
+const VAR_COMPLETION_IDS: &[&str] = &[
+    "url", "body.binaryPath", "draft.proxyUrl",
+    "auth.token", "auth.username", "auth.password", "auth.key", "auth.value",
+    "auth.tokenUrl", "auth.clientId", "auth.clientSecret", "auth.scope",
+    "auth.grant", "auth.clientAuth", "auth.authUrl", "auth.audience", "auth.redirectUri",
+    "auth.tokenPrefix", "auth.code", "auth.accessToken", "auth.accessKeyId",
+    "auth.sessionToken", "auth.region", "auth.service", "auth.expiresIn", "auth.serverName",
+    "soap.action", "soap.envelope",
+];
+
+fn var_completion_input(id: &str) -> bool {
+    if VAR_COMPLETION_IDS.contains(&id) { return true; }
+    if id == "body.content" { return true; }
+    if id.starts_with("body-key-") || id.starts_with("body-val-") || id.starts_with("assertion-") {
+        return true;
+    }
+    let Some(rest) = id.strip_prefix("headers:").or_else(|| id.strip_prefix("query:")) else {
+        return false;
+    };
+    rest.ends_with(":key") || rest.ends_with(":value")
+}
+
+/// Resolve the exact `Intent` for a completed input id without access to a snapshot.
+fn input_binding_for(id: &str) -> InputBinding {
+    if let Some((target, tail)) = id.split_once(':')
+        && let Some((row_id, field)) = tail.rsplit_once(':')
+        && matches!(target, "headers" | "query")
+    {
+        return InputBinding::RowField {
+            target: target.to_string(), row_id: row_id.to_string(), field: field.to_string(),
+        };
+    }
+    if let Some(rest) = id.strip_prefix("body-key-") {
+        return InputBinding::RowField { target: "body".into(), row_id: rest.to_string(), field: "key".into() };
+    }
+    if let Some(rest) = id.strip_prefix("body-val-") {
+        return InputBinding::RowField { target: "body".into(), row_id: rest.to_string(), field: "value".into() };
+    }
+    if let Some(rest) = id.strip_prefix("assertion-") {
+        return InputBinding::RowField { target: "assertions".into(), row_id: rest.to_string(), field: "expression".into() };
+    }
+    match id {
+        "url" => InputBinding::Url,
+        "draft.name" => InputBinding::DraftName,
+        "body.content" => InputBinding::BodyContent,
+        "body.query" => InputBinding::DraftPath("body.query".into()),
+        "body.variables" => InputBinding::DraftPath("body.variables".into()),
+        "body.binaryPath" => InputBinding::DraftPath("body.binaryPath".into()),
+        "search.input" => InputBinding::Search,
+        "find" => InputBinding::Find,
+        "tab.rename" => InputBinding::TabRename,
+        _ => {
+            if let Some(path) = id.strip_prefix("draft.") {
+                InputBinding::DraftPath(path.to_string())
+            } else if let Some(key) = id.strip_prefix("modal:") {
+                InputBinding::Modal(key.to_string())
+            } else if let Some(key) = id.strip_prefix("setting:") {
+                InputBinding::Setting(key.to_string())
+            } else if let Some(rest) = id.strip_prefix("env:")
+                && let Some((env_id, key)) = rest.split_once(':')
+            {
+                InputBinding::EnvVar {
+                    env_id: env_id.to_string(),
+                    key: key.to_string(),
+                    secret: false,
+                }
+            } else {
+                InputBinding::DraftPath(id.to_string())
+            }
+        }
+    }
+}
 
 const ROW_INPUT_TARGETS: &[(&str, &str, &str)] = &[
     ("headers", "headers", "headers"),
@@ -379,9 +458,24 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
     for (id, path) in [("soap.action", "soap.soapAction"), ("soap.envelope", "soap.envelope")] {
         push(id.into(), string_at(draft, path), id == "soap.envelope", true, InputBinding::DraftPath(path.into()));
     }
-    for field in ["token", "username", "password", "key", "value", "tokenUrl", "clientId", "clientSecret", "scope"] {
+    for field in [
+        "token", "username", "password", "key", "value", "tokenUrl", "clientId", "clientSecret", "scope",
+        "grant", "clientAuth", "authUrl", "audience", "redirectUri", "tokenPrefix", "code", "accessToken",
+        "accessKeyId", "secretAccessKey", "sessionToken", "region", "service", "expiresIn",
+        "passphrase", "minTlsVersion", "serverName", "location",
+    ] {
         let id = format!("auth.{field}");
-        push(id, string_at(draft, &format!("auth.{field}")), false, true, InputBinding::DraftPath(format!("auth.{field}")));
+        let value = match draft.get("auth").and_then(|a| a.get(field)) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::Bool(flag)) => flag.to_string(),
+            _ => String::new(),
+        };
+        push(id, value, false, true, InputBinding::DraftPath(format!("auth.{field}")));
+    }
+    for field in ["certPem", "keyPem", "caPem", "p12Base64"] {
+        let id = format!("auth.{field}");
+        push(id, string_at(draft, &format!("auth.{field}")), true, true, InputBinding::DraftPath(format!("auth.{field}")));
     }
     for (target, arr_path, row_target) in ROW_INPUT_TARGETS {
         let rows = value_at(draft, arr_path).as_array().cloned().unwrap_or_default();
@@ -548,6 +642,7 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
         .map(|cols| cols.iter().map(|c| c.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0)).sum())
         .unwrap_or(0);
     let count_text = cx.t("core.requestCount").replace("{count}", &count.to_string());
+    let env_x = cx.window_width - 260.;
     div().h(px(52.)).flex().items_center().gap(px(14.)).pl(px(14.)).pr(px(12.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface)
         .child(div().flex().items_center().gap(px(10.))
@@ -560,7 +655,10 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
                 div().flex().items_center().gap(px(4.)).rounded(px(5.)).px(px(4.)).py(px(2.))
                     .child(widgets::raw_label(project_name, 11., p.ink_soft))
                     .child(widgets::icon(IconName::ChevronDown, 12., p.ink_faint)),
-                || Intent::OpenModal("project-switcher".into())))
+                || Intent::OpenContextMenu(
+                    Box::new(self::context_menu::ContextMenuTarget::ProjectPicker { width: 320. }),
+                    12., 54.,
+                )))
             .child(widgets::text("/", 11., p.ink_faint, FontWeight::NORMAL))
             .child(widgets::text(view_display_label(cx), 11., p.ink_faint, FontWeight::NORMAL))
             .child(widgets::mini_badge(count_text, &p)))
@@ -575,14 +673,29 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
             || Intent::OpenModal("search".into())))
         .child(div().ml_auto().flex().items_center().gap(px(8.))
             .child(widgets::label(cx.t("core.environment"), 10., p.ink_faint))
-            .child(top_chip(cx, "reqora-env", Some(IconName::Globe), env_name, cx.t("core.environment").into(), || Intent::OpenModal("environment".into())))
+            .child(widgets::clickable(cx,
+                div().h(px(28.)).min_w(px(96.)).max_w(px(180.)).px(px(8.))
+                    .flex().items_center().gap(px(6.)).rounded(px(7.))
+                    .border_1().border_color(p.border).bg(p.surface)
+                    .child(widgets::icon(IconName::Globe, 14., p.ink_faint))
+                    .child(div().flex_1().min_w(px(0.)).child(widgets::raw_label(env_name.clone(), 11.,
+                        if env_name == cx.t("shell.noEnv") { p.ink_faint } else { p.ink_soft })))
+                    .child(widgets::icon(IconName::ChevronDown, 12., p.ink_faint)),
+                move || {
+                    Intent::OpenContextMenu(
+                        Box::new(self::context_menu::ContextMenuTarget::EnvPicker {
+                            width: 248., estimated_height: 120.,
+                        }),
+                        env_x, 54.,
+                    )
+                }))
             .child(div().mx(px(4.)).h(px(16.)).w(px(1.)).bg(p.border))
             .child(top_chip(cx, "reqora-import", Some(IconName::Upload), cx.t("core.import"), cx.t("core.import.title").into(), || Intent::OpenModal("import-export".into())))
             .child(top_chip(cx, "reqora-export", Some(IconName::Download), cx.t("core.export"), cx.t("core.export.title").into(), || Intent::OpenModal("import-export".into())))
             .child(top_icon_button(cx, "reqora-console", IconName::Monitor, cx.show_console,
                 if cx.show_console { cx.t("core.console.close") } else { cx.t("core.console.open") }.into(), || Intent::ToggleConsole))
             .child(top_icon_button(cx, "reqora-theme-toggle", if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, false,
-                localize_text(if cx.mode == ThemeMode::Dark { "切换到浅色主题" } else { "切换到深色主题" }).into(), || Intent::ToggleTheme))
+                cx.t(if cx.mode == ThemeMode::Dark { "core.theme.toLight" } else { "core.theme.toDark" }).into(), || Intent::ToggleTheme))
             .child(top_chip(cx, "reqora-lang", Some(IconName::Languages), cx.lang().code().to_uppercase(), cx.t("core.lang.title").into(), {
                 let next_lang = cx.lang().toggle().code().to_string();
                 move || Intent::UpdateSettings("lang".into(), next_lang.clone())
@@ -676,12 +789,20 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
         cell = cell.child(close);
         let down = cx.dispatch.clone();
         let up = cx.dispatch.clone();
+        let ctx = cx.dispatch.clone();
+        let ctx_tab = crate::ui::context_menu::ContextMenuTarget::Tab {
+            tab_id: tab.id.clone(), index: display_tabs.iter().position(|t| t.id == tab.id).unwrap_or(0),
+            total: display_tabs.len(),
+        };
         cell = cell
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 if let Some(d) = &down { d(Intent::BeginTabDrag(drag_id.clone())); }
             })
             .on_mouse_up(MouseButton::Left, move |_, _, _| {
                 if let Some(d) = &up { d(Intent::DropOnTab(drop_id.clone())); }
+            })
+            .on_mouse_down(MouseButton::Right, move |event, _, _| {
+                crate::ui::context_menu::dispatch_open(&ctx, ctx_tab.clone(), event.position);
             });
         row = row.child(cell);
     }
@@ -809,56 +930,101 @@ pub fn main_pane(cx: &Cx<'_>) -> Div {
     col
 }
 
+/// Web `ConsolePanel` source filter chips, in the exact Web order.
+const CONSOLE_SOURCES: [(&str, &str); 8] = [
+    ("all", "response.console.all"),
+    ("http", "response.console.source.http"),
+    ("ws", "response.console.source.ws"),
+    ("mock", "response.console.source.mock"),
+    ("import", "response.console.source.import"),
+    ("mqtt", "response.console.source.mqtt"),
+    ("soap", "response.console.source.soap"),
+    ("grpc", "response.console.source.grpc"),
+];
+
+/// Local `HH:MM:SS` aligned with Web's `toLocaleTimeString("zh-CN", { hour12: false })`.
+/// Uses `date` with an explicit format string so no extra crate is needed; the
+/// value is a pure timestamp display and never touches request execution.
+fn console_time(ms: u64) -> String {
+    let secs = (ms / 1000) as i64;
+    let output = std::process::Command::new("date")
+        .args(["-r", &secs.to_string(), "+%H:%M:%S"])
+        .output();
+    if let Ok(output) = output && output.status.success()
+        && let Ok(text) = String::from_utf8(output.stdout) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() { return trimmed.to_string(); }
+    }
+    let s = secs.unsigned_abs() % 86_400;
+    format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+}
+
 pub fn console(cx: &Cx<'_>) -> Div {
     if !cx.show_console { return div(); }
     let p = palette(cx.mode);
     let filter = cx.snap.console_filter.as_str();
-    let filtered: Vec<&String> = cx.snap.logs.iter().filter(|line| match filter {
-        "error" => line.contains("失败") || line.contains("错误") || line.contains("error"),
-        "warn" => line.contains("警告") || line.contains("失败") || line.contains("warn"),
-        _ => true,
+    let sources = &cx.snap.log_sources;
+    let indices: Vec<usize> = (0..cx.snap.logs.len()).filter(|&i| {
+        filter == "all" || sources.get(i).map(String::as_str) == Some(filter)
     }).collect();
-    let visible: Vec<&String> = if cx.snap.console_autoscroll {
-        filtered.iter().rev().take(60).copied().collect()
+    let empty = cx.t("response.console.empty");
+
+    let mut body = div().flex_1().min_h(px(0.)).py(px(4.));
+    if indices.is_empty() {
+        body = body.child(widgets::label(empty, 10.5, p.ink_faint).px(px(12.)).py(px(3.)));
     } else {
-        filtered.iter().take(60).copied().collect()
-    };
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().gap(px(2.));
-    for line in visible {
-        col = col.child(widgets::raw_mono(line.clone(), 10., p.ink_soft));
+        for i in indices.iter().rev().take(200) {
+            let line = cx.snap.logs[*i].clone();
+            let src = sources.get(*i).map(String::as_str).unwrap_or("http");
+            let src_label = cx.t(&format!("response.console.source.{src}"));
+            let time = console_time(cx.snap.log_times.get(*i).copied().unwrap_or(0));
+            let color = if src == "ws" { p.brand[6] } else { p.ink_faint };
+            body = body.child(
+                div().flex().items_baseline().gap(px(8.)).px(px(12.)).py(px(1.5))
+                    .font_family("Menlo").text_size(px(10.5)).line_height(px(16.8))
+                    .child(widgets::raw_label(time, 10.5, p.ink_faint))
+                    .child(div().px(px(5.)).rounded(px(4.)).bg(p.surface_sunken)
+                        .child(widgets::raw_label(src_label, 9., color)))
+                    .child(widgets::raw_label(line, 10.5, p.ink_soft))
+            );
+        }
     }
-    if filtered.is_empty() {
-        col = col.child(widgets::label(if cx.snap.logs.is_empty() {
-            "发送请求、运行用例/场景/压测后将在此显示诊断日志"
-        } else {
-            "当前过滤条件下没有日志"
-        }, 10., p.ink_faint));
+    let mut head = div().h(px(28.)).flex_shrink_0().flex().items_center().gap(px(8.))
+        .border_b_1().border_color(p.border).bg(p.surface_muted).px(px(10.))
+        .child(widgets::text(cx.t("response.console.title"), 10., p.ink_soft, FontWeight::BOLD))
+        .child(widgets::mini_badge(indices.len().to_string(), &p))
+        .child(div().ml(px(8.)).flex().items_center().gap(px(2.)));
+    for (key, label_key) in CONSOLE_SOURCES {
+        let active = filter == key;
+        let key_static: &'static str = match key {
+            "all" => "all", "http" => "http", "ws" => "ws", "mock" => "mock",
+            "import" => "import", "mqtt" => "mqtt", "soap" => "soap", _ => "grpc",
+        };
+        let chip = div().px(px(8.)).py(px(2.)).rounded(px(999.))
+            .text_size(px(10.))
+            .text_color(if active { p.brand[6] } else { p.ink_faint })
+            .bg(if active { p.brand[0] } else { p.surface.alpha(0.) })
+            .child(widgets::label(label_key, 10., if active { p.brand[6] } else { p.ink_faint }));
+        head = head.child(widgets::clickable(cx, chip, move || Intent::ConsoleFilter(key_static.into())));
     }
-    let filter_for = |value: &'static str| {
-        widgets::chip(cx, match value {
-            "error" => "错误", "warn" => "警告", _ => "全部"
-        }, filter == value, move || Intent::ConsoleFilter(value.into()))
-    };
     let autoscroll = cx.snap.console_autoscroll;
-    div().h(px(140.)).flex_shrink_0().flex().flex_col().gap(px(4.))
-        .border_t_1().border_color(p.border).bg(p.surface_muted).px(px(12.)).py(px(7.))
-        .child(div().flex().items_center().gap(px(6.))
-            .child(widgets::label("控制台日志", 11., p.ink_soft))
-            .child(widgets::pill(format!("{} 条", cx.snap.logs.len()), p.brand[6], p.brand[0]))
-            .child(filter_for("all"))
-            .child(filter_for("warn"))
-            .child(filter_for("error"))
-            .child(widgets::chip(cx, "自动滚动", autoscroll, move || {
-                Intent::ConsoleAutoscroll(!autoscroll)
-            }))
-            .child(div().ml_auto().flex().items_center().gap(px(6.))
-                .child(widgets::clickable(cx,
-                    div().px(px(6.)).child(widgets::label("清空", 9.5, p.ink_faint)),
-                    || Intent::ClearConsole))
-                .child(widgets::clickable(cx,
-                    div().px(px(6.)).child(widgets::label("收起", 9.5, p.ink_faint)),
-                    || Intent::ToggleConsole))))
-        .child(widgets::styled_scroll(col, gpui_kit::component::scroll::ScrollbarAxis::Vertical))
+    let auto_check = widgets::clickable(cx,
+        div().flex().items_center().gap(px(5.))
+            .child(icon(if autoscroll { IconName::SquareCheck } else { IconName::Square }, 10., p.brand[6]))
+            .child(widgets::label(cx.t("response.console.autoScroll"), 10., p.ink_faint)),
+        move || Intent::ConsoleAutoscroll(!autoscroll));
+    let icon_action = |id: &'static str, name: IconName, tip: &'static str, intent: Intent| {
+        widgets::icon_button(cx, id, name, 24., 12., false, Some(tip.into()), move || intent.clone())
+    };
+    div().h(px(200.)).flex_shrink_0().flex().flex_col()
+        .border_t_1().border_color(p.border).bg(p.surface)
+        .child(head
+            .child(div().ml_auto().flex().items_center().gap(px(4.))
+                .child(auto_check)
+                .child(icon_action("console-clear", IconName::Trash, "response.console.clear", Intent::ClearConsole))
+                .child(icon_action("console-collapse", IconName::ChevronDown, "response.console.collapse", Intent::ToggleConsole))
+                .child(icon_action("console-close", IconName::X, "response.console.close", Intent::ToggleConsole))))
+        .child(widgets::styled_scroll(body, gpui_kit::component::scroll::ScrollbarAxis::Vertical))
 }
 
 pub const STATUS_SYNC_LABEL: &str = "同步 本机模式";
@@ -991,6 +1157,7 @@ pub struct AppView {
     var_highlight: usize,
     var_signature: String,
     var_dismissed: bool,
+    context_menu: Option<self::context_menu::ContextMenu>,
     _keystroke_subscription: Option<gpui_kit::Subscription>,
     _activation_subscription: Option<gpui_kit::Subscription>,
 }
@@ -1039,7 +1206,9 @@ impl AppView {
         let weak = cx.weak_entity();
         let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = weak.update(cx, |view, cx| {
-                view.handle_var_keystroke(event, window, cx);
+                if !view.handle_picker_keystroke(event, cx) {
+                    view.handle_var_keystroke(event, window, cx);
+                }
             });
         });
         Self {
@@ -1059,6 +1228,7 @@ impl AppView {
             var_highlight: 0,
             var_signature: String::new(),
             var_dismissed: false,
+            context_menu: None,
             _keystroke_subscription: Some(keystroke_subscription),
             _activation_subscription: None,
         }
@@ -1070,11 +1240,27 @@ impl AppView {
         cx: &Context<Self>,
         snap: &WorkspaceSnapshot,
     ) -> Option<VarMenu> {
-        let entity = self.inputs.get("url")?.clone();
-        let state = entity.read(cx);
-        let focused = state.focus_handle(cx).is_focused(window);
-        let value = state.value().to_string();
-        let caret = state.cursor();
+        let (id, value, caret, focused) = if let Some((id, entity)) = self.inputs.iter()
+            .find(|(id, entity)| {
+                var_completion_input(id)
+                    && entity.read(cx).focus_handle(cx).is_focused(window)
+            })
+        {
+            let state = entity.read(cx);
+            (id.clone(), state.value().to_string(), state.cursor(),
+                state.focus_handle(cx).is_focused(window))
+        } else if let Some((id, entity)) = self.textareas.iter()
+            .find(|(id, entity)| {
+                var_completion_input(id)
+                    && entity.read(cx).focus_handle(cx).is_focused(window)
+            })
+        {
+            let state = entity.read(cx);
+            (id.clone(), state.value().to_string(), state.cursor(),
+                state.focus_handle(cx).is_focused(window))
+        } else {
+            return None;
+        };
         let signature = format!("{value}\0{caret}\0{focused}");
         if self.var_signature != signature {
             self.var_signature = signature;
@@ -1093,25 +1279,118 @@ impl AppView {
         }
         let highlight = self.var_highlight.min(suggestions.len() - 1);
         self.var_highlight = highlight;
-        Some(VarMenu { query: trigger.query.clone(), trigger, suggestions, highlight })
+        Some(VarMenu { input_id: id, query: trigger.query.clone(), trigger, suggestions, highlight })
     }
 
     fn accept_var_completion(
         &mut self,
-        trigger: &CompletionTrigger,
+        menu: &VarMenu,
         insert: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(entity) = self.inputs.get("url").cloned() else { return };
-        let value = entity.read(cx).value().to_string();
-        let (next, caret) = apply_completion(&value, trigger, insert);
-        let column = utf16_column(&next, caret);
-        entity.update(cx, |state, cx| {
-            state.set_value(next.clone(), window, cx);
-            state.set_cursor_position(Position::new(0, column), window, cx);
-        });
-        self.workspace.dispatch(Intent::SetUrl(next));
+        let (value, next) = if let Some(entity) = self.inputs.get(&menu.input_id).cloned() {
+            let value = entity.read(cx).value().to_string();
+            let (next, caret) = apply_completion(&value, &menu.trigger, insert);
+            let column = utf16_column(&next, caret);
+            entity.update(cx, |state, cx| {
+                state.set_value(next.clone(), window, cx);
+                state.set_cursor_position(Position::new(0, column), window, cx);
+            });
+            (value, next)
+        } else if let Some(entity) = self.textareas.get(&menu.input_id).cloned() {
+            let value = entity.read(cx).value().to_string();
+            let (next, caret) = apply_completion(&value, &menu.trigger, insert);
+            entity.update(cx, |state, cx| {
+                state.set_value(next.clone(), window, cx);
+                state.set_cursor_position(Position::new(0, caret as u32), window, cx);
+            });
+            (value, next)
+        } else {
+            return;
+        };
+        let _ = value;
+        let intent = if menu.input_id == "url" {
+            Intent::SetUrl(next)
+        } else if menu.input_id == "body.content" {
+            Intent::SetBodyContent(next)
+        } else {
+            input_binding_for(&menu.input_id).intent(next)
+        };
+        self.workspace.dispatch(intent);
+    }
+
+    /// Keyboard navigation for topbar / editor picker dropdowns: Arrow keys,
+    /// Home/End, Enter to commit and Escape to dismiss (Web listbox behavior).
+    fn handle_picker_keystroke(
+        &mut self,
+        event: &gpui_kit::KeystrokeEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(menu) = self.context_menu.as_mut() else { return false };
+        let snap = self.workspace.snapshot();
+        let count = self::context_menu::picker_action_count(&snap, &menu.target);
+        if count == 0 {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let current = menu.highlight;
+        match key {
+            "escape" => {
+                self.workspace.dispatch(Intent::CloseContextMenu);
+                self.context_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            "down" | "arrowdown" => {
+                let next = match current {
+                    Some(i) if i + 1 < count => i + 1,
+                    _ => 0,
+                };
+                menu.highlight = Some(next);
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            "up" | "arrowup" => {
+                let next = match current {
+                    Some(i) if i > 0 => i - 1,
+                    _ => count - 1,
+                };
+                menu.highlight = Some(next);
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            "home" => {
+                menu.highlight = Some(0);
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            "end" => {
+                menu.highlight = Some(count.saturating_sub(1));
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            "enter" => {
+                if let Some(index) = current {
+                    let intents = self::context_menu::picker_intents(&snap, &menu.target, index);
+                    self.workspace.dispatch(Intent::CloseContextMenu);
+                    self.context_menu = None;
+                    for intent in intents {
+                        self.workspace.dispatch(intent);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     fn handle_var_keystroke(
@@ -1146,7 +1425,7 @@ impl AppView {
             }
             CompletionKeyAction::Accept => {
                 let insert = menu.suggestions[menu.highlight].insert.clone();
-                self.accept_var_completion(&menu.trigger, &insert, window, cx);
+                self.accept_var_completion(&menu, &insert, window, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -1155,6 +1434,12 @@ impl AppView {
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>, snap: &WorkspaceSnapshot) {
         let specs = collect_input_specs(snap);
+        if let Some(menu) = self.workspace.take_context_menu() {
+            self.context_menu = Some(menu);
+        }
+        if !snap.context_menu_open && self.context_menu.is_some() {
+            self.context_menu = None;
+        }
         let sender = self.workspace.sender();
         let context = input_sync_context(snap);
         let context_changed = self.sync_context != context;
@@ -1354,13 +1639,16 @@ impl Render for AppView {
             inputs: &self.inputs,
             textareas: &self.textareas,
             var_menu: var_menu.as_ref(),
+            context_menu: self.context_menu.as_ref(),
             window_width,
             window_height,
             split_h: Some(&self.split_h),
             split_v: Some(&self.split_v),
         };
         let p = palette(mode);
-        let main = if view == SideView::Apis {
+        // Web 的「用例」入口只切换侧栏内容，中间仍保持已打开的请求编辑 / 响应区。
+        // GPUI 原有「从当前请求建用例 / 批量运行 / 新建用例」等用例管理入口迁至 Suites 页。
+        let main = if view == SideView::Apis || view == SideView::Cases {
             main_pane(&render_cx)
         } else {
             div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col()
@@ -1417,7 +1705,10 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &EscapeAction, _: &mut Window, cx: &mut Context<Self>| {
                 let snap = this.workspace.snapshot();
-                if snap.renaming_tab.is_some() {
+                if this.context_menu.is_some() {
+                    this.context_menu = None;
+                    this.workspace.dispatch(Intent::CloseContextMenu);
+                } else if snap.renaming_tab.is_some() {
                     this.workspace.dispatch(Intent::CancelTabRename);
                 } else if !snap.modal.is_empty() {
                     this.workspace.dispatch(Intent::CloseModal);
@@ -1427,6 +1718,9 @@ impl Render for AppView {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut AppView, _: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                if this.context_menu.take().is_some() {
+                    this.workspace.dispatch(Intent::CloseContextMenu);
+                }
                 window.focus(&this.focus_handle, cx);
             }))
             .child(topbar(&render_cx))
@@ -1443,6 +1737,7 @@ impl Render for AppView {
             .child(modals::load_overlay(&render_cx))
             .child(widgets::toast_bar(&render_cx))
             .child(modals::modal_overlay(&render_cx))
+            .children(self::context_menu::overlay(&render_cx, self.context_menu.as_ref()))
     }
 }
 
@@ -1677,6 +1972,7 @@ mod visual_view_tests {
             snap, mode, view, detail_tab, editor_tab, response_tab,
             show_console: true, stacked: snap.stacked,
             dispatch: None, inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None,
             window_width: 1280., window_height: 820., split_h: None, split_v: None,
         };
         let _ = topbar(&cx);
@@ -1713,6 +2009,7 @@ mod visual_view_tests {
         let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
         let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
         let menu = VarMenu {
+            input_id: "url".into(),
             query: "t".into(),
             trigger: CompletionTrigger { start: 0, end: 3, query: "t".into() },
             suggestions: vec![
@@ -1739,7 +2036,7 @@ mod visual_view_tests {
             snap: &snap, mode: ThemeMode::Dark, view: SideView::Apis, detail_tab: DetailTab::Debug,
             editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
             show_console: false, stacked: false, dispatch: None,
-            inputs: &inputs, textareas: &textareas, var_menu: Some(&menu),
+            inputs: &inputs, textareas: &textareas, var_menu: Some(&menu), context_menu: None,
             window_width: 1280., window_height: 820., split_h: None, split_v: None,
         };
         let _ = editor::request_editor(&cx);
@@ -1872,6 +2169,7 @@ mod visual_view_tests {
             editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
             show_console: false, stacked: false, dispatch: None,
             inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None,
             window_width: 1280., window_height: 820., split_h: None, split_v: None,
         };
         assert_eq!(cx.lang(), Lang::En);
@@ -1934,6 +2232,7 @@ mod visual_view_tests {
                     editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
                     show_console: false, stacked: false, dispatch: None,
                     inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None,
                     window_width: 1280., window_height: 820.,
                     split_h: None, split_v: None,
                 };
@@ -1956,6 +2255,7 @@ mod visual_view_tests {
                 snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab, editor_tab,
                 response_tab, show_console: false, stacked: false, dispatch: dispatch.clone(),
                 inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None,
                 window_width: 1280., window_height: 820., split_h: None, split_v: None,
             };
             render(&cx);
@@ -2016,6 +2316,7 @@ mod visual_view_tests {
                 editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
                 show_console: false, stacked: false, dispatch: dispatch.clone(),
                 inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None,
                 window_width: 1536., window_height: 975., split_h: None, split_v: None,
             };
             widgets::reset_label_ids();

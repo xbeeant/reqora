@@ -18,7 +18,8 @@ use std::thread::JoinHandle;
 /// Maximum open centre tabs before the oldest editable tab is frozen.
 const MAX_OPEN_TABS: usize = 12;
 /// Maximum captured log lines kept in memory for the console / error view.
-const MAX_LOGS: usize = 400;
+/// Web keeps 500 (`src/store/workspace/slices/core.ts`).
+const MAX_LOGS: usize = 500;
 /// Maximum protocol frames retained in the published snapshot.
 const MAX_PROTOCOL_EVENTS: usize = 200;
 /// Maximum response body preview retained in a published snapshot.
@@ -46,6 +47,11 @@ impl SenderHandle {
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
+        if let Intent::OpenContextMenu(target, x, y) = &intent {
+            let mut menu = crate::ui::context_menu::ContextMenu { target: (**target).clone(), x: *x, y: *y, highlight: None };
+            menu.clamp(1536., 975.);
+            state.pending_context_menu = Some(menu);
+        }
         state.queue.push_back(Task { generation, intent });
         condvar.notify_one();
         Ok(())
@@ -74,9 +80,17 @@ pub struct WorkspaceSnapshot {
     pub stacked: bool,
     /// Request-editor send split menu (发送 / 发送并下载) open state.
     pub send_menu_open: bool,
+    /// Right-click context menu open state (mirrors Web `treeMenu` / `menu`).
+    pub context_menu_open: bool,
     pub modal: String,
     pub search_query: String,
     pub logs: Vec<String>,
+/// Unix ms of each entry in `logs`, aligned by index. Used by the console
+/// panel to render local HH:MM:SS timestamps like Web's `ConsoleEntry.at`.
+pub log_times: Vec<u64>,
+/// Structured console source per log line (`http`, `ws`, `mock`, `import`, …).
+/// Mirrors Web's `ConsoleEntry.source`; GPUI-only log lines default to `http`.
+pub log_sources: Vec<String>,
     pub modal_fields: HashMap<String, String>,
     pub export_text: String,
     pub protocol_result: Option<Value>,
@@ -95,6 +109,8 @@ pub struct WorkspaceSnapshot {
     pub history_detail: Option<Value>,
     pub history_stats: Option<Value>,
     pub history_next_cursor: Option<Value>,
+    /// Web `Sidebar` history kind filter (`all` / `api` / `case` / `scenario` / `benchmark`).
+    pub history_kind: String,
     pub toast: Option<Value>,
     pub project: Value,
     pub projects: Vec<Value>,
@@ -157,6 +173,7 @@ impl Default for WorkspaceSnapshot {
     fn default() -> Self {
         Self {
             generation: 0,
+            context_menu_open: false,
             snapshot: {
                 let mut snapshot = json!({
                     "version": 1, "collections": [], "environments": [], "seeded": false,
@@ -176,7 +193,7 @@ impl Default for WorkspaceSnapshot {
             view: "apis".into(), detail_tab: "debug".into(),
             editor_tab: "params".into(), response_tab: "body".into(),
             show_console: false, stacked: false, send_menu_open: false, modal: String::new(),
-            search_query: String::new(), logs: Vec::new(),
+            search_query: String::new(), logs: Vec::new(), log_times: Vec::new(), log_sources: Vec::new(),
             modal_fields: HashMap::new(), export_text: String::new(),
             protocol_result: None, grpc_schema: None, grpc_stream: None,
             mcp_catalog: BTreeMap::new(),
@@ -188,6 +205,7 @@ impl Default for WorkspaceSnapshot {
             history_detail: None,
             history_stats: None,
             history_next_cursor: None,
+            history_kind: "all".into(),
             toast: None,
             project: Value::Null,
             projects: Vec::new(),
@@ -290,6 +308,7 @@ struct Shared {
     published: Generation,
     queue: VecDeque<Task>,
     subscribers: Vec<Sender<WorkspaceSnapshot>>,
+    pending_context_menu: Option<crate::ui::context_menu::ContextMenu>,
     closed: bool,
 }
 
@@ -307,6 +326,7 @@ impl Workspace {
                 published: 0,
                 queue: VecDeque::new(),
                 subscribers: Vec::new(),
+                pending_context_menu: None,
                 closed: false,
             }),
             Condvar::new(),
@@ -338,12 +358,22 @@ impl Workspace {
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
+        if let Intent::OpenContextMenu(target, x, y) = &intent {
+            let mut menu = crate::ui::context_menu::ContextMenu { target: (**target).clone(), x: *x, y: *y, highlight: None };
+            menu.clamp(1536., 975.);
+            state.pending_context_menu = Some(menu);
+        }
         state.queue.push_back(Task { generation, intent });
         condvar.notify_one();
     }
 
     pub fn snapshot(&self) -> WorkspaceSnapshot {
         self.shared.0.lock().map(|s| s.snapshot.clone()).unwrap_or_default()
+    }
+
+    /// Take a pointer-positioned context menu emitted by the worker.
+    pub fn take_context_menu(&self) -> Option<crate::ui::context_menu::ContextMenu> {
+        self.shared.0.lock().ok()?.pending_context_menu.take()
     }
 
     pub fn generation(&self) -> Generation {
@@ -547,6 +577,8 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     state.history_diff = result.history_diff.clone();
     if result.logs.len() >= state.logs.len() {
         state.logs = result.logs.clone();
+        state.log_times.resize(state.logs.len(), 0);
+        state.log_sources.resize(state.logs.len(), "http".into());
     }
     state.toast = result.toast.clone();
     if result.error.is_some() {
@@ -597,6 +629,8 @@ fn merge_sync_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnaps
         for entry in &result.logs[base.logs.len()..] {
             if !state.logs.contains(entry) {
                 state.logs.push(entry.clone());
+                state.log_times.push(now_ms());
+                state.log_sources.push("http".into());
             }
         }
     }
@@ -1142,10 +1176,26 @@ fn active_tab_frozen(state: &WorkspaceSnapshot) -> bool {
 }
 
 fn push_log(state: &mut WorkspaceSnapshot, line: impl Into<String>) {
-    state.logs.push(crate::redact::redact_free_text(&line.into()));
+    push_console_log(state, "info", "http", line);
+}
+
+/// Append a redacted structured console entry mirroring Web's `pushConsole`.
+/// `level` and `source` stay aligned with `logs` / `log_times` by index.
+fn push_console_log(state: &mut WorkspaceSnapshot, level: &str, source: &str, line: impl Into<String>) {
+    let line = crate::redact::redact_free_text(&line.into());
+    let level = if level == "warn" || level == "error" { level } else { "info" };
+    let text = match level {
+        "warn" | "error" => format!("✕ {line}"),
+        _ => line,
+    };
+    state.logs.push(text);
+    state.log_times.push(now_ms());
+    state.log_sources.push(source.into());
     if state.logs.len() > MAX_LOGS {
         let drop_count = state.logs.len() - MAX_LOGS;
         state.logs.drain(..drop_count);
+        state.log_times.drain(..drop_count);
+        state.log_sources.drain(..drop_count);
     }
 }
 
@@ -1973,14 +2023,18 @@ fn attach_assertions(response: &mut Value, draft: &Value, expected_status: Optio
 
 fn log_response(state: &mut WorkspaceSnapshot, method: &str, url: &str, response: &Value) {
     let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
-    let time = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    let time_ms = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+    let size = response.get("size").and_then(Value::as_u64).unwrap_or(0);
     let safe_url = crate::redact::redact_free_text(url);
     if status == 0 {
         let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求失败");
         let code = response.get("errorCode").and_then(Value::as_str).unwrap_or("error");
-        push_log(state, format!("{method} {safe_url} -> {code}: {}", crate::redact::redact_free_text(message)));
+        let line = format!("{method} {safe_url} -> {code}: {}", crate::redact::redact_free_text(message));
+        push_console_log(state, "error", "http", line);
     } else {
-        push_log(state, format!("{method} {safe_url} -> {status} ({time} ms)"));
+        let line = format!("← {status} {method} {safe_url} · {time_ms}ms · {size}B");
+        let level = if (200..400).contains(&status) { "info" } else { "warn" };
+        push_console_log(state, level, "http", line);
     }
 }
 
@@ -2574,12 +2628,12 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
         Ok(value) => {
             apply_protocol_success(state, kind, payload, value);
             state.protocol_result = Some(json!({ "ok": true, "kind": kind, "result": value }));
-            push_log(state, format!("协议操作成功: {kind}"));
+            push_console_log(state, "info", "ws", format!("协议操作成功: {kind}"));
         }
         Err(error) => {
             apply_protocol_failure(state, kind, payload, error);
             state.protocol_result = Some(json!({ "ok": false, "kind": kind, "error": error }));
-            push_log(state, format!("协议操作失败: {kind} — {error}"));
+            push_console_log(state, "error", "ws", format!("协议操作失败: {kind} — {error}"));
             state.error = Some(crate::redact::redact_free_text(&format!("协议操作失败: {kind} — {error}")));
             toast(state, "warn", format!("{kind} 失败"));
         }
@@ -3287,6 +3341,125 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                                 items.push(duplicate);
                             }
                             break;
+                        }
+                    }
+                }
+            state.modal.clear();
+        }
+        "move-request-folder" => {
+            let request_id = str_at("requestId");
+            let folder = str_at("folder");
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+                for col in cols.iter_mut() {
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                        && let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(request_id.as_str())) {
+                            if folder.is_empty() {
+                                item.as_object_mut().map(|obj| obj.remove("folder"));
+                            } else {
+                                item["folder"] = json!(folder);
+                            }
+                    }
+                }
+            }
+            state.modal.clear();
+        }
+        "rename-folder" => {
+            let collection_id = str_at("collectionId");
+            let from = str_at("from");
+            let to = str_at("to");
+            if to.is_empty() || to.contains("..") || from == to || from.starts_with(&format!("{to}/")) || to.starts_with(&format!("{from}/")) {
+                return;
+            }
+            let parent = from.rsplit('/').nth(1).map(|p| format!("{p}/")).unwrap_or_default();
+            let target = format!("{parent}{to}");
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
+                    if let Some(folders) = col.get_mut("folders").and_then(Value::as_array_mut) {
+                        for entry in folders.iter_mut() {
+                            if let Some(path) = entry.as_str() {
+                                if path == from {
+                                    *entry = json!(target);
+                                } else if path.starts_with(&format!("{from}/")) {
+                                    *entry = json!(format!("{target}{}", &path[from.len()..]));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) {
+                        for item in items.iter_mut() {
+                            if let Some(path) = item.get("folder").and_then(Value::as_str) {
+                                if path == from {
+                                    item["folder"] = json!(target);
+                                } else if path.starts_with(&format!("{from}/")) {
+                                    item["folder"] = json!(format!("{target}{}", &path[from.len()..]));
+                                }
+                            }
+                        }
+                    }
+                }
+            state.modal.clear();
+        }
+        "move-folder" => {
+            let collection_id = str_at("collectionId");
+            let from = str_at("from");
+            let to = str_at("to");
+            if from.is_empty() || from.contains("..") || to.contains("..") || to.starts_with(&format!("{from}/")) {
+                return;
+            }
+            let leaf = from.rsplit('/').next().unwrap_or(&from);
+            let target = if to.is_empty() { leaf.to_string() } else { format!("{to}/{leaf}") };
+            if target == from || target.starts_with(&format!("{from}/")) {
+                return;
+            }
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
+                    if let Some(folders) = col.get_mut("folders").and_then(Value::as_array_mut) {
+                        for entry in folders.iter_mut() {
+                            if let Some(path) = entry.as_str() {
+                                if path == from {
+                                    *entry = json!(target);
+                                } else if path.starts_with(&format!("{from}/")) {
+                                    *entry = json!(format!("{target}{}", &path[from.len()..]));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) {
+                        for item in items.iter_mut() {
+                            if let Some(path) = item.get("folder").and_then(Value::as_str) {
+                                if path == from {
+                                    item["folder"] = json!(target);
+                                } else if path.starts_with(&format!("{from}/")) {
+                                    item["folder"] = json!(format!("{target}{}", &path[from.len()..]));
+                                }
+                            }
+                        }
+                    }
+                }
+            state.modal.clear();
+        }
+        "delete-folder" => {
+            let collection_id = str_at("collectionId");
+            let path = str_at("path");
+            if path.is_empty() { return; }
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
+                    let parent = path.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+                    if let Some(folders) = col.get_mut("folders").and_then(Value::as_array_mut) {
+                        folders.retain(|entry| entry.as_str().map(|p| p != path && !p.starts_with(&format!("{path}/"))).unwrap_or(true));
+                    }
+                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) {
+                        for item in items.iter_mut() {
+                            if let Some(folder) = item.get("folder").and_then(Value::as_str)
+                                && (folder == path || folder.starts_with(&format!("{path}/"))) {
+                                    let rest = folder[path.len()..].to_string();
+                                    let next = format!("{parent}{rest}");
+                                    if next.is_empty() {
+                                        item.as_object_mut().map(|obj| obj.remove("folder"));
+                                    } else {
+                                        item["folder"] = json!(next);
+                                    }
+                            }
                         }
                     }
                 }
@@ -4746,7 +4919,9 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
 async fn refresh_history(state: &mut WorkspaceSnapshot) {
     let project_id = crate::engine::active_project_id();
     let limit = 50;
-    match crate::engine::history_page(Some("project"), Some(&project_id), None, None, limit, None) {
+    let kind = state.history_kind.clone();
+    let kind_filter = (!kind.is_empty() && kind != "all").then_some(kind.as_str());
+    match crate::engine::history_page(Some("project"), Some(&project_id), kind_filter, None, limit, None) {
         Ok(page) => {
             state.history_items = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
             state.history_next_cursor = page.get("nextCursor").cloned().filter(|v| !v.is_null());
@@ -4756,6 +4931,103 @@ async fn refresh_history(state: &mut WorkspaceSnapshot) {
             state.history_items.clear();
             state.error = Some(error);
         }
+    }
+}
+
+fn draft_auth_object(draft: &mut Value) -> &mut serde_json::Map<String, Value> {
+    if !draft.get("auth").is_some_and(Value::is_object) {
+        if let Some(root) = draft.as_object_mut() {
+            root.insert("auth".into(), json!({}));
+        }
+    }
+    draft.get_mut("auth").and_then(Value::as_object_mut).expect("auth object")
+}
+
+fn store_oauth2_token(state: &mut WorkspaceSnapshot, token: reqora_core::service::auth::OAuth2TokenState) {
+    modify_draft(state, |draft| {
+        let obj = draft_auth_object(draft);
+        obj.insert("accessToken".into(), json!(token.access_token));
+        obj.insert("refreshToken".into(), json!(token.refresh_token));
+        obj.insert("tokenType".into(), json!(token.token_type));
+        obj.insert("expiresAt".into(), json!(token.expires_at));
+    });
+    let lang = crate::i18n::Lang::from_code(&state.lang);
+    state.modal_fields.remove("oauth.error");
+    state.modal_fields.insert("oauth.hint".into(), crate::i18n::t_for(lang, "request.editor.oauth.hint.authorized"));
+}
+
+async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    use reqora_core::service::auth::{OAuth2Config, authorize_url, exchange_code, oauth2_outcome, pkce_pair};
+    if active_tab_frozen(state) {
+        state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
+        return;
+    }
+    let draft_auth = state.draft.get("auth").cloned().unwrap_or_else(|| json!({}));
+    let field = |key: &str| draft_auth.get(key).and_then(Value::as_str).map(str::to_string);
+    let cfg = OAuth2Config {
+        grant: field("grant").unwrap_or_else(|| "authorizationCode".into()),
+        token_url: field("tokenUrl"),
+        auth_url: field("authUrl"),
+        client_id: field("clientId"),
+        client_secret: field("clientSecret"),
+        scope: field("scope"),
+        audience: field("audience"),
+        redirect_uri: field("redirectUri"),
+        username: field("username"),
+        password: field("password"),
+        code: field("code"),
+        code_verifier: field("codeVerifier"),
+        access_token: field("accessToken"),
+        refresh_token: field("refreshToken"),
+        token_type: field("tokenType"),
+        expires_at: draft_auth.get("expiresAt").and_then(Value::as_i64),
+        token_prefix: field("tokenPrefix"),
+        client_auth: field("clientAuth"),
+    };
+    let lang = crate::i18n::Lang::from_code(&state.lang);
+    state.modal_fields.remove("oauth.error");
+    match payload.get("op").and_then(Value::as_str).unwrap_or("token") {
+        "authorize" => {
+            let (verifier, challenge) = pkce_pair();
+            let state_id = format!("st_{}", now_ms());
+            match authorize_url(&cfg, &state_id, Some(&challenge)) {
+                Ok(url) => {
+                    modify_draft(state, |draft| {
+                        let obj = draft_auth_object(draft);
+                        obj.insert("codeVerifier".into(), json!(verifier));
+                        obj.insert("state".into(), json!(state_id));
+                        obj.insert("pkce".into(), json!(true));
+                    });
+                    state.modal_fields.insert("oauth.authorizeUrl".into(), url);
+                    state.modal_fields.insert("oauth.hint".into(), crate::i18n::t_for(lang, "request.editor.oauth.hint.browser"));
+                }
+                Err(error) => {
+                    state.modal_fields.insert("oauth.error".into(), error.to_string());
+                }
+            }
+        }
+        "exchange" => {
+            let code = cfg.code.clone().unwrap_or_default();
+            if code.trim().is_empty() {
+                state.modal_fields.insert("oauth.error".into(), crate::i18n::t_for(lang, "request.editor.oauth.error.authorize"));
+                return;
+            }
+            let verifier = cfg.code_verifier.clone();
+            match exchange_code(&cfg, code.trim(), verifier.as_deref()).await {
+                Ok(token) => store_oauth2_token(state, token),
+                Err(error) => { state.modal_fields.insert("oauth.error".into(), error.to_string()); }
+            }
+        }
+        _ => match oauth2_outcome(&cfg).await {
+            Ok(outcome) => {
+                if let Some(token) = outcome.oauth2 {
+                    store_oauth2_token(state, token);
+                } else {
+                    state.modal_fields.insert("oauth.error".into(), crate::i18n::t_for(lang, "request.editor.oauth.error.authorize"));
+                }
+            }
+            Err(error) => { state.modal_fields.insert("oauth.error".into(), error.to_string()); }
+        },
     }
 }
 
@@ -4783,7 +5055,9 @@ async fn apply_history_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let cursor = state.history_next_cursor.clone();
             if let Some(cursor) = cursor {
                 let project_id = crate::engine::active_project_id();
-                match crate::engine::history_page(Some("project"), Some(&project_id), None, None, 50, Some(cursor)) {
+                let kind = state.history_kind.clone();
+                let kind_filter = (!kind.is_empty() && kind != "all").then_some(kind.as_str());
+                match crate::engine::history_page(Some("project"), Some(&project_id), kind_filter, None, 50, Some(cursor)) {
                     Ok(page) => {
                         if let Some(items) = page.get("items").and_then(Value::as_array) {
                             state.history_items.extend(items.iter().cloned());
@@ -5950,7 +6224,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             // cancellation cannot be lost to scheduling order.
             crate::engine::cancel_current();
             state.is_sending = false;
-            push_log(&mut state, "请求已取消");
+            push_console_log(&mut state, "warn", "http", "请求已取消");
             toast(&mut state, "warn", "已取消当前请求");
         }
         Intent::ToggleTheme => {
@@ -5966,9 +6240,17 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         }
         Intent::ToggleConsole => { state.show_console = !state.show_console; }
         Intent::ConsoleFilter(filter) => { state.console_filter = filter; }
+        Intent::SetHistoryKind(kind) => {
+            if state.history_kind != kind {
+                state.history_kind = kind;
+                refresh_history(&mut state).await;
+            }
+        }
         Intent::ConsoleAutoscroll(enabled) => { state.console_autoscroll = enabled; }
         Intent::ClearConsole => {
             state.logs.clear();
+            state.log_times.clear();
+            state.log_sources.clear();
             toast(&mut state, "ok", "控制台日志已清空");
         }
         Intent::ToggleSplitLayout => {
@@ -6058,6 +6340,40 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::SetEditorTab(tab) => { state.editor_tab = tab.as_str().into(); }
         Intent::SetResponseTab(tab) => { state.response_tab = tab.as_str().into(); }
         Intent::SetSettingsTab(tab) => { state.settings_tab = tab; }
+        Intent::OpenContextMenu(_, _, _) => {
+            state.context_menu_open = true;
+        }
+        Intent::CloseContextMenu => {
+            state.context_menu_open = false;
+        }
+        Intent::CloseOtherTabs(keep) => {
+            let ids: Vec<String> = state.tabs.iter()
+                .filter(|tab| tab.id != keep)
+                .map(|tab| tab.id.clone())
+                .collect();
+            for id in ids {
+                close_tab(&mut state, &id, false);
+            }
+            state.context_menu_open = false;
+        }
+        Intent::CloseTabsWhere(side, index) => {
+            let ids: Vec<String> = match side.as_str() {
+                "left" => state.tabs.iter().take(index).map(|tab| tab.id.clone()).collect(),
+                "right" => state.tabs.iter().skip(index + 1).map(|tab| tab.id.clone()).collect(),
+                _ => Vec::new(),
+            };
+            for id in ids {
+                close_tab(&mut state, &id, false);
+            }
+            state.context_menu_open = false;
+        }
+        Intent::CloseAllTabs => {
+            let ids: Vec<String> = state.tabs.iter().map(|tab| tab.id.clone()).collect();
+            for id in ids {
+                close_tab(&mut state, &id, false);
+            }
+            state.context_menu_open = false;
+        }
         Intent::OpenModal(name) => {
             if name == "update-checker" {
                 state.modal = name;
@@ -6232,6 +6548,8 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::ClearHistory => {
             let _ = crate::engine::history_clear();
             state.logs.clear();
+            state.log_times.clear();
+            state.log_sources.clear();
             state.snapshot["history"] = json!([]);
             state.history_items.clear();
             state.history_detail = None;
@@ -6305,8 +6623,31 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             let mut draft = state.draft.clone();
             if let Some(rows) = draft.get_mut(arr_name).and_then(Value::as_array_mut)
                 && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
-                    let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
-                    row["secret"] = Value::Bool(next);
+                    // Web checkbox toggles private (`secret: true`) vs unset (auto).
+                    if row.get("secret").and_then(Value::as_bool) == Some(true) {
+                        if let Some(obj) = row.as_object_mut() { obj.remove("secret"); }
+                    } else {
+                        row["secret"] = Value::Bool(true);
+                    }
+                }
+            commit_draft(&mut state, draft);
+        }
+        Intent::ToggleRowSecretPolicy(target, row_id) => {
+            if active_tab_frozen(&state) {
+                return state;
+            }
+            let arr_name = match target.as_str() {
+                "headers" => "headers", "query" => "query", _ => return state,
+            };
+            let mut draft = state.draft.clone();
+            if let Some(rows) = draft.get_mut(arr_name).and_then(Value::as_array_mut)
+                && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                    // Web policy link toggles explicit shared (`secret: false`) vs unset (auto).
+                    if row.get("secret").and_then(Value::as_bool) == Some(false) {
+                        if let Some(obj) = row.as_object_mut() { obj.remove("secret"); }
+                    } else {
+                        row["secret"] = Value::Bool(false);
+                    }
                 }
             commit_draft(&mut state, draft);
         }
@@ -6428,7 +6769,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                             }
                             commit_draft(&mut state, draft);
                             state.modal.clear();
-                            state_toast_and_log(&mut state, "ok", "cURL 已导入当前请求");
+                            push_console_log(&mut state, "info", "import", "cURL 已导入当前请求");
                         }
                     }
                     Err(error) => state.error = Some(error),
@@ -6463,7 +6804,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.modal = "import-export".into();
             state.export_text = text.clone();
             state.modal_fields.insert("exportText".into(), text);
-            push_log(&mut state, "已生成工作区 JSON 导出（已脱敏）");
+            push_console_log(&mut state, "info", "import", "已生成工作区 JSON 导出（已脱敏）");
         }
         Intent::InvokeProtocol(kind, payload) => {
             let kind = match kind.as_str() {
@@ -6637,6 +6978,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 state.selected_requests.retain(|x| x != &id);
             }
         }
+        Intent::OAuth2Op(payload) => { apply_oauth2_op(&mut state, &payload).await; }
         Intent::EnvOp(payload) => { apply_env_op(&mut state, &payload); }
         Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
         Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
@@ -6961,6 +7303,7 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
                 leaf,
                 "followRedirects" | "verifyTls" | "useCookies" | "wsSecurity" | "useTls"
                     | "retain" | "cleanSession" | "insecure" | "skipTlsVerify"
+                    | "pkce" | "signQuery" | "unsignedPayload"
             );
             let number_leaf = matches!(leaf, "port" | "qos" | "timeoutSecs" | "expiresIn" | "maxRedirects");
             let converted = if bool_leaf && matches!(value.as_str(), "true" | "false") {
@@ -7037,9 +7380,29 @@ mod tests {
         let mut state = smol::block_on(apply(7, state, Intent::ConsoleAutoscroll(false)));
         assert!(!state.console_autoscroll);
         state.logs.push("协议操作失败: ws-connect".into());
+        state.log_times.push(now_ms());
+        state.log_sources.push("ws".into());
         let state = smol::block_on(apply(8, state, Intent::ClearConsole));
         assert!(state.logs.is_empty());
+        assert!(state.log_times.is_empty());
+        assert!(state.log_sources.is_empty());
         assert!(state.toast.is_some());
+    }
+
+    #[test]
+    fn console_entries_keep_aligned_source_time_and_redaction() {
+        let mut state = base();
+        state = smol::block_on(apply(1, state, Intent::ClearConsole));
+        log_response(&mut state, "GET", "https://api.test/x?token=abc123&page=2", &json!({ "status": 200, "timeMs": 5, "size": 12 }));
+        push_console_log(&mut state, "warn", "ws", "Bearer sk-secretvalue");
+        assert_eq!(state.logs.len(), 2);
+        assert_eq!(state.log_times.len(), 2);
+        assert_eq!(state.log_sources, vec!["http", "ws"]);
+        assert!(state.log_times.iter().all(|&t| t > 1_000_000_000_000));
+        assert!(state.logs[0].starts_with("← 200 GET https://api.test/x?token=<redacted>&page=2"));
+        assert!(state.logs[0].contains("5ms · 12B"));
+        assert!(!state.logs[1].contains("sk-secretvalue"));
+        assert!(state.logs[1].contains("<redacted>") || state.logs[1].contains("Bearer"));
     }
 
     #[test]

@@ -349,11 +349,38 @@ fn collection_folder_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let id = m(cx, "collection.folder.id");
     let name = m(cx, "collection.folder.name");
+    let parent = m(cx, "collection.folder.parent");
+    let full_name = if parent.is_empty() { name } else { format!("{parent}/{name}") };
     div().flex().flex_col().gap(px(8.))
         .child(field(cx, "modal:collection.folder.name", "文件夹名称（支持 父/子 路径）"))
         .child(label("文件夹按路径组织集合内的接口；新建接口后可在接口右键菜单中调整。", 10., p.ink_faint))
         .child(row_actions(cx, div().child(primary_button(cx, "collection-folder-submit", "创建文件夹", move || {
-            Intent::CollectionOp(json!({ "op": "create-folder", "collectionId": id.clone(), "name": name.clone() }))
+            Intent::CollectionOp(json!({ "op": "create-folder", "collectionId": id.clone(), "name": full_name.clone() }))
+        }))))
+}
+
+fn folder_rename_body(cx: &Cx<'_>) -> Div {
+    let cid = m(cx, "folder.ctx.collectionId");
+    let path = m(cx, "folder.ctx.path");
+    let name = m(cx, "folder.rename.name");
+    let parent = path.rsplit_once('/').map(|(p, _)| format!("{p}/")).unwrap_or_default();
+    div().flex().flex_col().gap(px(8.))
+        .child(field(cx, "modal:folder.rename.name", "新的文件夹名称"))
+        .child(row_actions(cx, div().child(primary_button(cx, "folder-rename-submit", "保存", move || {
+            let target = format!("{parent}{}", name.trim());
+            Intent::CollectionOp(json!({
+                "op": "rename-folder", "collectionId": cid.clone(), "from": path.clone(), "to": target,
+            }))
+        }))))
+}
+
+fn confirm_delete_folder_body(cx: &Cx<'_>) -> Div {
+    let cid = m(cx, "folder.ctx.collectionId");
+    let path = m(cx, "folder.ctx.path");
+    div().flex().flex_col().gap(px(8.))
+        .child(label(format!("确定删除文件夹「{path}」吗？其中的接口会上移到上一级文件夹，不会被删除。"), 11., palette(cx.mode).ink))
+        .child(row_actions(cx, div().child(danger_button(cx, "folder-delete-confirm", "删除文件夹", move || {
+            Intent::CollectionOp(json!({ "op": "delete-folder", "collectionId": cid.clone(), "path": path.clone() }))
         }))))
 }
 
@@ -1496,6 +1523,9 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "collection-create" => ("新建集合", "集合用于组织接口与集合级鉴权", 520., collection_create_body(cx)),
         "collection-rename" => ("重命名集合", "修改集合显示名称", 520., collection_rename_body(cx)),
         "collection-folder-create" => ("新建子文件夹", "在集合内按路径创建文件夹", 520., collection_folder_body(cx)),
+        "folder-rename" => ("重命名文件夹", "只修改末级文件夹名称", 520., folder_rename_body(cx)),
+        "confirm-delete-folder" => ("删除文件夹", "其中接口上移到上一级文件夹", 520., confirm_delete_folder_body(cx)),
+        "request-rename" => ("重命名接口", "修改接口显示名称", 520., request_actions_body(cx)),
 
         "confirm-delete-collection" => ("删除集合", "集合及接口移入回收站", 520., confirm_delete_collection_body(cx)),
         "collection-actions" => ("集合操作", "右键集合的快捷操作", 560., collection_actions_body(cx)),

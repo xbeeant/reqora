@@ -25,7 +25,14 @@ fn main() {
             gpui_kit::init(cx);
             reqora_gpui::ui::widgets::apply_scrollbar_theme(cx, reqora_gpui::theme::ThemeMode::Light);
             reqora_gpui::ui::install_menus(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Reqora".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| AppView::new(window, cx))
             })
             .detach_and_log_err(cx);

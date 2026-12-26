@@ -49,17 +49,21 @@ fn preview_text(text: &str, limit: usize) -> String {
 /// header `{{query` + key hint, one row per suggestion with insert text,
 /// source label, environment value preview (secrets stay hidden) and detail.
 /// Mouse selection applies the completion without stealing input focus.
-pub(super) fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
+pub fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
     let p = palette(cx.mode);
-    let input = cx.inputs.get("url").cloned();
+    let input = cx.inputs.get(&menu.input_id).cloned();
+    let textarea = cx.textareas.get(&menu.input_id).cloned();
     let dispatch = cx.dispatch.clone();
+    let input_id = menu.input_id.clone();
     let mut list = div().flex().flex_col();
     for (index, item) in menu.suggestions.iter().enumerate() {
         let active = index == menu.highlight;
         let insert = item.insert.clone();
         let trigger = menu.trigger.clone();
         let entity = input.clone();
+        let area_entity = textarea.clone();
         let dispatch = dispatch.clone();
+        let input_id = input_id.clone();
         let mut row = div().px(px(10.)).py(px(5.)).flex().items_center().gap(px(8.))
             .bg(if active { p.brand[0] } else { p.surface })
             .child(raw_mono(item.insert.clone(), 10.5, if active { p.brand[7] } else { p.ink }))
@@ -74,16 +78,33 @@ pub(super) fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
             row = row.child(raw_label(preview_text(detail, 64), 9.5, p.ink_faint));
         }
         row = row.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            let Some(entity) = entity.clone() else { return };
-            let value = entity.read(cx).value().to_string();
-            let (next, caret) = apply_completion(&value, &trigger, &insert);
-            let column = utf16_column(&next, caret);
-            entity.update(cx, |state, cx| {
-                state.set_value(next.clone(), window, cx);
-                state.set_cursor_position(Position::new(0, column), window, cx);
-            });
+            let next = if let Some(entity) = entity.clone() {
+                let value = entity.read(cx).value().to_string();
+                let (next, caret) = apply_completion(&value, &trigger, &insert);
+                let column = utf16_column(&next, caret);
+                entity.update(cx, |state, cx| {
+                    state.set_value(next.clone(), window, cx);
+                    state.set_cursor_position(Position::new(0, column), window, cx);
+                });
+                next
+            } else if let Some(entity) = area_entity.clone() {
+                let value = entity.read(cx).value().to_string();
+                let (next, caret) = apply_completion(&value, &trigger, &insert);
+                entity.update(cx, |state, cx| {
+                    state.set_value(next.clone(), window, cx);
+                    state.set_cursor_position(Position::new(0, caret as u32), window, cx);
+                });
+                next
+            } else {
+                return;
+            };
             if let Some(dispatch) = &dispatch {
-                dispatch(Intent::SetUrl(next));
+                let intent = if input_id == "url" {
+                    Intent::SetUrl(next)
+                } else {
+                    super::input_binding_for(&input_id).intent(next)
+                };
+                dispatch(intent);
             }
             cx.stop_propagation();
         });
@@ -237,10 +258,10 @@ fn kv_table(
                 .child(toggle)
                 .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
                     .border_l_1().border_color(border_soft)
-                    .child(table_cell_input(cx, &key_id, key_ph)))
+                    .child(var_field(cx, &key_id, table_cell_input(cx, &key_id, key_ph))))
                 .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
                     .border_l_1().border_color(border_soft)
-                    .child(table_cell_input(cx, &value_id, value_ph)))
+                    .child(var_field(cx, &value_id, table_cell_input(cx, &value_id, value_ph))))
                 .child(secret_cell)
                 .child(delete),
         );
@@ -258,10 +279,10 @@ fn kv_table(
                 move || Intent::ToggleRowEnabled(ph_toggle_target.clone(), ph_toggle_id.clone(), "false".into())))
             .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
                 .border_l_1().border_color(border_soft)
-                .child(table_cell_input(cx, &ph_key_id, key_ph)))
+                .child(var_field(cx, &ph_key_id, table_cell_input(cx, &ph_key_id, key_ph))))
             .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
                 .border_l_1().border_color(border_soft)
-                .child(table_cell_input(cx, &ph_value_id, value_ph)))
+                .child(var_field(cx, &ph_value_id, table_cell_input(cx, &ph_value_id, value_ph))))
             .child(div().w(px(92.)).h(px(36.)).border_l_1().border_color(border_soft))
             .child(div().w(px(34.))),
     );
@@ -270,6 +291,16 @@ fn kv_table(
 
 fn widgets_clickable(cx: &Cx<'_>, element: Div, modal: &'static str) -> Div {
     clickable(cx, element, move || Intent::OpenModal(modal.into()))
+}
+
+/// Attach the shared `{{variable}}` dropdown to any variable-aware field.
+/// The deferred overlay keeps it above sibling rows and tabs.
+fn var_field(cx: &Cx<'_>, id: &str, element: Div) -> Div {
+    let mut area = div().relative().flex_1().min_w(px(0.)).child(element);
+    if let Some(menu) = cx.var_menu && menu.input_id == id {
+        area = area.child(gpui_kit::deferred(super::widgets::var_menu_for(cx, menu)));
+    }
+    area
 }
 
 pub fn request_editor(cx: &Cx<'_>) -> Div {
@@ -323,14 +354,23 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                                 .child(SharedString::from(localize_text(hint)))));
                     clickable(cx, el, make)
                 };
-                let menu = div().absolute().top(px(40.)).right(px(0.)).w(px(248.)).rounded(px(8.))
+                let backdrop = div().absolute().inset_0()
+                    .on_mouse_down(MouseButton::Left, {
+                        let dispatch = cx.dispatch.clone();
+                        move |_, _, _| { if let Some(d) = &dispatch { d(Intent::CloseSendMenu); } }
+                    });
+                // Web anchors the 248px fixed menu with `left = toggle.right - 248`,
+                // `top = toggle.bottom + 6` (req bar has 10px vertical padding).
+                let menu = div().absolute().top(px(50.)).right(px(0.)).w(px(248.)).rounded(px(8.))
                     .border_1().border_color(p.border).bg(p.surface).p(px(4.))
-                    .child(menu_item(IconName::Play, "发送", "响应写入执行历史，并在响应区查看", || Intent::SendCurrent))
-                    .child(menu_item(IconName::Download, "发送并下载", "把完整响应保存为文件，不写入执行历史", || Intent::SendCurrentDownload));
+                    .child(menu_item(IconName::Play, "request.editor.send", "request.editor.sendMenu.normalHint", || Intent::SendCurrent))
+                    .child(menu_item(IconName::Download, "request.editor.sendAndDownload", "request.editor.sendAndDownload.hint", || Intent::SendCurrentDownload));
                 // Deferred overlay layer: later siblings (resolved bar, cfg tabs,
                 // body) would otherwise paint over the dropdown. Same mechanism
                 // as the URL variable menu.
-                wrap = wrap.child(gpui_kit::deferred(super::widgets::modal_shadow(menu, cx.mode)));
+                wrap = wrap.child(gpui_kit::deferred(
+                    div().absolute().inset_0().child(backdrop).child(super::widgets::modal_shadow(menu, cx.mode)),
+                ));
             }
             wrap = wrap.child(group);
         }
@@ -348,11 +388,16 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                     .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
                     .child(text(method, 12., p.ink, FontWeight::BOLD))
                     .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
-                || Intent::CycleMethod)
+                {
+                    let current = method.to_string();
+                    move || Intent::OpenContextMenu(
+                        Box::new(crate::ui::context_menu::ContextMenuTarget::MethodPicker { current: current.clone() }),
+                        328., 98.)
+                })
         })
         .child({
             let mut url_area = div().relative().flex_1().min_w(px(0.)).child(url_input(cx, "url", &url_ph));
-            if let Some(menu) = cx.var_menu {
+            if let Some(menu) = cx.var_menu && menu.input_id == "url" {
                 url_area = url_area.child(gpui_kit::deferred(variable_menu(cx, menu)));
             }
             url_area
@@ -633,7 +678,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
             let body = draft.get("body").cloned().unwrap_or_else(|| serde_json::json!({ "type": "none" }));
             match kind.as_str() {
                 "json" | "raw" => {
-                    col = col.child(area_box(cx, "body.content", 180.))
+                    col = col.child(var_field(cx, "body.content", area_box(cx, "body.content", 180.)))
                         .child(div().flex().items_center().gap(px(8.))
                             .child(label(if kind == "json" { "application/json · 支持 {{变量}}；发送后响应按 JSON 树展示" } else { "原始文本 · 由 reqora-core 原样发送" }, 10., p.ink_faint))
                             .child(div().ml_auto().child(button(cx, "body-format-hint", "JSON 模板", || Intent::ApplyTemplate("json".into())))));
@@ -654,8 +699,8 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                         let val_id = super::row_input_id("body", &row_id, "value");
                         table = table.child(
                             div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
-                                .child(div().flex_1().min_w(px(0.)).child(field(cx, &key_id, "字段名")))
-                                .child(div().flex_1().min_w(px(0.)).child(field(cx, &val_id, "值")))
+                                .child(div().flex_1().min_w(px(0.)).child(var_field(cx, &key_id, field(cx, &key_id, "字段名"))))
+                                .child(div().flex_1().min_w(px(0.)).child(var_field(cx, &val_id, field(cx, &val_id, "值"))))
                                 .child(clickable(cx,
                                     div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
                                     move || Intent::DeleteBodyItem(del_id.clone()))),
@@ -697,41 +742,185 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
         }
         EditorTab::Auth => {
             let kind = auth_type(draft);
-            let mut types = div().flex().items_center().gap(px(5.)).flex_wrap();
-            for (key, text) in AUTH_TYPES {
-                types = types.child(chip(cx, text, kind == key, move || Intent::SetDraftField("auth.type".into(), key.into())));
-            }
-            col = col.child(types);
             let auth = draft.get("auth").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let auth_str = |key: &str| auth.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+            let auth_bool = |key: &str| auth.get(key).and_then(Value::as_bool).unwrap_or(false);
+            let t = |key: &str| cx.t(key);
+            let type_options = vec![
+                ("none".to_string(), t("request.editor.auth.option.none")),
+                ("inherit".to_string(), t("request.editor.auth.option.inherit")),
+                ("bearer".to_string(), "Bearer Token".to_string()),
+                ("basic".to_string(), "Basic Auth".to_string()),
+                ("apiKey".to_string(), "API Key".to_string()),
+                ("oauth2".to_string(), "OAuth 2.0".to_string()),
+                ("awsSigV4".to_string(), "AWS SigV4".to_string()),
+                ("mtls".to_string(), t("request.editor.auth.option.mtls")),
+            ];
+            let type_label = type_options.iter().find(|(value, _)| *value == kind)
+                .map(|(_, label_text)| label_text.clone()).unwrap_or_else(|| "None".into());
+            col = col.child(div().max_w(px(280.)).flex().flex_col().gap(px(4.))
+                .child(label(t("request.editor.auth.type.label"), 10., p.ink_faint))
+                .child(select_box(cx, type_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
+                    field: "auth.type".into(), title: t("request.editor.auth.type.label"),
+                    options: type_options, current: kind.clone(),
+                }, 360., 230.)));
             match kind.as_str() {
                 "bearer" => {
-                    col = col.child(wrap_field(cx, "Token", "auth.token", "{{token}}"));
+                    col = col.child(auth_field(cx, &t("request.editor.auth.bearer.label"), "auth.token", "{{token}}"));
                 }
                 "basic" => {
-                    col = col.child(wrap_field(cx, "用户名", "auth.username", "username"))
-                        .child(wrap_field(cx, "密码", "auth.password", "password"));
+                    col = col.child(div().flex().items_start().gap(px(12.))
+                        .child(auth_field(cx, &t("request.editor.auth.basic.username"), "auth.username", "username"))
+                        .child(auth_field(cx, &t("request.editor.auth.basic.password"), "auth.password", "password")));
                 }
                 "apiKey" => {
-                    col = col.child(wrap_field(cx, "Header / Query 名", "auth.key", "X-API-Key"))
-                        .child(wrap_field(cx, "值", "auth.value", "{{apiKey}}"));
-                }
-                "oauth2" => {
-                    let mode = auth.get("grantType").and_then(Value::as_str).unwrap_or("clientCredentials");
-                    let mut grants = div().flex().items_center().gap(px(5.));
-                    for (key, text) in [("clientCredentials", "Client Credentials"), ("password", "Password"), ("authorizationCode", "Authorization Code")] {
-                        grants = grants.child(chip(cx, text, mode == key, move || {
-                            Intent::SetDraftField("auth.grantType".into(), key.into())
-                        }));
-                    }
-                    col = col.child(grants)
-                        .child(wrap_field(cx, "Token URL", "auth.tokenUrl", "https://{{host}}/oauth/token"))
-                        .child(wrap_field(cx, "Client ID", "auth.clientId", "client-id"))
-                        .child(wrap_field(cx, "Client Secret", "auth.clientSecret", "{{clientSecret}}"))
-                        .child(wrap_field(cx, "Scope", "auth.scope", "read write"))
-                        .child(label("凭据只保存在本机保险库；发送时由 reqora-core 换取令牌，日志不记录密钥", 10., p.ink_faint));
+                    let location = auth_str("location");
+                    let location = if location.is_empty() { "header".to_string() } else { location };
+                    let loc_options = vec![("header".to_string(), "Header".to_string()), ("query".to_string(), "Query".to_string())];
+                    let loc_label = if location == "query" { "Query" } else { "Header" };
+                    col = col.child(div().flex().items_end().gap(px(12.))
+                        .child(auth_field(cx, "Key", "auth.key", "X-Api-Key"))
+                        .child(auth_field(cx, "Value", "auth.value", "{{apiKey}}"))
+                        .child(div().w(px(140.)).flex().flex_col().gap(px(4.))
+                            .child(label(t("request.editor.auth.apiKey.location"), 10., p.ink_faint))
+                            .child(select_box(cx, loc_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
+                                field: "auth.location".into(), title: t("request.editor.auth.apiKey.location"),
+                                options: loc_options, current: location,
+                            }, 470., 250.))));
                 }
                 "inherit" => {
-                    col = col.child(label("继承所属集合的鉴权配置；集合未配置时按无鉴权发送", 10.5, p.ink_soft));
+                    col = col.child(hint_card(t("request.editor.auth.inherit.hint"), &p));
+                }
+                "oauth2" => {
+                    let grant = { let g = auth_str("grant"); if g.is_empty() { "authorizationCode".to_string() } else { g } };
+                    let client_auth = { let c = auth_str("clientAuth"); if c.is_empty() { "body".to_string() } else { c } };
+                    let grant_options = vec![
+                        ("authorizationCode".to_string(), t("request.editor.oauth.grant.authorizationCode")),
+                        ("clientCredentials".to_string(), t("request.editor.oauth.grant.clientCredentials")),
+                        ("password".to_string(), t("request.editor.oauth.grant.password")),
+                        ("implicit".to_string(), t("request.editor.oauth.grant.implicit")),
+                    ];
+                    let client_auth_options = vec![
+                        ("body".to_string(), t("request.editor.oauth.clientAuth.body")),
+                        ("basic".to_string(), t("request.editor.oauth.clientAuth.basic")),
+                    ];
+                    let grant_label = grant_options.iter().find(|(v, _)| *v == grant).map(|(_, l)| l.clone()).unwrap_or_default();
+                    let client_auth_label = client_auth_options.iter().find(|(v, _)| *v == client_auth).map(|(_, l)| l.clone()).unwrap_or_default();
+                    let is_auth_code = grant == "authorizationCode";
+                    let is_password = grant == "password";
+                    let mut grid = div().flex().flex_wrap().gap(px(10.))
+                        .child(auth_select_box(cx, &t("request.editor.oauth.label.grant"), grant_label, "auth.grant",
+                            t("request.editor.oauth.label.grant"), grant_options, grant.clone(), 360., 270.))
+                        .child(auth_select_box(cx, &t("request.editor.oauth.label.clientAuth"), client_auth_label, "auth.clientAuth",
+                            t("request.editor.oauth.label.clientAuth"), client_auth_options, client_auth, 470., 270.))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.authUrl"), "auth.authUrl", "https://idp.example.com/oauth2/authorize"))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.tokenUrl"), "auth.tokenUrl", "https://idp.example.com/oauth2/token"))
+                        .child(auth_field(cx, "Client ID", "auth.clientId", "client-id"))
+                        .child(auth_field(cx, "Client Secret", "auth.clientSecret", "{{clientSecret}}"))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.scope"), "auth.scope", "openid profile"))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.audience"), "auth.audience", "audience"))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.redirectUri"), "auth.redirectUri", "http://127.0.0.1/callback"))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.tokenPrefix"), "auth.tokenPrefix", "Bearer"));
+                    if is_password {
+                        grid = grid
+                            .child(auth_field(cx, &t("request.editor.oauth.label.username"), "auth.username", "username"))
+                            .child(auth_field(cx, &t("request.editor.oauth.label.password"), "auth.password", "password"));
+                    }
+                    col = col.child(grid);
+                    let pkce = auth_bool("pkce");
+                    col = col.child(clickable(cx,
+                        div().flex().items_center().gap(px(6.))
+                            .child(icon(if pkce { IconName::SquareCheck } else { IconName::Square }, 13.,
+                                if pkce { p.brand[5] } else { p.ink_faint }))
+                            .child(label(t("request.editor.oauth.pkce"), 11., p.ink_soft)),
+                        move || Intent::SetDraftBool("auth.pkce".into(), !pkce)));
+                    let token = auth_str("accessToken");
+                    if !token.is_empty() {
+                        let token_type = auth_str("tokenType");
+                        let expires = auth_history_text(&auth);
+                        let info = t("request.editor.oauth.tokenInfo")
+                            .replace("{{type}}", &if token_type.is_empty() { String::new() } else {
+                                t("request.editor.oauth.tokenTypeSuffix").replace("{{type}}", &token_type)
+                            })
+                            .replace("{{expires}}", &expires);
+                        col = col.child(hint_card(format!("{}{}{}", info,
+                            if auth_str("refreshToken").is_empty() { String::new() } else { t("request.editor.oauth.hasRefresh") },
+                            t("request.editor.oauth.tokenLocalOnly")), &p));
+                    }
+                    let get_token_intent = if is_auth_code || grant == "implicit" {
+                        Intent::OAuth2Op(serde_json::json!({ "op": "authorize" }))
+                    } else {
+                        Intent::OAuth2Op(serde_json::json!({ "op": "token" }))
+                    };
+                    let mut actions = div().flex().items_center().gap(px(8.))
+                        .child(wb_button(cx, "oauth-get-token", BtnKind::Primary, None, &t("request.editor.oauth.getToken"), move || get_token_intent.clone()));
+                    if is_auth_code {
+                        actions = actions.child(button(cx, "oauth-exchange", &t("request.editor.oauth.exchange"), || {
+                            Intent::OAuth2Op(serde_json::json!({ "op": "exchange" }))
+                        }));
+                    }
+                    col = col.child(actions);
+                    if is_auth_code {
+                        col = col.child(auth_field(cx, &t("request.editor.oauth.label.code"), "auth.code", &t("request.editor.oauth.placeholder.code")));
+                    }
+                    if let Some(error) = cx.snap.modal_fields.get("oauth.error").filter(|e| !e.is_empty()) {
+                        col = col.child(div().px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.danger_soft)
+                            .child(raw_label(error.clone(), 10.5, p.danger)));
+                    }
+                    if let Some(hint) = cx.snap.modal_fields.get("oauth.hint").filter(|h| !h.is_empty()) {
+                        col = col.child(hint_card(hint.clone(), &p));
+                    }
+                    if let Some(url) = cx.snap.modal_fields.get("oauth.authorizeUrl").filter(|u| !u.is_empty()) {
+                        col = col.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.))
+                            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+                            .child(raw_mono(url.clone(), 10., p.ink_soft)));
+                    }
+                    col = col.child(hint_card(t("request.editor.oauth.help"), &p));
+                }
+                "awsSigV4" => {
+                    let sign_query = auth_bool("signQuery");
+                    let unsigned_payload = auth_bool("unsignedPayload");
+                    col = col.child(div().flex().flex_wrap().gap(px(10.))
+                        .child(auth_field(cx, "Access Key ID", "auth.accessKeyId", "AKIA…"))
+                        .child(auth_field(cx, "Secret Access Key", "auth.secretAccessKey", "secret"))
+                        .child(auth_field(cx, &t("request.editor.aws.label.sessionToken"), "auth.sessionToken", "session token"))
+                        .child(auth_field(cx, "Region", "auth.region", "us-east-1"))
+                        .child(auth_field(cx, "Service", "auth.service", "execute-api / s3"))
+                        .child(auth_field(cx, &t("request.editor.aws.label.expiresIn"), "auth.expiresIn", "3600")))
+                        .child(div().flex().items_center().gap(px(16.))
+                            .child(clickable(cx,
+                                div().flex().items_center().gap(px(6.))
+                                    .child(icon(if sign_query { IconName::SquareCheck } else { IconName::Square }, 13.,
+                                        if sign_query { p.brand[5] } else { p.ink_faint }))
+                                    .child(label(t("request.editor.aws.signQuery"), 11., p.ink_soft)),
+                                move || Intent::SetDraftBool("auth.signQuery".into(), !sign_query)))
+                            .child(clickable(cx,
+                                div().flex().items_center().gap(px(6.))
+                                    .child(icon(if unsigned_payload { IconName::SquareCheck } else { IconName::Square }, 13.,
+                                        if unsigned_payload { p.brand[5] } else { p.ink_faint }))
+                                    .child(label(t("request.editor.aws.unsignedPayload"), 11., p.ink_soft)),
+                                move || Intent::SetDraftBool("auth.unsignedPayload".into(), !unsigned_payload))))
+                        .child(hint_card(t("request.editor.aws.help"), &p));
+                }
+                "mtls" => {
+                    let min_tls = { let m = auth_str("minTlsVersion"); if m.is_empty() { "1.2".to_string() } else { m } };
+                    let tls_options = vec![("1.2".to_string(), "TLS 1.2".to_string()), ("1.3".to_string(), "TLS 1.3".to_string())];
+                    let mut grid = div().flex().flex_col().gap(px(10.))
+                        .child(pem_field(cx, &t("request.editor.mtls.label.certPem"), "auth.certPem", "-----BEGIN CERTIFICATE-----"))
+                        .child(pem_field(cx, &t("request.editor.mtls.label.keyPem"), "auth.keyPem", "-----BEGIN PRIVATE KEY-----"))
+                        .child(pem_field(cx, &t("request.editor.mtls.label.caPem"), "auth.caPem", "-----BEGIN CERTIFICATE-----"))
+                        .child(div().flex().flex_wrap().gap(px(10.))
+                            .child(auth_field(cx, &t("request.editor.mtls.label.passphrase"), "auth.passphrase", "passphrase"))
+                            .child(auth_select_box(cx, &t("request.editor.mtls.label.minTls"), min_tls.clone(), "auth.minTlsVersion",
+                                t("request.editor.mtls.label.minTls"), tls_options, min_tls, 360., 400.))
+                            .child(auth_field(cx, &t("request.editor.mtls.label.serverName"), "auth.serverName", "example.com")))
+                        .child(div().flex().flex_col().gap(px(4.))
+                            .child(label(t("request.editor.mtls.label.p12"), 10., p.ink_faint))
+                            .child(var_field(cx, "auth.p12Base64", area_box(cx, "auth.p12Base64", 70.))))
+                        .child(hint_card(t("request.editor.mtls.help"), &p));
+                    grid = grid.child(div().flex().items_center().gap(px(8.))
+                        .child(label("PEM 仅保存在本机加密工作区，不上传、不写入日志", 10., p.ink_faint)));
+                    col = col.child(grid);
                 }
                 _ => {
                     col = col.child(label("当前请求不使用鉴权。", 10.5, p.ink_faint));
@@ -781,7 +970,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                             div().w(px(32.)).flex().items_center().justify_center()
                                 .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
                             move || Intent::ToggleRowEnabled("assertions".into(), id_toggle.clone(), (!enabled).to_string())))
-                        .child(div().flex_1().min_w(px(0.)).child(field(cx, &super::row_input_id("assertions", &id, "expression"), "status == 200")))
+                        .child({ let aid = super::row_input_id("assertions", &id, "expression"); var_field(cx, &aid, field(cx, &aid, "status == 200")) })
                         .child(clickable(cx,
                             div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
                             move || Intent::DeleteRow("assertions".into(), id_del.clone()))),
@@ -832,11 +1021,77 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
     col
 }
 
+fn select_box(
+    cx: &Cx<'_>,
+    current_label: impl Into<String>,
+    target: crate::ui::context_menu::ContextMenuTarget,
+    x: f32,
+    y: f32,
+) -> Div {
+    let p = palette(cx.mode);
+    clickable(cx,
+        div().h(px(30.)).px(px(9.)).flex().items_center().justify_between().gap(px(8.))
+            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+            .child(label(current_label.into(), 11., p.ink))
+            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
+        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auth_select_box(
+    cx: &Cx<'_>,
+    title: &str,
+    current_label: String,
+    field: &str,
+    picker_title: String,
+    options: Vec<(String, String)>,
+    current: String,
+    x: f32,
+    y: f32,
+) -> Div {
+    let p = palette(cx.mode);
+    let field = field.to_string();
+    div().w(px(220.)).flex().flex_col().gap(px(4.))
+        .child(label(title, 10., p.ink_faint))
+        .child(select_box(cx, current_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
+            field, title: picker_title, options, current,
+        }, x, y))
+}
+
+fn auth_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
+    let p = palette(cx.mode);
+    div().w(px(220.)).flex().flex_col().gap(px(4.))
+        .child(label(title, 10., p.ink_faint))
+        .child(var_field(cx, id, field(cx, id, placeholder)))
+}
+
+fn pem_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
+    let p = palette(cx.mode);
+    let _ = placeholder;
+    div().flex().flex_col().gap(px(4.))
+        .child(label(title, 10., p.ink_faint))
+        .child(var_field(cx, id, area_box(cx, id, 72.)))
+}
+
+fn auth_history_text(auth: &Value) -> String {
+    let raw = auth.get("expiresAt");
+    let Some(value) = raw else { return "未知".into() };
+    let text = match value {
+        Value::Number(number) => number.as_i64().map(|n| {
+            let ms = if n < 1_000_000_000_000 { n * 1000 } else { n };
+            format!("{ms}")
+        }).unwrap_or_default(),
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    };
+    if text.is_empty() { "未知".into() } else { text }
+}
+
 fn wrap_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
     let p = palette(cx.mode);
     div().flex().items_center().gap(px(8.))
         .child(div().w(px(112.)).child(label(title, 10.5, p.ink_soft)))
-        .child(div().flex_1().min_w(px(0.)).child(field(cx, id, placeholder)))
+        .child(div().flex_1().min_w(px(0.)).child(var_field(cx, id, field(cx, id, placeholder))))
 }
 
 fn env_vars(cx: &Cx<'_>) -> Vec<(String, String)> {

@@ -5,6 +5,7 @@
 
 use gpui_kit::MouseButton;
 use gpui_kit::prelude::*;
+use gpui_kit::component::input::Input;
 use gpui_kit::{BoxShadow, Div, FontWeight, div, px};
 use serde_json::{Value, json};
 
@@ -32,7 +33,6 @@ pub fn rail(cx: &Cx<'_>) -> Div {
         (SideView::Apis, IconName::Boxes, "apis", "core.view.apis"),
         (SideView::Cases, IconName::TestTube, "cases", "core.view.cases"),
         (SideView::Scenarios, IconName::ListChecks, "scenarios", "core.view.scenarios"),
-        (SideView::Suites, IconName::Workflow, "suites", "shell.suites"),
         (SideView::Models, IconName::Component, "models", "core.view.models"),
         (SideView::Docs, IconName::FileText, "docs", "core.view.docs"),
         (SideView::History, IconName::Clock, "history", "core.view.history"),
@@ -65,21 +65,42 @@ pub fn rail(cx: &Cx<'_>) -> Div {
         .child(top).child(foot)
 }
 
+fn search_input(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let query = cx.snap.search_query.clone();
+    let mut row = div().mx(px(10.)).mt(px(10.)).mb(px(8.)).h(px(30.))
+        .flex().items_center().gap(px(8.)).px(px(9.))
+        .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
+        .child(icon(IconName::Search, 14., p.ink_faint));
+    row = row.child(cx.inputs.get("search.input").map(|state| {
+        div().flex_1().min_w(px(0.)).child(
+            Input::new(state)
+                .id("sidebar-search-input")
+                .h(px(26.))
+                .px(px(0.))
+                .text_size(px(11.))
+                .text_color(p.ink)
+                .bg(p.surface.alpha(0.))
+                .border_1()
+                .border_color(p.surface.alpha(0.)),
+        )
+    }).unwrap_or_else(|| {
+        div().flex_1().min_w(px(0.)).child(raw_text(cx.t("shell.searchPh"), 11., p.ink_faint, FontWeight::NORMAL))
+    }));
+    if !query.is_empty() {
+        row = row.child(clickable(cx,
+            div().flex().items_center().justify_center()
+                .child(icon(IconName::X, 12., p.ink_faint)),
+            || Intent::SetSearchQuery(String::new())));
+    }
+    row
+}
+
 pub fn sidebar(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let mut col = div().w(px(272.)).flex_shrink_0().flex().flex_col()
         .border_r_1().border_color(p.border).bg(p.surface);
-    let search = div().mx(px(10.)).mt(px(10.)).mb(px(8.)).h(px(30.))
-        .flex().items_center().gap(px(8.)).px(px(9.))
-        .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
-        .child(icon(IconName::Search, 14., p.ink_faint))
-        .child(raw_text(cx.t("shell.searchPh"), 11., p.ink_faint, FontWeight::NORMAL))
-        .child(div().ml_auto().child(label("⌘K", 9.5, p.ink_faint)));
-    let search = apply_click(
-        focus_visible(search.tab_index(0), &p),
-        on_intent(cx, || Intent::OpenModal("search".into())),
-    );
-    col = col.child(search);
+    col = col.child(search_input(cx));
     let body = match cx.view {
         SideView::Apis => apis_tree(cx),
         SideView::Cases => cases_list(cx),
@@ -90,6 +111,14 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
         SideView::History => history_list(cx),
     };
     col.child(body).child(sidebar_footer(cx))
+}
+
+fn search_needle(cx: &Cx<'_>) -> String {
+    cx.snap.search_query.trim().to_lowercase()
+}
+
+fn matches_needle(needle: &str, parts: &[&str]) -> bool {
+    needle.is_empty() || parts.iter().any(|part| part.to_lowercase().contains(needle))
 }
 
 fn sidebar_footer(cx: &Cx<'_>) -> Div {
@@ -174,6 +203,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         );
     }
     let mut tree = div().flex_1().min_h(px(0.)).scroll_y().px(px(6.));
+    let needle = search_needle(cx);
     if collections.is_empty() {
         tree = tree.child(empty_state(
             &cx.t("shell.emptyCollections"),
@@ -184,7 +214,18 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
     for collection in &collections {
         let col_id = collection.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         let name = collection.get("name").and_then(Value::as_str).unwrap_or("未命名集合").to_string();
-        let items = collection.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut items = collection.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        if !needle.is_empty() {
+            items.retain(|item| {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+                let folder = item.get("folder").and_then(Value::as_str).unwrap_or("");
+                matches_needle(&needle, &[name, url, folder])
+            });
+            if items.is_empty() {
+                continue;
+            }
+        }
         let auth = collection.get("auth").cloned().unwrap_or_else(|| json!({ "type": "none" }));
         let auth_type = auth.get("type").and_then(Value::as_str).unwrap_or("none").to_string();
         let collapsed = cx.snap.modal_fields.get(&format!("collection.collapsed.{col_id}")).map(String::as_str) == Some("1");
@@ -269,22 +310,12 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             .child(new_req).child(new_folder).child(auth_btn).child(delete_btn);
         let down = cx.dispatch.clone();
         let up = cx.dispatch.clone();
-        let ctx = cx.dispatch.clone();
-        let ctx_id = col_id.clone();
-        let ctx_name = name;
         let drag_payload = format!("col:{col_id}");
         let target_id = format!("col:{col_id}");
         let head = div().flex().items_center().gap(px(1.))
             .group(group_id)
             .child(head_cell)
             .child(actions)
-            .on_mouse_down(MouseButton::Right, move |_, _, _| {
-                if let Some(d) = &ctx {
-                    d(Intent::SetModalField("collection.ctx.id".into(), ctx_id.clone()));
-                    d(Intent::SetModalField("collection.ctx.name".into(), ctx_name.clone()));
-                    d(Intent::OpenModal("collection-actions".into()));
-                }
-            })
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 if let Some(d) = &down { d(Intent::BeginDrag(drag_payload.clone())); }
             })
@@ -349,6 +380,10 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                 }).unwrap_or(false)
             }).count();
             let folder_label = path.rsplit('/').next().unwrap_or(path).to_string();
+            let ctx = cx.dispatch.clone();
+            let ctx_col = col_id.clone();
+            let ctx_path = path.clone();
+            let ctx_folders = crate::ui::context_menu::folder_paths(collection);
             let mut folder_row = div().flex().items_center().gap(px(7.))
                 .pl(px(22. + (depth as f32 - 1.) * 12.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
                 .hover(move |style| style.bg(hover_bg))
@@ -360,7 +395,14 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             folder_row = apply_click(
                 focus_visible(folder_row.tab_index(0), &p),
                 on_intent(cx, move || Intent::SetModalField(key.clone(), if collapsed_f { "0".into() } else { "1".into() })),
-            );
+            )
+            .on_mouse_down(MouseButton::Right, move |event, _, _| {
+                crate::ui::context_menu::dispatch_open(&ctx,
+                    crate::ui::context_menu::ContextMenuTarget::TreeFolder {
+                        collection_id: ctx_col.clone(), path: ctx_path.clone(),
+                        folders: ctx_folders.clone(),
+                    }, event.position);
+            });
             tree = tree.child(folder_row);
             if collapsed_f || ancestor_collapsed {
                 continue;
@@ -422,19 +464,23 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
     let ctx_id = id.clone();
     let ctx_name = req_name;
     let ctx_col = col_id.to_string();
+    let ctx_parent = item.get("folder").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let ctx_collection = cx.snap.snapshot.get("collections").and_then(Value::as_array)
+        .and_then(|cols| cols.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(col_id)));
+    let ctx_folders = ctx_collection.map(crate::ui::context_menu::folder_paths).unwrap_or_default();
     let drag_payload = format!("req:{id}");
     let target = format!("req:{id}");
     apply_click(
         focus_visible(row.tab_index(0), &p),
         on_intent(cx, move || Intent::SelectRequest(id.clone())),
     )
-    .on_mouse_down(MouseButton::Right, move |_, _, _| {
-        if let Some(d) = &ctx {
-            d(Intent::SetModalField("request.ctx.id".into(), ctx_id.clone()));
-            d(Intent::SetModalField("request.ctx.name".into(), ctx_name.clone()));
-            d(Intent::SetModalField("request.ctx.collectionId".into(), ctx_col.clone()));
-            d(Intent::OpenModal("request-actions".into()));
-        }
+    .on_mouse_down(MouseButton::Right, move |event, _, _| {
+        crate::ui::context_menu::dispatch_open(&ctx,
+            crate::ui::context_menu::ContextMenuTarget::TreeRequest {
+                collection_id: ctx_col.clone(), request_id: ctx_id.clone(),
+                request_name: ctx_name.clone(), folder: ctx_parent.clone(),
+                folders: ctx_folders.clone(),
+            }, event.position);
     })
     .on_mouse_down(MouseButton::Left, move |_, _, _| {
         if let Some(d) = &down { d(Intent::BeginDrag(drag_payload.clone())); }
@@ -461,10 +507,24 @@ fn list_header(cx: &Cx<'_>, label_text: String, right: Div) -> Div {
 }
 
 fn cases_list(cx: &Cx<'_>) -> Div {
-    let cases = cx.snap.snapshot.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
+    let p = palette(cx.mode);
+    let all_cases = cx.snap.snapshot.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
+    let needle = search_needle(cx);
+    let cases: Vec<Value> = all_cases.into_iter().filter(|case| {
+        let name = case.get("name").and_then(Value::as_str).unwrap_or("");
+        let desc = case.get("description").and_then(Value::as_str).unwrap_or("");
+        matches_needle(&needle, &[name, desc])
+    }).collect();
     let mut body = div().flex().flex_col().gap(px(2.));
     if cases.is_empty() {
-        body = body.child(empty_state("暂无用例", "基于当前请求创建期望状态与断言", cx.mode));
+        body = body.child(
+            div().flex_1().min_h(px(150.)).flex().flex_col().items_center().justify_center().gap(px(8.))
+                .p(px(24.)).text_center()
+                .child(div().opacity(0.5).child(icon(IconName::Play, 32., p.ink_faint)))
+                .child(raw_text(cx.t(if needle.is_empty() { "shell.emptyCases" } else { "shell.noMatchCase" }), 12.5, p.ink_soft, FontWeight::SEMIBOLD))
+                .child(div().max_w(px(220.)).text_center()
+                    .child(raw_text(cx.t("shell.emptyCasesDesc"), 12., p.ink_faint, FontWeight::NORMAL))),
+        );
     }
     for case in &cases {
         let id = case.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -491,7 +551,14 @@ fn cases_list(cx: &Cx<'_>) -> Div {
 }
 
 fn scenarios_list(cx: &Cx<'_>) -> Div {
-    let items = cx.snap.snapshot.get("scenarios").and_then(Value::as_array).cloned().unwrap_or_default();
+    let needle = search_needle(cx);
+    let items: Vec<Value> = cx.snap.snapshot.get("scenarios").and_then(Value::as_array).cloned().unwrap_or_default()
+        .into_iter().filter(|item| {
+            matches_needle(&needle, &[
+                item.get("name").and_then(Value::as_str).unwrap_or(""),
+                item.get("description").and_then(Value::as_str).unwrap_or(""),
+            ])
+        }).collect();
     let mut body = div().flex().flex_col().gap(px(2.));
     if items.is_empty() {
         body = body.child(empty_state("暂无场景", "编排跨接口步骤、提取变量与等待/数据库步骤", cx.mode));
@@ -516,7 +583,14 @@ fn scenarios_list(cx: &Cx<'_>) -> Div {
 }
 
 fn suites_list(cx: &Cx<'_>) -> Div {
-    let items = cx.snap.snapshot.get("suites").and_then(Value::as_array).cloned().unwrap_or_default();
+    let needle = search_needle(cx);
+    let items: Vec<Value> = cx.snap.snapshot.get("suites").and_then(Value::as_array).cloned().unwrap_or_default()
+        .into_iter().filter(|item| {
+            matches_needle(&needle, &[
+                item.get("name").and_then(Value::as_str).unwrap_or(""),
+                item.get("description").and_then(Value::as_str).unwrap_or(""),
+            ])
+        }).collect();
     let mut body = div().flex().flex_col().gap(px(2.));
     if items.is_empty() {
         body = body.child(empty_state("暂无套件", "把用例与场景组合批量运行并查看报告", cx.mode));
@@ -539,7 +613,14 @@ fn suites_list(cx: &Cx<'_>) -> Div {
 }
 
 fn models_list(cx: &Cx<'_>) -> Div {
-    let items = cx.snap.snapshot.get("dataModels").and_then(Value::as_array).cloned().unwrap_or_default();
+    let needle = search_needle(cx);
+    let items: Vec<Value> = cx.snap.snapshot.get("dataModels").and_then(Value::as_array).cloned().unwrap_or_default()
+        .into_iter().filter(|item| {
+            matches_needle(&needle, &[
+                item.get("name").and_then(Value::as_str).unwrap_or(""),
+                item.get("description").and_then(Value::as_str).unwrap_or(""),
+            ])
+        }).collect();
     let mut body = div().flex().flex_col().gap(px(2.));
     if items.is_empty() {
         body = body.child(empty_state("暂无模型", "定义 JSON Schema，或由示例 JSON 自动生成", cx.mode));
@@ -563,7 +644,15 @@ fn models_list(cx: &Cx<'_>) -> Div {
 }
 
 fn docs_list(cx: &Cx<'_>) -> Div {
-    let pages = cx.snap.snapshot.get("docPages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let needle = search_needle(cx);
+    let pages: Vec<Value> = cx.snap.snapshot.get("docPages").and_then(Value::as_array).cloned().unwrap_or_default()
+        .into_iter().filter(|page| {
+            matches_needle(&needle, &[
+                page.get("title").and_then(Value::as_str).unwrap_or(""),
+                page.get("slug").and_then(Value::as_str).unwrap_or(""),
+                page.get("body").and_then(Value::as_str).unwrap_or(""),
+            ])
+        }).collect();
     let mut body = div().flex().flex_col().gap(px(2.));
     if pages.is_empty() {
         body = body.child(empty_state("暂无文档", "新建 API 文档页，或生成只读文档站点分享", cx.mode));
@@ -587,12 +676,46 @@ fn docs_list(cx: &Cx<'_>) -> Div {
     col.child(list_scroll(cx, body))
 }
 
+fn history_kind_label(cx: &Cx<'_>, kind: &str) -> String {
+    let key = match kind {
+        "api" => "shell.history.kindApi",
+        "case" => "shell.history.kindCase",
+        "scenario" => "shell.history.kindScenario",
+        "benchmark" => "shell.history.kindBenchmark",
+        _ => "shell.history.allKinds",
+    };
+    cx.t(key)
+}
+
 fn history_list(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let items = cx.snap.history_items.clone();
+    let needle = search_needle(cx);
+    let items: Vec<Value> = cx.snap.history_items.clone().into_iter().filter(|item| {
+        matches_needle(&needle, &[
+            item.get("name").and_then(Value::as_str).unwrap_or(""),
+            item.get("kind").and_then(Value::as_str).unwrap_or(""),
+            item.get("url").and_then(Value::as_str).unwrap_or(""),
+        ])
+    }).collect();
+    let kind = cx.snap.history_kind.clone();
+    let kind_current = kind.clone();
+    let filter = div().px(px(10.)).pt(px(3.)).pb(px(5.))
+        .child(clickable(cx,
+            div().h(px(28.)).w_full().flex().items_center().gap(px(6.)).px(px(8.))
+                .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
+                .child(label(history_kind_label(cx, &kind), 11., p.ink))
+                .child(div().ml_auto().child(icon(IconName::ChevronDown, 12., p.ink_faint))),
+            move || Intent::OpenContextMenu(
+                Box::new(crate::ui::context_menu::ContextMenuTarget::HistoryKindPicker { current: kind_current.clone() }),
+                52., 96.)));
     let mut body = div().flex().flex_col().gap(px(2.));
     if items.is_empty() {
-        body = body.child(empty_state("执行历史", "发送请求、运行用例/场景/压测后在此查看加密记录", cx.mode));
+        let (title_key, desc_key) = if kind == "all" {
+            ("shell.emptyHistory", "shell.history.emptyDesc")
+        } else {
+            ("shell.noMatchHistory", "shell.history.emptyDesc")
+        };
+        body = body.child(empty_state(&cx.t(title_key), &cx.t(desc_key), cx.mode));
     }
     for item in &items {
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -612,6 +735,7 @@ fn history_list(cx: &Cx<'_>) -> Div {
         .child(clickable(cx, div().px(px(6.)).py(px(3.)).text_size(px(10.)).font_weight(FontWeight::MEDIUM)
             .text_color(p.ink_faint).child(label("清空", 10., p.ink_faint)), || Intent::ClearHistory));
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col();
+    col = col.child(filter);
     col = col.child(list_header(cx, count_label, right));
     if cx.snap.history_next_cursor.is_some() {
         col = col.child(div().px(px(10.)).pb(px(6.))

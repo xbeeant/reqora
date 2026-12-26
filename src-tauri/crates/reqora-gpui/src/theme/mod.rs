@@ -20,6 +20,7 @@ impl ThemeMode {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Palette {
     pub brand: [Rgba; 9],
     pub surface: Rgba,

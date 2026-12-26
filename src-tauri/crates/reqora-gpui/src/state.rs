@@ -337,6 +337,8 @@ pub enum Intent {
     SetRowField(String, String, String, String),
     ToggleRowEnabled(String, String, String),
     ToggleRowSecret(String, String),
+    /// Web KeyValueTable policy link: toggle explicit shared (`secret: false`) vs auto (unset).
+    ToggleRowSecretPolicy(String, String),
     AddRow(String, String),
     DeleteRow(String, String),
     ImportText(String, String),
@@ -427,9 +429,20 @@ pub enum Intent {
     ConsoleFilter(String),
     ConsoleAutoscroll(bool),
     ClearConsole,
+    /// Web `Sidebar` history kind filter (`all` / `api` / `case` / `scenario` / `benchmark`).
+    SetHistoryKind(String),
+    /// OAuth2 authorize / token / exchange against the active draft auth.
+    OAuth2Op(serde_json::Value),
     ToggleSelectRequest(String),
     SetFindQuery(String),
     SetSettingsTab(String),
+    /// Pointer-anchored right-click context menu: open / close.
+    OpenContextMenu(Box<crate::ui::context_menu::ContextMenuTarget>, f32, f32),
+    CloseContextMenu,
+    /// Tab context menu batch actions.
+    CloseOtherTabs(String),
+    CloseTabsWhere(String, usize),
+    CloseAllTabs,
     /// Internal completion of a heavy async task (send/protocol/run): carries
     /// the snapshot the task started from (`base`) and the snapshot it
     /// produced (`result`); the serial worker three-way merges them so edits

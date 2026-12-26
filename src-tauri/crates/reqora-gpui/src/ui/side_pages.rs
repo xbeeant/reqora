@@ -39,8 +39,7 @@ pub fn view_page(cx: &Cx<'_>) -> Div {
         SideView::Docs => docs_page(cx),
         SideView::History => page_shell(cx, "运行历史", "本机加密 SQLite 历史库", div())
             .child(detail::history_page(cx)),
-        SideView::Cases => page_shell(cx, "接口用例", "用例可单条/批量运行并保留运行历史", div())
-            .child(detail::cases_page(cx)),
+        SideView::Cases => div(),
         SideView::Apis => div(),
     }
 }
@@ -441,8 +440,20 @@ fn suites_page(cx: &Cx<'_>) -> Div {
     let scenarios = cx.snap.snapshot.get("scenarios").and_then(Value::as_array).cloned().unwrap_or_default();
     let selected = cx.snap.selected_suite.clone()
         .or_else(|| suites.first().and_then(|s| s.get("id")).and_then(Value::as_str).map(str::to_string));
+    let create_request = cx.snap.draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let create_name = format!("{} 用例", cx.snap.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求"));
     let actions = div().flex().items_center().gap(px(6.))
-        .child(button(cx, "suite-create-page", "+ 新建套件", || Intent::OpenModal("suite-create".into())));
+        .child(button(cx, "suite-create-page", "+ 新建套件", || Intent::OpenModal("suite-create".into())))
+        .child(clickable_many(cx,
+            div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
+                .child(label("+ 从当前请求建用例", 10., p.brand[6])),
+            move || vec![
+                Intent::SetModalField("case.create.requestId".into(), create_request.clone()),
+                Intent::SetModalField("case.create.name".into(), create_name.clone()),
+                Intent::OpenModal("case-create".into()),
+            ]))
+        .child(button(cx, "case-batch-run", "批量运行", || Intent::CaseOp(json!({ "op": "run-batch", "ids": [] }))))
+        .child(button(cx, "case-new-detail", "新建用例", || Intent::OpenModal("case-create".into())));
     let Some(suite) = selected.as_deref().and_then(|id| suites.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id))).cloned() else {
         return page_shell(cx, "测试套件", "组合用例与场景批量运行并输出报告", actions)
             .child(empty_state("暂无套件", "新建套件后添加用例或场景成员，一键运行全部", cx.mode));
