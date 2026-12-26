@@ -356,6 +356,48 @@ pub fn apply_click_event(
     element
 }
 
+/// Click handler that can inspect both the `Window` (focus, caret) and `App`.
+pub fn apply_click_window(
+    mut element: Div,
+    handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> Div {
+    element.interactivity().element_id = Some(next_widget_id());
+    element.interactivity().on_click(move |event: &gpui_kit::ClickEvent, window: &mut Window, app: &mut gpui_kit::App| {
+        handler(event, window, app);
+    });
+    element
+}
+
+/// Focusable hoverable clickable with a native tooltip and a Window/App-aware
+/// handler (used for script helper rows that insert at the textarea caret).
+pub fn clickable_tip_window(
+    cx: &Cx<'_>,
+    element: Div,
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
+) -> impl gpui_kit::IntoElement {
+    let p = palette(cx.mode);
+    let raw_tip: SharedString = tip.into();
+    let tip: SharedString = localize_text(&raw_tip).into();
+    let hover = p.hover;
+    let ring = p.brand[4];
+    element
+        .id(id)
+        .tab_index(0)
+        .hover(move |style| gpui_kit::StyleRefinement {
+            background: Some(gpui_kit::Fill::Color(hover.into())),
+            ..style
+        })
+        .focus(move |style| style.border_color(ring).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
+        ]))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(move |event: &gpui_kit::ClickEvent, window: &mut Window, app: &mut gpui_kit::App| {
+            handler(event, window, app);
+        })
+}
+
 pub fn on_intent(cx: &Cx<'_>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Option<ClickFn> {
     cx.dispatch.as_ref().map(|dispatch| {
         let dispatch = std::sync::Arc::clone(dispatch);

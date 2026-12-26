@@ -433,6 +433,10 @@ pub enum Intent {
     SetHistoryKind(String),
     /// OAuth2 authorize / token / exchange against the active draft auth.
     OAuth2Op(serde_json::Value),
+    /// Editor-area declarative ops (`op` in the payload): body type switch,
+    /// format JSON, assertion helpers, script save/library, bulk edit modal,
+    /// file pickers and GraphQL introspection.
+    EditorOp(serde_json::Value),
     ToggleSelectRequest(String),
     SetFindQuery(String),
     SetSettingsTab(String),

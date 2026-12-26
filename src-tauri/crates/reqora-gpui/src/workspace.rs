@@ -264,6 +264,10 @@ fn default_draft(id: &str, name: &str, method: &str) -> Value {
         "query": [],
         "body": { "type": "none" },
         "auth": { "type": "none" },
+        "description": "",
+        "folder": "",
+        "httpVersion": "auto",
+        "stream": "auto",
         "assertions": [],
         "preScript": "",
         "postScript": "",
@@ -285,9 +289,10 @@ fn draft_from_request(request: &Value) -> Value {
     );
     if let Some(target) = draft.as_object_mut() {
         for key in [
-            "url", "folder", "protocol", "httpVersion", "headers", "query", "body", "auth",
-            "assertions", "preScript", "postScript", "variables", "grpc", "mqtt", "soap",
-            "timeoutSecs", "followRedirects", "verifyTls", "proxyUrl", "useCookies",
+            "url", "folder", "description", "doc", "protocol", "httpVersion", "stream",
+            "headers", "query", "body", "auth", "assertions", "preScript", "postScript",
+            "variables", "grpc", "mqtt", "soap", "timeoutSecs", "followRedirects",
+            "verifyTls", "proxyUrl", "useCookies", "pathVariables",
         ] {
             if let Some(value) = request.get(key) {
                 target.insert(key.into(), value.clone());
@@ -1938,6 +1943,18 @@ fn evaluate_assertion(expr: &str, status: u16, time_ms: u64, body: &str) -> (boo
 }
 
 fn run_assertions(draft: &Value, status: u16, time_ms: u64, body: &str, expected_status: Option<u16>) -> Vec<Value> {
+    run_assertions_with_response(draft, status, time_ms, body, None, None, expected_status)
+}
+
+fn run_assertions_with_response(
+    draft: &Value,
+    status: u16,
+    time_ms: u64,
+    body: &str,
+    headers: Option<&Value>,
+    body_kind: Option<&str>,
+    expected_status: Option<u16>,
+) -> Vec<Value> {
     let mut tests = Vec::new();
     if let Some(expected) = expected_status {
         tests.push(json!({
@@ -1948,21 +1965,52 @@ fn run_assertions(draft: &Value, status: u16, time_ms: u64, body: &str, expected
         }));
     }
     if let Some(rows) = draft.get("assertions").and_then(Value::as_array) {
+        let header_lookup = crate::assertion_tools::header_map(headers);
         for row in rows {
             if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
                 continue;
             }
             let expr = row.get("expression").and_then(Value::as_str).unwrap_or_default();
-            if expr.trim().is_empty() {
+            if !expr.trim().is_empty() {
+                let (ok, message) = evaluate_assertion(expr, status, time_ms, body);
+                let name = row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(expr);
+                tests.push(json!({
+                    "id": row.get("id").cloned().unwrap_or(Value::Null),
+                    "name": name,
+                    "ok": ok,
+                    "message": message,
+                    "actual": Value::Null,
+                    "source": "assertion",
+                }));
                 continue;
             }
-            let (ok, message) = evaluate_assertion(expr, status, time_ms, body);
+            // Structured declarative assertions (Web `evaluateAssertions`).
+            if !row.as_object().is_some_and(|obj| obj.contains_key("source") || obj.contains_key("op")) {
+                continue;
+            }
+            let outcome = crate::assertion_tools::evaluate_row(
+                row,
+                status,
+                time_ms,
+                body,
+                &header_lookup,
+                body_kind,
+            );
             tests.push(json!({
                 "id": row.get("id").cloned().unwrap_or(Value::Null),
-                "name": expr,
-                "ok": ok,
-                "message": message,
+                "name": outcome.name,
+                "ok": outcome.ok,
+                "message": outcome.message,
+                "actual": outcome.actual,
                 "source": "assertion",
+                "assertionSource": outcome.source,
+                "path": outcome.path,
+                "op": outcome.op,
+                "expected": outcome.expected,
             }));
         }
     }
@@ -2015,7 +2063,17 @@ fn attach_assertions(response: &mut Value, draft: &Value, expected_status: Optio
     let status = response.get("status").and_then(Value::as_u64).unwrap_or(0) as u16;
     let time_ms = response.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
     let body = response.get("body").and_then(Value::as_str).unwrap_or_default();
-    let tests = run_assertions(draft, status, time_ms, body, expected_status);
+    let headers = response.get("headers").cloned();
+    let body_kind = response.get("bodyKind").and_then(Value::as_str).map(str::to_string);
+    let tests = run_assertions_with_response(
+        draft,
+        status,
+        time_ms,
+        body,
+        headers.as_ref(),
+        body_kind.as_deref(),
+        expected_status,
+    );
     if let Some(obj) = response.as_object_mut() {
         obj.insert("tests".into(), Value::Array(tests));
     }
@@ -6416,6 +6474,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             match key.as_str() {
                 "search.input" => state.search_query = value,
                 "import.text" => state.export_text.clear(),
+                "bulk.text" | "bulk.format" => {
+                    state.modal_fields.remove("bulk.copied");
+                }
                 _ => {}
             }
         }
@@ -6560,27 +6621,139 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 return state;
             }
             let mut draft = state.draft.clone();
+            if target == "assertions" {
+                let assertions = field_mut(&mut draft, "assertions", || json!([]));
+                if let Some(rows) = assertions.as_array_mut()
+                    && let Some(index) = rows
+                        .iter()
+                        .position(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                {
+                    let row = &mut rows[index];
+                    if field == "expression" {
+                        row["expression"] = Value::String(value);
+                    } else {
+                        let mut materialized = if row.get("source").is_none()
+                            && row.get("op").is_none()
+                        {
+                            let mut parsed = crate::assertion_tools::materialize_assertion(row);
+                            if let Some(obj) = parsed.as_object_mut() {
+                                obj.entry("enabled").or_insert(json!(true));
+                                obj.entry("name").or_insert(json!(""));
+                                obj.entry("source").or_insert(json!("status"));
+                                obj.entry("path").or_insert(json!("$"));
+                                obj.entry("op").or_insert(json!("eq"));
+                                obj.entry("value").or_insert(json!("200"));
+                            }
+                            parsed
+                        } else {
+                            crate::assertion_tools::materialize_assertion(row)
+                        };
+                        if let Some(obj) = materialized.as_object_mut() {
+                            obj.insert(field.clone(), Value::String(value));
+                            if matches!(field.as_str(), "source" | "path" | "op" | "value") {
+                                obj.remove("expression");
+                            }
+                        }
+                        *row = materialized;
+                    }
+                }
+                commit_draft(&mut state, draft);
+                return state;
+            }
             let arr_name = match target.as_str() {
                 "headers" => "headers", "query" => "query", "body" => "body.items",
-                "assertions" => "assertions", _ => return state,
+                _ => return state,
             };
+            let body_type = draft
+                .get("body")
+                .and_then(|body| body.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("none")
+                .to_string();
+            let body_supports_rows = matches!(
+                body_type.as_str(),
+                "formData" | "form-data" | "formUrlEncoded" | "form-urlencoded"
+            );
             // Web `placeholderRow.ts`: editing the trailing add-row promotes it
             // in place and keeps its id, so the focused input stays mounted.
-            let placeholder = matches!(target.as_str(), "headers" | "query")
-                && row_id.starts_with(ADD_ROW_ID_PREFIX);
-            let arr = if arr_name == "body.items" {
-                draft.get_mut("body").and_then(|b| b.get_mut("items"))
-            } else if placeholder && draft.get(arr_name).and_then(Value::as_array).is_none() {
+            let placeholder = row_id.starts_with(ADD_ROW_ID_PREFIX)
+                && (matches!(target.as_str(), "headers" | "query")
+                    || (target == "body" && body_supports_rows));
+
+            if target == "body" {
+                let body = field_mut(&mut draft, "body", || json!({ "type": "formData" }));
+                if !body.is_object() {
+                    *body = json!({ "type": body_type });
+                }
+                // The form-data type select flips between text and file cells.
+                if field == "type" && body_supports_rows {
+                    let items = body
+                        .as_object_mut()
+                        .expect("object")
+                        .entry("items")
+                        .or_insert_with(|| json!([]));
+                    if !items.is_array() {
+                        *items = json!([]);
+                    }
+                    if let Some(rows) = items.as_array_mut() {
+                        if let Some(row) = rows
+                            .iter_mut()
+                            .find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                        {
+                            apply_form_row_kind(row, &value);
+                        } else if placeholder
+                            && let Some(mut row) = placeholder_row_for("body", &body_type, &row_id)
+                        {
+                            apply_form_row_kind(&mut row, &value);
+                            rows.push(row);
+                        }
+                    }
+                    commit_draft(&mut state, draft);
+                    return state;
+                }
+                if !body_supports_rows && !placeholder {
+                    return state;
+                }
+                let items = body
+                    .as_object_mut()
+                    .expect("object")
+                    .entry("items")
+                    .or_insert_with(|| json!([]));
+                if !items.is_array() {
+                    *items = json!([]);
+                }
+                if let Some(rows) = items.as_array_mut() {
+                    if let Some(row) = rows
+                        .iter_mut()
+                        .find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                    {
+                        row[field.as_str()] = Value::String(value);
+                    } else if placeholder
+                        && let Some(mut row) = placeholder_row_for("body", &body_type, &row_id)
+                    {
+                        row[field.as_str()] = Value::String(value);
+                        rows.push(row);
+                    }
+                }
+                commit_draft(&mut state, draft);
+                return state;
+            }
+
+            let arr = if placeholder && draft.get(arr_name).and_then(Value::as_array).is_none() {
                 Some(field_mut(&mut draft, arr_name, || json!([])))
             } else {
                 draft.get_mut(arr_name)
             };
             if let Some(rows) = arr.and_then(Value::as_array_mut) {
-                if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
-                    row[field] = Value::String(value);
-                } else if placeholder {
-                    let mut row = json!({ "id": row_id, "key": "", "value": "", "enabled": true });
-                    row[field] = Value::String(value);
+                if let Some(row) = rows
+                    .iter_mut()
+                    .find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                {
+                    row[field.as_str()] = Value::String(value);
+                } else if placeholder
+                    && let Some(mut row) = placeholder_row_for(&target, "none", &row_id)
+                {
+                    row[field.as_str()] = Value::String(value);
                     rows.push(row);
                 }
             }
@@ -6590,25 +6763,58 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             if active_tab_frozen(&state) {
                 return state;
             }
+            if !matches!(target.as_str(), "headers" | "query" | "body" | "assertions") {
+                return state;
+            }
             let mut draft = state.draft.clone();
-            let arr_name = match target.as_str() {
-                "headers" => "headers", "query" => "query", "body" => "body.items",
-                "assertions" => "assertions", _ => return state,
-            };
-            let placeholder = matches!(target.as_str(), "headers" | "query")
-                && row_id.starts_with(ADD_ROW_ID_PREFIX);
-            let arr = if arr_name == "body.items" {
-                draft.get_mut("body").and_then(|b| b.get_mut("items"))
-            } else if placeholder && draft.get(arr_name).and_then(Value::as_array).is_none() {
-                Some(field_mut(&mut draft, arr_name, || json!([])))
-            } else {
-                draft.get_mut(arr_name)
+            let body_type = draft
+                .get("body")
+                .and_then(|body| body.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("none")
+                .to_string();
+            let placeholder = row_id.starts_with(ADD_ROW_ID_PREFIX)
+                && (matches!(target.as_str(), "headers" | "query")
+                    || (target == "body"
+                        && matches!(
+                            body_type.as_str(),
+                            "formData" | "form-data" | "formUrlEncoded" | "form-urlencoded"
+                        )));
+            let arr = match target.as_str() {
+                "body" => {
+                    if placeholder || draft.get("body").and_then(|b| b.get("items")).is_some() {
+                        let body = field_mut(&mut draft, "body", || json!({ "type": "formData" }));
+                        if let Some(obj) = body.as_object_mut() {
+                            let items = obj.entry("items").or_insert_with(|| json!([]));
+                            if !items.is_array() {
+                                *items = json!([]);
+                            }
+                        }
+                        body.get_mut("items")
+                    } else {
+                        None
+                    }
+                }
+                "assertions" => draft.get_mut("assertions"),
+                name => {
+                    if placeholder && draft.get(name).and_then(Value::as_array).is_none() {
+                        Some(field_mut(&mut draft, name, || json!([])))
+                    } else {
+                        draft.get_mut(name)
+                    }
+                }
             };
             if let Some(rows) = arr.and_then(Value::as_array_mut) {
-                if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                if let Some(row) = rows
+                    .iter_mut()
+                    .find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                {
                     row["enabled"] = Value::Bool(enabled == "true");
-                } else if placeholder {
-                    rows.push(json!({ "id": row_id, "key": "", "value": "", "enabled": enabled == "true" }));
+                } else if placeholder
+                    && let Some(mut row) = placeholder_row_for(&target, &body_type, &row_id)
+                {
+                    row["enabled"] = Value::Bool(enabled == "true");
+                    rows.push(row);
                 }
             }
             commit_draft(&mut state, draft);
@@ -6617,11 +6823,13 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             if active_tab_frozen(&state) {
                 return state;
             }
-            let arr_name = match target.as_str() {
-                "headers" => "headers", "query" => "query", _ => return state,
-            };
             let mut draft = state.draft.clone();
-            if let Some(rows) = draft.get_mut(arr_name).and_then(Value::as_array_mut)
+            let rows = match target.as_str() {
+                "headers" | "query" => draft.get_mut(target.as_str()),
+                "body" => draft.get_mut("body").and_then(|body| body.get_mut("items")),
+                _ => None,
+            };
+            if let Some(rows) = rows.and_then(Value::as_array_mut)
                 && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                     // Web checkbox toggles private (`secret: true`) vs unset (auto).
                     if row.get("secret").and_then(Value::as_bool) == Some(true) {
@@ -6636,11 +6844,13 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             if active_tab_frozen(&state) {
                 return state;
             }
-            let arr_name = match target.as_str() {
-                "headers" => "headers", "query" => "query", _ => return state,
-            };
             let mut draft = state.draft.clone();
-            if let Some(rows) = draft.get_mut(arr_name).and_then(Value::as_array_mut)
+            let rows = match target.as_str() {
+                "headers" | "query" => draft.get_mut(target.as_str()),
+                "body" => draft.get_mut("body").and_then(|body| body.get_mut("items")),
+                _ => None,
+            };
+            if let Some(rows) = rows.and_then(Value::as_array_mut)
                 && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                     // Web policy link toggles explicit shared (`secret: false`) vs unset (auto).
                     if row.get("secret").and_then(Value::as_bool) == Some(false) {
@@ -6664,7 +6874,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 ("body", "formData") | ("body", "form-data") => {
                     ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
                 }
-                ("assertions", _) => ("assertions", json!({ "id": format!("row-{generation}"), "expression": "status == 200", "enabled": true })),
+                ("assertions", _) => (
+                    "assertions",
+                    crate::assertion_tools::default_assertion_row(&format!("row-{generation}")),
+                ),
                 _ => return state,
             };
             let mut draft = state.draft.clone();
@@ -6979,6 +7192,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             }
         }
         Intent::OAuth2Op(payload) => { apply_oauth2_op(&mut state, &payload).await; }
+        Intent::EditorOp(payload) => { apply_editor_op(&mut state, generation, &payload).await; }
         Intent::EnvOp(payload) => { apply_env_op(&mut state, &payload); }
         Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
         Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
@@ -7252,6 +7466,38 @@ pub const ADD_ROW_ID_PREFIX: &str = "__add_row__";
 /// from the draft: the lowest `__add_row__N` not used by a persisted row, so a
 /// promoted row keeps its id (and the focused input) while the placeholder
 /// rotates to a fresh id for the next entry.
+/// Shape of a promoted trailing add-row (Web `applyRowEdit` + `makeRow` /
+/// `makePart`), so the row keeps the placeholder id the focused input uses.
+fn placeholder_row_for(target: &str, body_type: &str, row_id: &str) -> Option<Value> {
+    match target {
+        "headers" | "query" => Some(json!({ "id": row_id, "key": "", "value": "", "enabled": true })),
+        "body" => match body_type {
+            "formData" | "form-data" => Some(json!({
+                "id": row_id, "key": "", "value": "", "enabled": true,
+                "file": false, "fileName": "", "contentType": "", "type": "text",
+            })),
+            "formUrlEncoded" | "form-urlencoded" => Some(json!({
+                "id": row_id, "key": "", "value": "", "enabled": true, "type": "text",
+            })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Switch one form-data row between text and file cells; both directions clear
+/// the stored value/metadata (Web FormDataEditor select onChange).
+fn apply_form_row_kind(row: &mut Value, kind: &str) {
+    let is_file = kind == "file";
+    if let Some(obj) = row.as_object_mut() {
+        obj.insert("type".into(), Value::String(kind.to_string()));
+        obj.insert("file".into(), Value::Bool(is_file));
+        obj.insert("value".into(), Value::String(String::new()));
+        obj.insert("fileName".into(), Value::String(String::new()));
+        obj.insert("contentType".into(), Value::String(String::new()));
+    }
+}
+
 pub fn placeholder_row_id(rows: &[Value]) -> String {
     let used: Vec<&str> = rows.iter().filter_map(|r| r.get("id").and_then(Value::as_str)).collect();
     (0usize..)
@@ -7315,6 +7561,622 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
             };
             obj.insert((*last).to_string(), converted);
         }
+    }
+}
+
+fn is_form_file_row(row: &Value) -> bool {
+    row.get("file").and_then(Value::as_bool).unwrap_or(false)
+        || row.get("type").and_then(Value::as_str) == Some("file")
+}
+
+fn next_row_id(rows: &[Value], prefix: &str, generation: Generation) -> String {
+    let mut suffix = rows.len();
+    loop {
+        let candidate = format!("{prefix}-{generation}-{suffix}");
+        if !rows
+            .iter()
+            .any(|row| row.get("id").and_then(Value::as_str) == Some(candidate.as_str()))
+        {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn empty_doc_value() -> Value {
+    json!({
+        "summary": "",
+        "description": "",
+        "owner": "",
+        "status": "开发中",
+        "tags": [],
+        "paramMeta": {},
+        "responses": [],
+        "updatedAt": 0,
+    })
+}
+
+enum PickOutcome {
+    Cancelled,
+    Picked(String, Vec<u8>),
+    Failed(String),
+}
+
+async fn pick_file_bytes() -> PickOutcome {
+    let Some(handle) = rfd::AsyncFileDialog::new().pick_file().await else {
+        return PickOutcome::Cancelled;
+    };
+    let path = handle.path().to_path_buf();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    match std::fs::read(&path) {
+        Ok(bytes) => PickOutcome::Picked(name, bytes),
+        Err(error) => PickOutcome::Failed(crate::redact::redact_free_text(&error.to_string())),
+    }
+}
+
+fn localized_error(state: &WorkspaceSnapshot, key: &str) -> String {
+    let lang = crate::i18n::Lang::from_code(&state.lang);
+    crate::i18n::t_for(lang, key)
+}
+
+/// Editor-area declarative ops (body switch, format, assertions, scripts,
+/// bulk edit modal, file pickers, GraphQL introspection).
+async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, payload: &Value) {
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or("");
+    match op {
+        "set-body-type" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("none");
+            let body = match kind {
+                "json" => json!({ "type": "json", "content": "" }),
+                "raw" => json!({ "type": "raw", "content": "", "contentType": "text/plain" }),
+                "formUrlEncoded" => json!({ "type": "formUrlEncoded", "items": [] }),
+                "formData" => json!({ "type": "formData", "items": [] }),
+                "binary" => json!({ "type": "binary", "data": "", "fileName": "", "contentType": "" }),
+                "graphql" => json!({ "type": "graphql", "query": "", "variables": "" }),
+                _ => json!({ "type": "none" }),
+            };
+            let mut draft = state.draft.clone();
+            draft["body"] = body;
+            commit_draft(state, draft);
+        }
+        "format-json" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let mut draft = state.draft.clone();
+            if draft.get("body").and_then(|body| body.get("type")).and_then(Value::as_str) != Some("json") {
+                return;
+            }
+            let content = draft
+                .get("body")
+                .and_then(|body| body.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let formatted = crate::jsonc::pretty_jsonc(&content);
+            if let Some(body) = draft.get_mut("body").and_then(Value::as_object_mut) {
+                body.insert("content".into(), Value::String(formatted));
+            }
+            commit_draft(state, draft);
+        }
+        "assertion-add" | "assertion-add-quick" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let mut draft = state.draft.clone();
+            let existing = draft
+                .get("assertions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let id = next_row_id(&existing, "assert", generation);
+            let row = if op == "assertion-add" {
+                crate::assertion_tools::default_assertion_row(&id)
+            } else {
+                let label = payload.get("label").and_then(Value::as_str).unwrap_or("");
+                let Some(rule) = crate::assertion_tools::QUICK_RULES
+                    .iter()
+                    .find(|rule| rule.label_key == label)
+                else {
+                    return;
+                };
+                crate::assertion_tools::quick_rule_row(&id, rule)
+            };
+            let assertions = field_mut(&mut draft, "assertions", || json!([]));
+            if !assertions.is_array() {
+                *assertions = json!([]);
+            }
+            if let Some(rows) = assertions.as_array_mut() {
+                rows.push(row);
+            }
+            commit_draft(state, draft);
+        }
+        "assertion-generate-example" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let examples = state
+                .draft
+                .get("doc")
+                .and_then(|doc| doc.get("responses"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if examples.is_empty() {
+                return;
+            }
+            let selected = state
+                .modal_fields
+                .get("assertion.example")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let Some(example) = examples.get(selected.min(examples.len() - 1)) else {
+                return;
+            };
+            let status = example
+                .get("status")
+                .and_then(Value::as_i64)
+                .or_else(|| example.get("status").and_then(Value::as_u64).map(|n| n as i64))
+                .unwrap_or(0);
+            let content_type = example
+                .get("contentType")
+                .or_else(|| example.get("content_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let body = example.get("body").and_then(Value::as_str).unwrap_or("");
+            let mut draft = state.draft.clone();
+            let existing = draft
+                .get("assertions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut rows_for_ids = existing.clone();
+            let generated = crate::assertion_tools::assertions_from_example(
+                status,
+                content_type,
+                body,
+                None,
+                false,
+                || {
+                    let id = next_row_id(&rows_for_ids, "assert", generation);
+                    rows_for_ids.push(json!({ "id": id }));
+                    id
+                },
+            );
+            let merged = crate::assertion_tools::merge_assertions(&existing, generated);
+            draft["assertions"] = Value::Array(merged);
+            commit_draft(state, draft);
+        }
+        "script-save-open" => {
+            let phase = payload.get("phase").and_then(Value::as_str).unwrap_or("pre");
+            let phase = if phase == "post" { "post" } else { "pre" };
+            let key = if phase == "pre" {
+                "testing.script.snippet.pre"
+            } else {
+                "testing.script.snippet.post"
+            };
+            let default_name = localized_error(state, key);
+            state.modal_fields.insert("script.save.phase".into(), phase.into());
+            state.modal_fields.insert("script.saveName".into(), default_name);
+            state.modal = "script-save".into();
+        }
+        "script-save" => {
+            let name = state
+                .modal_fields
+                .get("script.saveName")
+                .map(|name| name.trim().to_string())
+                .unwrap_or_default();
+            if name.is_empty() {
+                return;
+            }
+            let phase = state
+                .modal_fields
+                .get("script.save.phase")
+                .map(String::as_str)
+                .unwrap_or("pre");
+            let field = if phase == "post" { "postScript" } else { "preScript" };
+            let code = state.draft.get(field).and_then(Value::as_str).unwrap_or("").to_string();
+            if code.trim().is_empty() {
+                return;
+            }
+            if !state.snapshot.is_object() {
+                state.snapshot = json!({});
+            }
+            let library = field_mut(&mut state.snapshot, "scriptLibrary", || json!([]));
+            if !library.is_array() {
+                *library = json!([]);
+            }
+            let id = format!("snippet-{}-{}", generation, now_ms());
+            if let Some(rows) = library.as_array_mut() {
+                rows.push(json!({
+                    "id": id,
+                    "name": name,
+                    "description": "",
+                    "code": code,
+                }));
+            }
+            state.modal.clear();
+        }
+        "script-library-insert" => {
+            let phase = payload.get("phase").and_then(Value::as_str).unwrap_or("pre");
+            let field = if phase == "post" { "postScript" } else { "preScript" };
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+            let snippet = state
+                .snapshot
+                .get("scriptLibrary")
+                .and_then(Value::as_array)
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                        .cloned()
+                });
+            let Some(snippet) = snippet else { return };
+            let code = snippet.get("code").and_then(Value::as_str).unwrap_or("").to_string();
+            let mut draft = state.draft.clone();
+            let current = draft.get(field).and_then(Value::as_str).unwrap_or("").to_string();
+            let offset = payload.get("caret").and_then(Value::as_u64).unwrap_or(current.len() as u64) as usize;
+            let insertion = format!("\n{code}\n");
+            let next = crate::codec_tools::insert_at_offset(&current, offset, &insertion);
+            draft[field] = Value::String(next);
+            commit_draft(state, draft);
+            state
+                .modal_fields
+                .insert("script.inserted".into(), format!("{generation}-{}", now_ms()));
+        }
+        "bulk-open" => {
+            let target = payload.get("target").and_then(Value::as_str).unwrap_or("query").to_string();
+            let items: Vec<Value> = match target.as_str() {
+                "query" => state.draft.get("query").and_then(Value::as_array).cloned().unwrap_or_default(),
+                "headers" => state.draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default(),
+                "formUrlEncoded" | "formData" => state
+                    .draft
+                    .get("body")
+                    .and_then(|body| body.get("items"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => return,
+            };
+            let items: Vec<Value> = if target == "formData" {
+                items.into_iter().filter(|row| !is_form_file_row(row)).collect()
+            } else {
+                items
+            };
+            let text = crate::bulk_tools::items_to_bulk_text(&items);
+            state.modal = "bulk-edit-rows".into();
+            state.modal_fields.insert("bulk.target".into(), target);
+            state.modal_fields.insert("bulk.text".into(), text);
+            state.modal_fields.insert("bulk.format".into(), "kv".into());
+            state.modal_fields.insert("bulk.caseStyle".into(), "as-is".into());
+            state.modal_fields.insert("bulk.mode".into(), "replace".into());
+            state.modal_fields.remove("bulk.copied");
+        }
+        "bulk-apply" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let target = state
+                .modal_fields
+                .get("bulk.target")
+                .cloned()
+                .unwrap_or_else(|| "query".into());
+            if !matches!(target.as_str(), "query" | "headers" | "formUrlEncoded" | "formData") {
+                return;
+            }
+            let format = crate::bulk_tools::BulkFormat::from_str(
+                state.modal_fields.get("bulk.format").map(String::as_str).unwrap_or("kv"),
+            );
+            let text = state.modal_fields.get("bulk.text").cloned().unwrap_or_default();
+            let parsed = crate::bulk_tools::parse_bulk_text(&text, format);
+            if parsed.error.is_some() {
+                return;
+            }
+            let case_style = crate::bulk_tools::CaseStyle::from_str(
+                state.modal_fields.get("bulk.caseStyle").map(String::as_str).unwrap_or("as-is"),
+            );
+            let mode = crate::bulk_tools::BulkMode::from_str(
+                state.modal_fields.get("bulk.mode").map(String::as_str).unwrap_or("replace"),
+            );
+            let draft = state.draft.clone();
+            let current: Vec<Value> = match target.as_str() {
+                "query" => draft.get("query").and_then(Value::as_array).cloned().unwrap_or_default(),
+                "headers" => draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default(),
+                "formUrlEncoded" | "formData" => {
+                    let body_type = draft.get("body").and_then(|body| body.get("type")).and_then(Value::as_str).unwrap_or("");
+                    if body_type == "formUrlEncoded" || body_type == "formData" {
+                        draft.get("body").and_then(|body| body.get("items")).and_then(Value::as_array).cloned().unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => Vec::new(),
+            };
+            let file_parts: Vec<Value> = if target == "formData" {
+                current.iter().filter(|row| is_form_file_row(row)).cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let existing: Vec<Value> = if target == "formData" {
+                current.iter().filter(|row| !is_form_file_row(row)).cloned().collect()
+            } else {
+                current
+            };
+            let mut sequence = 0usize;
+            let result = crate::bulk_tools::apply_bulk_edit(
+                &existing,
+                &parsed.rows,
+                case_style,
+                mode,
+                || {
+                    sequence += 1;
+                    format!("row-{generation}-bulk-{sequence}-{}", now_ms())
+                },
+            );
+            let mut draft = state.draft.clone();
+            match target.as_str() {
+                "query" => draft["query"] = Value::Array(result.items.clone()),
+                "headers" => draft["headers"] = Value::Array(result.items.clone()),
+                "formUrlEncoded" => {
+                    let body = field_mut(&mut draft, "body", || json!({}));
+                    *body = json!({ "type": "formUrlEncoded", "items": result.items.clone() });
+                }
+                "formData" => {
+                    let mut parts: Vec<Value> = result
+                        .items
+                        .iter()
+                        .map(|item| {
+                            let mut row = item.clone();
+                            if let Some(obj) = row.as_object_mut() {
+                                obj.insert("file".into(), json!(false));
+                                obj.insert("fileName".into(), json!(""));
+                                obj.insert("contentType".into(), json!(""));
+                                obj.insert("type".into(), json!("text"));
+                            }
+                            row
+                        })
+                        .collect();
+                    if mode == crate::bulk_tools::BulkMode::Append {
+                        parts.extend(file_parts.clone());
+                    }
+                    let body = field_mut(&mut draft, "body", || json!({}));
+                    *body = json!({ "type": "formData", "items": parts });
+                }
+                _ => {}
+            }
+            if !result.descriptions.is_empty() {
+                let prefix = match target.as_str() {
+                    "query" => "q",
+                    "headers" => "h",
+                    _ => "b",
+                };
+                let existing_meta = draft
+                    .get("doc")
+                    .and_then(|doc| doc.get("paramMeta"))
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut changes: Vec<(String, String)> = Vec::new();
+                for (id, description) in &result.descriptions {
+                    let key = format!("{prefix}:{id}");
+                    let current = existing_meta
+                        .get(&key)
+                        .and_then(|entry| entry.get("description"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if current != description.as_str() {
+                        changes.push((key, description.clone()));
+                    }
+                }
+                if !changes.is_empty() {
+                    let doc = field_mut(&mut draft, "doc", empty_doc_value);
+                    if !doc.is_object() {
+                        *doc = empty_doc_value();
+                    }
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.entry("summary").or_insert(json!(""));
+                        obj.entry("description").or_insert(json!(""));
+                        obj.entry("owner").or_insert(json!(""));
+                        obj.entry("status").or_insert(json!("开发中"));
+                        obj.entry("tags").or_insert(json!([]));
+                        obj.entry("responses").or_insert(json!([]));
+                        obj.entry("updatedAt").or_insert(json!(0));
+                        let meta = obj.entry("paramMeta").or_insert_with(|| json!({}));
+                        if !meta.is_object() {
+                            *meta = json!({});
+                        }
+                        if let Some(meta) = meta.as_object_mut() {
+                            for (key, description) in changes {
+                                let entry = meta.entry(key).or_insert_with(|| {
+                                    json!({ "type": "string", "required": false, "description": "", "example": "" })
+                                });
+                                if !entry.is_object() {
+                                    *entry = json!({ "type": "string", "required": false, "description": "", "example": "" });
+                                }
+                                entry["description"] = Value::String(description);
+                            }
+                        }
+                    }
+                }
+            }
+            commit_draft(state, draft);
+            state.modal.clear();
+        }
+        "pick-binary-file" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            match pick_file_bytes().await {
+                PickOutcome::Cancelled => {}
+                PickOutcome::Failed(message) => {
+                    state.error = Some(format!("读取文件失败：{message}"));
+                }
+                PickOutcome::Picked(name, bytes) => {
+                    let mut draft = state.draft.clone();
+                    draft["body"] = json!({
+                        "type": "binary",
+                        "data": crate::codec_tools::encode_base64(&bytes),
+                        "fileName": name,
+                        "contentType": crate::codec_tools::guess_content_type(&name),
+                    });
+                    commit_draft(state, draft);
+                }
+            }
+        }
+        "remove-binary-file" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let mut draft = state.draft.clone();
+            draft["body"] = json!({ "type": "binary", "data": "", "fileName": "", "contentType": "" });
+            commit_draft(state, draft);
+        }
+        "pick-form-file" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let row_id = payload.get("row_id").and_then(Value::as_str).unwrap_or("").to_string();
+            if row_id.is_empty() {
+                return;
+            }
+            match pick_file_bytes().await {
+                PickOutcome::Cancelled => {}
+                PickOutcome::Failed(message) => {
+                    state.error = Some(format!("读取文件失败：{message}"));
+                }
+                PickOutcome::Picked(name, bytes) => {
+                    let mut draft = state.draft.clone();
+                    let body = field_mut(&mut draft, "body", || json!({ "type": "formData" }));
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("type".into(), json!("formData"));
+                        let items = obj.entry("items").or_insert_with(|| json!([]));
+                        if !items.is_array() {
+                            *items = json!([]);
+                        }
+                    }
+                    if let Some(rows) = body.get_mut("items").and_then(Value::as_array_mut) {
+                        let mut row = rows
+                            .iter()
+                            .find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                json!({
+                                    "id": row_id, "key": "", "value": "", "enabled": true,
+                                    "file": false, "fileName": "", "contentType": "", "type": "text",
+                                })
+                            });
+                        if let Some(obj) = row.as_object_mut() {
+                            obj.insert("value".into(), json!(crate::codec_tools::encode_base64(&bytes)));
+                            obj.insert("fileName".into(), json!(name));
+                            obj.insert("contentType".into(), json!(crate::codec_tools::guess_content_type(&name)));
+                            obj.insert("file".into(), json!(true));
+                            obj.insert("type".into(), json!("file"));
+                        }
+                        if let Some(existing) = rows
+                            .iter_mut()
+                            .find(|item| item.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+                        {
+                            *existing = row;
+                        } else {
+                            rows.push(row);
+                        }
+                    }
+                    commit_draft(state, draft);
+                }
+            }
+        }
+        "pick-mtls-file" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            let field = payload.get("field").and_then(Value::as_str).unwrap_or("");
+            if !matches!(field, "auth.certPem" | "auth.keyPem" | "auth.caPem") {
+                return;
+            }
+            match pick_file_bytes().await {
+                PickOutcome::Cancelled => {}
+                PickOutcome::Failed(message) => {
+                    state.error = Some(format!("读取文件失败：{message}"));
+                }
+                PickOutcome::Picked(_, bytes) => {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let mut draft = state.draft.clone();
+                    set_draft_path(&mut draft, field, text);
+                    commit_draft(state, draft);
+                }
+            }
+        }
+        "graphql-introspect" => {
+            if state.modal_fields.get("graphql.introspecting").map(String::as_str) == Some("1") {
+                return;
+            }
+            let body_type = state
+                .draft
+                .get("body")
+                .and_then(|body| body.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            if body_type != "graphql" {
+                let message = localized_error(state, "store.graphql.notGraphql");
+                state.modal_fields.insert("graphql.error".into(), message);
+                state.modal_fields.remove("graphql.schema");
+                return;
+            }
+            let url = state.draft.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if url.is_empty() {
+                let message = localized_error(state, "store.send.urlRequired");
+                state.modal_fields.insert("graphql.error".into(), message);
+                state.modal_fields.remove("graphql.schema");
+                return;
+            }
+            state.modal_fields.insert("graphql.introspecting".into(), "1".into());
+            state.modal_fields.remove("graphql.error");
+            state.modal_fields.remove("graphql.schema");
+            let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+            let variables = env_variables(state);
+            let mut draft = state.draft.clone();
+            draft["name"] = json!("IntrospectionQuery");
+            draft["body"] = json!({
+                "type": "json",
+                "content": json!({ "query": crate::graphql_tools::INTROSPECTION_QUERY }).to_string(),
+            });
+            let effective = collection_auth_for_draft(state, &draft);
+            let settings = request_settings(&effective, &base_settings);
+            let response = crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await;
+            state.modal_fields.remove("graphql.introspecting");
+            let error_message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("");
+            let error_code = response.get("errorCode").and_then(Value::as_str).unwrap_or("");
+            if !error_message.is_empty() || !error_code.is_empty() {
+                let raw = if !error_message.is_empty() { error_message } else { error_code };
+                state
+                    .modal_fields
+                    .insert("graphql.error".into(), crate::redact::redact_free_text(raw));
+                return;
+            }
+            let body = response.get("body").and_then(Value::as_str).unwrap_or("");
+            match crate::graphql_tools::parse_introspection(body) {
+                Ok(schema) => {
+                    let value = serde_json::to_value(&schema).unwrap_or(Value::Null);
+                    state.modal_fields.insert("graphql.schema".into(), value.to_string());
+                }
+                Err(error) => {
+                    state
+                        .modal_fields
+                        .insert("graphql.error".into(), crate::redact::redact_free_text(&error));
+                }
+            }
+        }
+        "graphql-clear" => {
+            state.modal_fields.remove("graphql.schema");
+            state.modal_fields.remove("graphql.error");
+            state.modal_fields.remove("graphql.introspecting");
+        }
+        _ => {}
     }
 }
 

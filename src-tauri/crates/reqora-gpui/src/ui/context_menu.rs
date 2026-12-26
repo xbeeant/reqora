@@ -55,6 +55,21 @@ pub enum ContextMenuTarget {
     DraftSelect { field: String, title: String, options: Vec<(String, String)>, current: String },
     /// Generic modal `<select>` bound to a modal field.
     ModalSelect { key: String, title: String, options: Vec<(String, String)>, current: String },
+    /// Structured row `<select>` (assertion source/op, form-data field type)
+    /// bound to `SetRowField(target, row_id, field, value)`.
+    RowSelect {
+        target: String,
+        row_id: String,
+        field: String,
+        title: String,
+        options: Vec<(String, String)>,
+        current: String,
+    },
+    /// Script editor library dropdown: inserts the chosen snippet at the caret.
+    ScriptLibraryPicker {
+        phase: String,
+        caret: Option<usize>,
+    },
 }
 
 #[derive(Clone)]
@@ -75,7 +90,9 @@ impl ContextMenu {
             ContextMenuTarget::ProjectPicker { width, .. } => (*width, 320.),
             ContextMenuTarget::MethodPicker { .. } => (112., 224.),
             ContextMenuTarget::HistoryKindPicker { .. } => (140., 200.),
-            ContextMenuTarget::DraftSelect { options, .. } | ContextMenuTarget::ModalSelect { options, .. } => {
+            ContextMenuTarget::DraftSelect { options, .. }
+            | ContextMenuTarget::ModalSelect { options, .. }
+            | ContextMenuTarget::RowSelect { options, .. } => {
                 (190., 40. + options.len() as f32 * 28.)
             }
             _ => (210., 320.),
@@ -196,7 +213,9 @@ pub fn menu_item_intents(target: &ContextMenuTarget, item: &str) -> Vec<Intent> 
         | (ContextMenuTarget::MethodPicker { .. }, _)
         | (ContextMenuTarget::HistoryKindPicker { .. }, _)
         | (ContextMenuTarget::DraftSelect { .. }, _)
-        | (ContextMenuTarget::ModalSelect { .. }, _) => {
+        | (ContextMenuTarget::ModalSelect { .. }, _)
+        | (ContextMenuTarget::RowSelect { .. }, _)
+        | (ContextMenuTarget::ScriptLibraryPicker { .. }, _) => {
             // Picker rows dispatch their Intents directly in `*_picker_items`.
             vec![]
         }
@@ -425,6 +444,43 @@ fn history_kind_picker_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight:
     }).collect()
 }
 
+fn script_library_picker_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight: Option<usize>) -> Vec<Div> {
+    let p = palette(cx.mode);
+    let ContextMenuTarget::ScriptLibraryPicker { phase, caret } = target else {
+        return Vec::new();
+    };
+    let rows = cx
+        .snap
+        .snapshot
+        .get("scriptLibrary")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut items = vec![div().px(px(8.)).py(px(3.)).text_size(px(10.))
+        .font_weight(FontWeight::BOLD).text_color(p.ink_faint)
+        .child(cx.t("testing.script.library"))];
+    for (index, row) in rows.iter().enumerate() {
+        let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let name = row.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let phase = phase.clone();
+        let caret = *caret;
+        items.push(picker_item(
+            cx,
+            name,
+            Some(IconName::BookMarked),
+            false,
+            highlight == Some(index),
+            vec![Intent::EditorOp(json!({
+                "op": "script-library-insert",
+                "phase": phase,
+                "id": id,
+                "caret": caret,
+            }))],
+        ));
+    }
+    items
+}
+
 fn picker_item(
     cx: &Cx<'_>,
     label: impl Into<String>,
@@ -480,7 +536,15 @@ pub fn picker_action_count(snap: &crate::workspace::WorkspaceSnapshot, target: &
         ContextMenuTarget::ProjectPicker { .. } => snap.projects.len() + 2,
         ContextMenuTarget::MethodPicker { .. } => HTTP_METHODS.len(),
         ContextMenuTarget::HistoryKindPicker { .. } => HISTORY_KINDS.len(),
-        ContextMenuTarget::DraftSelect { options, .. } | ContextMenuTarget::ModalSelect { options, .. } => options.len(),
+        ContextMenuTarget::DraftSelect { options, .. }
+        | ContextMenuTarget::ModalSelect { options, .. }
+        | ContextMenuTarget::RowSelect { options, .. } => options.len(),
+        ContextMenuTarget::ScriptLibraryPicker { .. } => snap
+            .snapshot
+            .get("scriptLibrary")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0),
         _ => 0,
     }
 }
@@ -530,6 +594,22 @@ pub fn picker_intents(snap: &crate::workspace::WorkspaceSnapshot, target: &Conte
         ContextMenuTarget::ModalSelect { key, options, .. } => options.get(index)
             .map(|(value, _)| vec![Intent::SetModalField(key.clone(), value.clone())])
             .unwrap_or_default(),
+        ContextMenuTarget::RowSelect { target, row_id, field, options, .. } => options.get(index)
+            .map(|(value, _)| vec![Intent::SetRowField(target.clone(), row_id.clone(), field.clone(), value.clone())])
+            .unwrap_or_default(),
+        ContextMenuTarget::ScriptLibraryPicker { phase, caret } => snap
+            .snapshot
+            .get("scriptLibrary")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.get(index))
+            .and_then(|row| row.get("id").and_then(Value::as_str))
+            .map(|id| vec![Intent::EditorOp(json!({
+                "op": "script-library-insert",
+                "phase": phase,
+                "id": id,
+                "caret": caret,
+            }))])
+            .unwrap_or_default(),
         _ => vec![],
     }
 }
@@ -554,7 +634,10 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
         ContextMenuTarget::EnvPicker { width, .. } | ContextMenuTarget::ProjectPicker { width, .. } => *width,
         ContextMenuTarget::MethodPicker { .. } => 112.,
         ContextMenuTarget::HistoryKindPicker { .. } => 140.,
-        ContextMenuTarget::DraftSelect { .. } | ContextMenuTarget::ModalSelect { .. } => 190.,
+        ContextMenuTarget::DraftSelect { .. }
+        | ContextMenuTarget::ModalSelect { .. }
+        | ContextMenuTarget::RowSelect { .. }
+        | ContextMenuTarget::ScriptLibraryPicker { .. } => 190.,
         _ => 210.,
     };
     let mut items = div().flex().flex_col();
@@ -574,6 +657,11 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
             cx, title, options, current, menu.highlight,
             |value| vec![Intent::SetModalField(key.clone(), value.to_string())],
         ),
+        ContextMenuTarget::RowSelect { target, row_id, field, title, options, current } => option_picker_items(
+            cx, title, options, current, menu.highlight,
+            |value| vec![Intent::SetRowField(target.clone(), row_id.clone(), field.clone(), value.to_string())],
+        ),
+        ContextMenuTarget::ScriptLibraryPicker { .. } => script_library_picker_items(cx, &menu.target, menu.highlight),
     } {
         items = items.child(row);
     }
