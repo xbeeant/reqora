@@ -444,6 +444,10 @@ pub enum Intent {
     SettingsOp(serde_json::Value),
     /// Cloud collaboration login/logout/spaces/binding (real HTTP, no simulation).
     CloudOp(serde_json::Value),
+    /// Editor-area declarative ops (`op` in the payload): body type switch,
+    /// format JSON, assertion helpers, script save/library, bulk edit modal,
+    /// file pickers and GraphQL introspection.
+    EditorOp(serde_json::Value),
     ToggleSelectRequest(String),
     SetFindQuery(String),
     SetSettingsTab(String),

@@ -33,6 +33,7 @@ pub mod context_menu;
 pub mod detail;
 pub mod doc_model;
 pub mod editor;
+pub mod editor_subtabs;
 pub mod env_manager;
 pub mod import_export;
 pub mod modals;
@@ -277,6 +278,25 @@ fn placeholder_for(id: &str) -> String {
     }
     if id == "draft.timeoutSecs" { return "30".into(); }
     if id == "draft.proxyUrl" { return "代理地址（留空不使用代理）".into(); }
+    if id == "draft.description" { return "这个请求做什么？".into(); }
+    if id == "draft.folder" { return "例如：用户模块".into(); }
+    if id == "body.contentType" { return "text/plain".into(); }
+    if id == "body.query" { return "query {\n  user(id: 1) {\n    name\n  }\n}".into(); }
+    if id == "body.variables" { return "{\n  \"id\": 1\n}".into(); }
+    if id == "draft.preScript" {
+        return crate::i18n::t_for(Lang::Zh, "testing.script.placeholder.pre");
+    }
+    if id == "draft.postScript" {
+        return crate::i18n::t_for(Lang::Zh, "testing.script.placeholder.post");
+    }
+    if id.starts_with("body-key-") { return "字段名".into(); }
+    if id.starts_with("body-val-") { return "字段值（支持 {{变量}}）".into(); }
+    if let Some(rest) = id.strip_prefix("assertion-") {
+        if rest.ends_with("-name") { return "断言名称（留空自动生成）".into(); }
+        if rest.ends_with("-path") { return "$.data.items[0].id".into(); }
+        if rest.ends_with("-value") { return "期望值".into(); }
+        return "status == 200".into();
+    }
     if id == "search.input" { return "搜索接口 / 用例 / 场景 / 文档…".into(); }
     if id == "find" { return "查找响应内容…".into(); }
     if id == "body.binaryPath" { return "/path/to/file.bin".into(); }
@@ -319,6 +339,8 @@ fn placeholder_for(id: &str) -> String {
             "step.dbExtracts" => "userId=id@0",
             "step.dbAsserts" => "rows eq 2",
             "dataset.csv" => "userId,name\n1,Ada",
+            "script.saveName" => "片段名称",
+            "script.pre.filter" | "script.post.filter" => "搜索 helper…",
             _ => "",
         }.to_string();
     }
@@ -405,6 +427,7 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("settingDraft.maxResponseMib", "10"), ("settingDraft.maxRequestBodyMib", "5"),
     ("settingDraft.inlineBodyMib", "0.25"), ("settingDraft.maxBodySpoolMib", "256"),
     ("settingDraft.maxWorkspaceMib", "64"),
+    ("script.saveName", ""), ("script.pre.filter", ""), ("script.post.filter", ""),
 ];
 
 const SETTING_INPUT_KEYS: &[&str] = &[
@@ -416,7 +439,7 @@ const SETTING_INPUT_KEYS: &[&str] = &[
 /// Web renders `VariableInput` on every URL / Header / Query / Body / Auth field.
 /// These are the single-line `InputState` keys where `{{` completion applies.
 const VAR_COMPLETION_IDS: &[&str] = &[
-    "url", "body.binaryPath", "draft.proxyUrl",
+    "url", "body.binaryPath", "draft.proxyUrl", "body.contentType",
     "auth.token", "auth.username", "auth.password", "auth.key", "auth.value",
     "auth.tokenUrl", "auth.clientId", "auth.clientSecret", "auth.scope",
     "auth.grant", "auth.clientAuth", "auth.authUrl", "auth.audience", "auth.redirectUri",
@@ -428,8 +451,11 @@ const VAR_COMPLETION_IDS: &[&str] = &[
 fn var_completion_input(id: &str) -> bool {
     if VAR_COMPLETION_IDS.contains(&id) { return true; }
     if id == "body.content" { return true; }
-    if id.starts_with("body-key-") || id.starts_with("body-val-") || id.starts_with("assertion-") {
+    if id.starts_with("body-key-") || id.starts_with("body-val-") {
         return true;
+    }
+    if id.starts_with("assertion-") {
+        return !(id.ends_with("-name") || id.ends_with("-path") || id.ends_with("-value"));
     }
     let Some(rest) = id.strip_prefix("headers:").or_else(|| id.strip_prefix("query:")) else {
         return false;
@@ -454,6 +480,15 @@ fn input_binding_for(id: &str) -> InputBinding {
         return InputBinding::RowField { target: "body".into(), row_id: rest.to_string(), field: "value".into() };
     }
     if let Some(rest) = id.strip_prefix("assertion-") {
+        if let Some(row_id) = rest.strip_suffix("-name") {
+            return InputBinding::RowField { target: "assertions".into(), row_id: row_id.to_string(), field: "name".into() };
+        }
+        if let Some(row_id) = rest.strip_suffix("-path") {
+            return InputBinding::RowField { target: "assertions".into(), row_id: row_id.to_string(), field: "path".into() };
+        }
+        if let Some(row_id) = rest.strip_suffix("-value") {
+            return InputBinding::RowField { target: "assertions".into(), row_id: row_id.to_string(), field: "value".into() };
+        }
         return InputBinding::RowField { target: "assertions".into(), row_id: rest.to_string(), field: "expression".into() };
     }
     match id {
@@ -462,6 +497,7 @@ fn input_binding_for(id: &str) -> InputBinding {
         "body.content" => InputBinding::BodyContent,
         "body.query" => InputBinding::DraftPath("body.query".into()),
         "body.variables" => InputBinding::DraftPath("body.variables".into()),
+        "body.contentType" => InputBinding::DraftPath("body.contentType".into()),
         "body.binaryPath" => InputBinding::DraftPath("body.binaryPath".into()),
         "search.input" => InputBinding::Search,
         "find" => InputBinding::Find,
@@ -523,19 +559,31 @@ pub(crate) fn row_input_id(target: &str, row_id: &str, field: &str) -> String {
         ("body", "key") => format!("body-key-{row_id}"),
         ("body", "value") => format!("body-val-{row_id}"),
         ("assertions", "expression") => format!("assertion-{row_id}"),
+        ("assertions", "name") => format!("assertion-{row_id}-name"),
+        ("assertions", "path") => format!("assertion-{row_id}-path"),
+        ("assertions", "value") => format!("assertion-{row_id}-value"),
         _ => format!("{target}:{row_id}:{field}"),
     }
 }
 
 fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
     let mut specs: Vec<InputSpec> = Vec::new();
-    let mut push = |id: String, value: String, multiline: bool, sync: bool, binding: InputBinding| {
-        specs.push(InputSpec { placeholder: placeholder_for(&id), id, value, multiline, sync, binding });
-    };
+    macro_rules! push {
+        ($id:expr, $value:expr, $multiline:expr, $sync:expr, $binding:expr) => {{
+            let id: String = $id;
+            specs.push(InputSpec { placeholder: placeholder_for(&id), id, value: $value, multiline: $multiline, sync: $sync, binding: $binding });
+        }};
+    }
     let draft = &snap.draft;
 
-    push("url".into(), string_at(draft, "url"), false, true, InputBinding::Url);
-    push("draft.name".into(), string_at(draft, "name"), false, true, InputBinding::DraftName);
+    push!("url".into(), string_at(draft, "url"), false, true, InputBinding::Url);
+    push!("draft.name".into(), string_at(draft, "name"), false, true, InputBinding::DraftName);
+    push!("draft.description".into(), string_at(draft, "description"), false, true,
+        InputBinding::DraftPath("description".into()));
+    push!("draft.folder".into(), string_at(draft, "folder"), false, true,
+        InputBinding::DraftPath("folder".into()));
+    push!("body.contentType".into(), string_at(draft, "body.contentType"), false, true,
+        InputBinding::DraftPath("body.contentType".into()));
     for (id, path, multiline) in [
         ("body.content", "body.content", true),
         ("body.query", "body.query", true),
@@ -547,7 +595,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         } else {
             InputBinding::DraftPath(path.to_string())
         };
-        push(id.into(), string_at(draft, path), multiline, true, binding);
+        push!(id.into(), string_at(draft, path), multiline, true, binding);
     }
     for (id, path, multiline) in [
         ("draft.preScript", "preScript", true),
@@ -562,10 +610,10 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         ("draft.mqtt.topic", "mqtt.topic", false),
         ("draft.mqtt.qos", "mqtt.qos", false),
     ] {
-        push(id.into(), string_at(draft, path), multiline, true, InputBinding::DraftPath(path.into()));
+        push!(id.into(), string_at(draft, path), multiline, true, InputBinding::DraftPath(path.into()));
     }
     for (id, path) in [("soap.action", "soap.soapAction"), ("soap.envelope", "soap.envelope")] {
-        push(id.into(), string_at(draft, path), id == "soap.envelope", true, InputBinding::DraftPath(path.into()));
+        push!(id.into(), string_at(draft, path), id == "soap.envelope", true, InputBinding::DraftPath(path.into()));
     }
     for field in [
         "token", "username", "password", "key", "value", "tokenUrl", "clientId", "clientSecret", "scope",
@@ -580,35 +628,75 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
             Some(Value::Bool(flag)) => flag.to_string(),
             _ => String::new(),
         };
-        push(id, value, false, true, InputBinding::DraftPath(format!("auth.{field}")));
+        push!(id, value, false, true, InputBinding::DraftPath(format!("auth.{field}")));
     }
     for field in ["certPem", "keyPem", "caPem", "p12Base64"] {
         let id = format!("auth.{field}");
-        push(id, string_at(draft, &format!("auth.{field}")), true, true, InputBinding::DraftPath(format!("auth.{field}")));
+        push!(id, string_at(draft, &format!("auth.{field}")), true, true, InputBinding::DraftPath(format!("auth.{field}")));
     }
     for (target, arr_path, row_target) in ROW_INPUT_TARGETS {
         let rows = value_at(draft, arr_path).as_array().cloned().unwrap_or_default();
         for row in &rows {
             let row_id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             if row_id.is_empty() { continue; }
-            for field in ["key", "value", "expression"] {
-                let expected = matches!((*target, field), ("assertions", "expression"))
-                    || (!matches!(*target, "assertions") && field != "expression");
-                if !expected { continue; }
+            if *target == "assertions" {
+                let materialized = crate::assertion_tools::materialize_assertion(row);
+                let source = materialized.get("source").and_then(Value::as_str).unwrap_or("status");
+                let op = materialized.get("op").and_then(Value::as_str).unwrap_or("eq");
+                let path_placeholder = crate::assertion_tools::source_path_label(source);
+                let value_placeholder = if crate::assertion_tools::op_needs_value(op) {
+                    "期望值"
+                } else {
+                    "无需填值"
+                };
+                for field in ["expression", "name", "path", "value"] {
+                    let id = row_input_id(target, &row_id, field);
+                    let value = if field == "expression" {
+                        string_at(row, field)
+                    } else {
+                        string_at(&materialized, field)
+                    };
+                    let placeholder = match field {
+                        "name" => placeholder_for(&id),
+                        "path" => path_placeholder.to_string(),
+                        "value" => value_placeholder.to_string(),
+                        _ => placeholder_for(&id),
+                    };
+                    specs.push(InputSpec {
+                        placeholder,
+                        id,
+                        value,
+                        multiline: false,
+                        sync: true,
+                        binding: InputBinding::RowField {
+                            target: row_target.to_string(),
+                            row_id: row_id.clone(),
+                            field: field.to_string(),
+                        },
+                    });
+                }
+                continue;
+            }
+            for field in ["key", "value"] {
                 let id = row_input_id(target, &row_id, field);
                 let value = string_at(row, field);
-                push(id, value, false, true, InputBinding::RowField {
+                push!(id, value, false, true, InputBinding::RowField {
                     target: row_target.to_string(), row_id: row_id.clone(), field: field.to_string(),
                 });
             }
         }
-        // Web KeyValueTable always renders one trailing placeholder row; its
-        // inputs exist up front and promote the row on first edit.
-        if matches!(*target, "query" | "headers") {
+        // Web tables always render one trailing placeholder row; its inputs
+        // exist up front and promote the row on first edit.
+        let body_form = *target == "body"
+            && matches!(
+                value_at(draft, "body.type").as_str(),
+                Some("formUrlEncoded" | "formData" | "form-urlencoded" | "form-data")
+            );
+        if matches!(*target, "query" | "headers") || body_form {
             let placeholder_id = crate::workspace::placeholder_row_id(&rows);
             for field in ["key", "value"] {
                 let id = row_input_id(target, &placeholder_id, field);
-                push(id, String::new(), false, true, InputBinding::RowField {
+                push!(id, String::new(), false, true, InputBinding::RowField {
                     target: row_target.to_string(), row_id: placeholder_id.clone(), field: field.to_string(),
                 });
             }
@@ -623,7 +711,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                 let secret = var.get("secret").and_then(Value::as_bool).unwrap_or(false);
                 let value = if secret { String::new() } else { string_at(var, "value") };
                 let id = format!("env:{env_id}:{key}");
-                push(id, value, false, !secret, InputBinding::EnvVar {
+                push!(id, value, false, !secret, InputBinding::EnvVar {
                     env_id: env_id.clone(), key, secret,
                 });
             }
@@ -659,7 +747,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                         };
                         let raw = string_at(row, cell);
                         let (value, sync) = if cell == "value" && secret { (String::new(), false) } else { (raw, true) };
-                        push(id, value, false, sync, InputBinding::EnvRow {
+                        push!(id, value, false, sync, InputBinding::EnvRow {
                             env_id: env_id.clone(), field: field.into(), row_id: row_id.to_string(), cell: cell.into(),
                         });
                     }
@@ -671,7 +759,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                     } else {
                         env_manager::env_header_input(&env_id, &placeholder_id, cell)
                     };
-                    push(id, String::new(), false, true, InputBinding::EnvRow {
+                    push!(id, String::new(), false, true, InputBinding::EnvRow {
                         env_id: env_id.clone(), field: field.into(), row_id: placeholder_id.clone(), cell: cell.into(),
                     });
                 }
@@ -686,11 +774,11 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         && let Some(model) = snap.snapshot.get("dataModels").and_then(Value::as_array)
             .and_then(|list| list.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(id.as_str()))).cloned()
         {
-            push("model.name".into(), string_at(&model, "name"), false, true,
+            push!("model.name".into(), string_at(&model, "name"), false, true,
                 InputBinding::ModelField { id: id.clone(), field: "name".into() });
-            push("model.description".into(), string_at(&model, "description"), false, true,
+            push!("model.description".into(), string_at(&model, "description"), false, true,
                 InputBinding::ModelField { id: id.clone(), field: "description".into() });
-            push("model.schema".into(), string_at(&model, "schemaText"), true, true,
+            push!("model.schema".into(), string_at(&model, "schemaText"), true, true,
                 InputBinding::ModelField { id, field: "schemaText".into() });
         }
     let selected_doc = snap.selected_doc.clone().or_else(|| {
@@ -703,7 +791,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         {
             for (field, multiline) in [("title", false), ("slug", false), ("group", false), ("body", true)] {
                 let input_id = format!("doc.{field}");
-                push(input_id, string_at(&page, field), multiline, true,
+                push!(input_id, string_at(&page, field), multiline, true,
                     InputBinding::DocField { id: id.clone(), field: field.into() });
             }
         }
@@ -711,10 +799,10 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
         && let Some(tab) = snap.tabs.iter().find(|tab| &tab.id == tab_id)
     {
         let value = snap.modal_fields.get("tab.rename").cloned().unwrap_or_else(|| tab.name.clone());
-        push("tab.rename".into(), value, false, true, InputBinding::TabRename);
+        push!("tab.rename".into(), value, false, true, InputBinding::TabRename);
     }
-    push("find".into(), snap.find_query.clone(), false, true, InputBinding::Find);
-    push("search.input".into(), snap.search_query.clone(), false, true, InputBinding::Search);
+    push!("find".into(), snap.find_query.clone(), false, true, InputBinding::Find);
+    push!("search.input".into(), snap.search_query.clone(), false, true, InputBinding::Search);
     let settings = snap.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
     for key in SETTING_INPUT_KEYS {
         let draft_key = format!("settingDraft.{key}");
@@ -728,12 +816,40 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
             },
         };
         let multiline = matches!(*key, "globalPreScript" | "globalPostScript");
-        push(format!("setting:{key}"), value, multiline, true, InputBinding::Setting((*key).to_string()));
+        push!(format!("setting:{key}"), value, multiline, true, InputBinding::Setting((*key).to_string()));
     }
     for (key, default) in MODAL_INPUT_KEYS {
         let value = snap.modal_fields.get(*key).cloned().unwrap_or_else(|| (*default).to_string());
         let multiline = widgets::is_textarea_key(key);
-        push(format!("modal:{key}"), value, multiline, true, InputBinding::Modal((*key).to_string()));
+        push!(format!("modal:{key}"), value, multiline, true, InputBinding::Modal((*key).to_string()));
+    }
+    let body_kind = value_at(draft, "body.type").as_str().unwrap_or("none").to_string();
+    let bulk_format = snap.modal_fields.get("bulk.format").map(String::as_str).unwrap_or("kv");
+    for item in specs.iter_mut() {
+        match item.id.as_str() {
+            "body.content" => {
+                item.placeholder = match body_kind.as_str() {
+                    "json" => "{\n  \"key\": \"value\"\n}".into(),
+                    "raw" => "原始请求体".into(),
+                    _ => String::new(),
+                };
+            }
+            "body.contentType" => {
+                item.placeholder = if body_kind == "binary" {
+                    "application/octet-stream".into()
+                } else {
+                    "text/plain".into()
+                };
+            }
+            "modal:bulk.text" if snap.modal == "bulk-edit-rows" => {
+                item.placeholder = match bulk_format {
+                    "json" => "{\n  \"page\": 1,\n  \"keyword\": \"abc\"\n}".into(),
+                    "desc" => "page: 1: 页码\nkeyword: abc: 搜索关键字".into(),
+                    _ => "page: 1\nkeyword: abc".into(),
+                };
+            }
+            _ => {}
+        }
     }
     specs.extend(sse_view::input_specs(snap));
     specs.extend(code_view::input_specs(snap));
@@ -1377,8 +1493,30 @@ pub struct AppView {
 /// must also be refreshed from the new snapshot instead of keeping stale text.
 fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
     let draft_id = snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
+    let body_type = value_at(&snap.draft, "body.type").as_str().unwrap_or("");
+    let bulk_format = snap.modal_fields.get("bulk.format").map(String::as_str).unwrap_or("");
+    let script_inserted = snap.modal_fields.get("script.inserted").map(String::as_str).unwrap_or("");
+    let assertions_sig = snap
+        .draft
+        .get("assertions")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    let row = crate::assertion_tools::materialize_assertion(row);
+                    format!(
+                        "{}:{}:{}",
+                        row.get("id").and_then(Value::as_str).unwrap_or_default(),
+                        row.get("source").and_then(Value::as_str).unwrap_or(""),
+                        row.get("op").and_then(Value::as_str).unwrap_or(""),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
     format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         snap.active_tab.as_deref().unwrap_or_default(),
         draft_id,
         snap.modal,
@@ -1390,6 +1528,10 @@ fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
         snap.lang,
         snap.modal_fields.get("env.selected").map(String::as_str).unwrap_or_default(),
         snap.modal_fields.get("env.view").map(String::as_str).unwrap_or_default(),
+        body_type,
+        bulk_format,
+        script_inserted,
+        assertions_sig,
     )
 }
 
@@ -1418,7 +1560,9 @@ impl AppView {
         let weak = cx.weak_entity();
         let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = weak.update(cx, |view, cx| {
-                if !view.handle_picker_keystroke(event, cx) {
+                if !view.handle_picker_keystroke(event, cx)
+                    && !view.handle_script_tab_keystroke(event, window, cx)
+                {
                     view.handle_var_keystroke(event, window, cx);
                 }
             });
@@ -1530,6 +1674,49 @@ impl AppView {
             input_binding_for(&menu.input_id).intent(next)
         };
         self.workspace.dispatch(intent);
+    }
+
+    /// Web `ScriptEditor` Tab handling: two-space indentation inserted at the
+    /// caret of the focused pre/post script textarea instead of moving focus.
+    fn handle_script_tab_keystroke(
+        &mut self,
+        event: &gpui_kit::KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.key.as_str() != "tab" {
+            return false;
+        }
+        let modifiers = &event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return false;
+        }
+        for (area_id, field) in [("draft.preScript", "preScript"), ("draft.postScript", "postScript")] {
+            let Some(entity) = self.textareas.get(area_id).cloned() else { continue };
+            if !entity.read(cx).focus_handle(cx).is_focused(window) {
+                continue;
+            }
+            let value = entity.read(cx).value().to_string();
+            let raw_cursor = entity.read(cx).cursor();
+            let mut cursor = raw_cursor.min(value.len());
+            while cursor > 0 && !value.is_char_boundary(cursor) {
+                cursor -= 1;
+            }
+            let next = crate::codec_tools::insert_at_offset(&value, cursor, "  ");
+            let caret = (cursor + 2).min(next.len());
+            let line = next[..caret].matches('\n').count() as u32;
+            let line_start = next[..caret].rfind('\n').map(|index| index + 1).unwrap_or(0);
+            let column = next[line_start..caret].chars().count() as u32;
+            entity.update(cx, |state, cx| {
+                state.set_value(next.clone(), window, cx);
+                state.set_cursor_position(Position::new(line, column), window, cx);
+            });
+            self.workspace.dispatch(Intent::SetDraftField(field.into(), next));
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// Keyboard navigation for topbar / editor picker dropdowns: Arrow keys,
@@ -2449,6 +2636,7 @@ mod visual_view_tests {
             "case-edit", "confirm-delete-case", "scenario-create", "scenario-edit", "step-edit", "extract-add",
             "suite-create", "suite-edit", "confirm-delete-suite", "model-generate", "confirm-delete-model",
             "doc-create", "confirm-delete-doc", "revision-diff", "mock-rule", "ai-generate", "project-switcher",
+            "bulk-edit-rows", "script-save",
         ];
         let mut snap = rich_snapshot();
         snap.conflict = Some("检测到外部写入".into());
@@ -2779,5 +2967,140 @@ mod visual_view_tests {
             }
         }
         crate::i18n::set_lang(Lang::Zh);
+    }
+
+    #[test]
+    fn editor_subtabs_render_for_scripts_assertions_body_kinds_and_bulk_modal() {
+        // Pre/Post script editor: sample, library insert, filter and collapsed helpers.
+        let mut scripts = rich_snapshot();
+        scripts.draft["preScript"] = json!("setVar('a', 1);\nlog(getVar('a'));");
+        scripts.draft["postScript"] = json!("test('ok', () => assert(response.ok));");
+        scripts.snapshot["scriptLibrary"] = json!([
+            { "id": "s1", "name": "Trace", "description": "", "code": "setHeader('X', '1');" }
+        ]);
+        scripts.modal_fields.insert("script.pre.filter".into(), "header".into());
+        scripts.modal_fields.insert("script.post.helpersCollapsed".into(), "1".into());
+        smoke(&scripts, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::PreScript, ResponseTab::Body, "request");
+        smoke(&scripts, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::PostScript, ResponseTab::Body, "request");
+        {
+            scripts.draft["preScript"] = json!("");
+            scripts.draft["postScript"] = json!("");
+            smoke(&scripts, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::PreScript, ResponseTab::Body, "request");
+        }
+        scripts.modal = "script-save".into();
+        scripts.modal_fields.insert("script.save.phase".into(), "post".into());
+        scripts.modal_fields.insert("script.saveName".into(), "Saved".into());
+        smoke(&scripts, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::PostScript, ResponseTab::Body, "request");
+
+        // Structured assertions with example selector, pass/fail/skip/not-run states.
+        let mut assertions = rich_snapshot();
+        assertions.draft["doc"] = json!({
+            "responses": [{ "name": "200 OK", "status": 200, "contentType": "application/json", "body": "{\"a\":1}" }]
+        });
+        assertions.modal_fields.insert("assertion.example".into(), "0".into());
+        assertions.draft["assertions"] = json!([
+            { "id": "a1", "enabled": true, "name": "", "source": "json", "path": "$.a", "op": "eq", "value": "1" },
+            { "id": "a2", "enabled": true, "name": "状态", "source": "status", "path": "$", "op": "eq", "value": "500" },
+            { "id": "a3", "enabled": false, "source": "text", "path": "$", "op": "contains", "value": "x" },
+            { "id": "a4", "enabled": true, "source": "status", "path": "$", "op": "exists", "value": "" },
+        ]);
+        assertions.response = Some(json!({
+            "status": 200,
+            "headers": { "content-type": "application/json" },
+            "body": "{\"a\":1}", "timeMs": 12, "sizeBytes": 7,
+            "tests": [
+                { "id": "a1", "ok": true, "name": "json eq 1", "message": "", "actual": "1", "source": "assertion" },
+                { "id": "a2", "ok": false, "name": "状态", "message": "期望 eq 500，实际 200", "actual": "200", "source": "assertion" },
+                { "name": "期望状态码 200", "ok": true, "message": "实际状态码 200", "source": "expect" },
+            ],
+        }));
+        smoke(&assertions, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Assertions, ResponseTab::Assertions, "request");
+        smoke(&assertions, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Assertions, ResponseTab::Tests, "request");
+        assertions.draft["assertions"] = json!([]);
+        smoke(&assertions, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Assertions, ResponseTab::Assertions, "request");
+
+        // Every body kind, including malformed JSON, empty/new form-data file rows.
+        let bodies = [
+            json!({ "type": "none" }),
+            json!({ "type": "json", "content": "{\n  \"a\": 1\n}" }),
+            json!({ "type": "json", "content": "{broken" }),
+            json!({ "type": "raw", "content": "hello", "contentType": "text/plain" }),
+            json!({ "type": "formUrlEncoded", "items": [
+                { "id": "f1", "key": "a", "value": "1", "enabled": true, "type": "text" },
+                { "id": "f2", "key": "off", "value": "2", "enabled": false, "type": "text" },
+            ] }),
+            json!({ "type": "formData", "items": [
+                { "id": "b1", "key": "note", "value": "x", "enabled": true, "file": false, "fileName": "", "contentType": "", "type": "text" },
+                { "id": "b2", "key": "avatar", "value": "aGVsbG8=", "enabled": true, "file": true, "fileName": "a.png", "contentType": "image/png", "type": "file" },
+                { "id": "b3", "key": "pending", "value": "", "enabled": true, "file": true, "fileName": "", "contentType": "", "type": "file" },
+            ] }),
+            json!({ "type": "binary", "data": "aGVsbG8=", "fileName": "a.bin", "contentType": "application/octet-stream" }),
+            json!({ "type": "binary", "data": "", "fileName": "", "contentType": "" }),
+            json!({ "type": "graphql", "query": "query { a }", "variables": "{\n  \"id\": 1\n}" }),
+        ];
+        for (index, body) in bodies.into_iter().enumerate() {
+            let mut snap = rich_snapshot();
+            snap.draft["body"] = body;
+            let mode = if index % 2 == 0 { ThemeMode::Light } else { ThemeMode::Dark };
+            smoke(&snap, mode, SideView::Apis, DetailTab::Debug, EditorTab::Body, ResponseTab::Body, "request");
+        }
+
+        // GraphQL schema outline (expanded + introspecting/error states).
+        let mut graphql = rich_snapshot();
+        graphql.draft["body"] = json!({ "type": "graphql", "query": "", "variables": "" });
+        graphql.modal_fields.insert("graphql.schema".into(), json!({
+            "queryType": "Query",
+            "mutationType": "Mutation",
+            "types": [{
+                "name": "Query",
+                "kind": "OBJECT",
+                "description": null,
+                "fields": [{ "name": "user", "description": null, "type": "User", "args": [{ "name": "id", "type": "ID!" }] }]
+            }]
+        }).to_string());
+        smoke(&graphql, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Body, ResponseTab::Body, "request");
+        graphql.modal_fields.insert("graphql.introspecting".into(), "1".into());
+        graphql.modal_fields.insert("graphql.error".into(), "请求超时 token=abc".into());
+        graphql.modal_fields.remove("graphql.schema");
+        smoke(&graphql, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Body, ResponseTab::Body, "request");
+
+        // Bearer JWT inspector card (invalid token) and mTLS file picker chips.
+        let mut auth = rich_snapshot();
+        auth.draft["auth"] = json!({ "type": "bearer", "token": "header.payload.signature" });
+        smoke(&auth, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Auth, ResponseTab::Body, "request");
+        auth.draft["auth"] = json!({ "type": "mtls", "certPem": "", "keyPem": "", "caPem": "" });
+        smoke(&auth, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Auth, ResponseTab::Body, "request");
+
+        // Settings panel with active env, show-values toggle and secret variable.
+        let mut settings = rich_snapshot();
+        settings.snapshot["activeEnvironmentId"] = json!("e1");
+        settings.snapshot["environments"] = json!([{
+            "id": "e1", "name": "开发", "variables": [
+                { "key": "BASE", "value": "https://api.test", "enabled": true },
+                { "key": "TOKEN", "value": "plain-demo-secret", "enabled": true, "secret": true },
+            ]
+        }]);
+        settings.modal_fields.insert("settings.env.show".into(), "1".into());
+        settings.draft["httpVersion"] = json!("http2");
+        settings.draft["stream"] = json!("on");
+        smoke(&settings, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Settings, ResponseTab::Body, "request");
+        settings.snapshot["environments"] = json!([]);
+        settings.modal_fields.insert("settings.env.show".into(), "0".into());
+        smoke(&settings, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Settings, ResponseTab::Body, "request");
+
+        // Bulk edit modal: valid decode with tabs/preview, json decode error, copied state.
+        let mut bulk = rich_snapshot();
+        bulk.modal = "bulk-edit-rows".into();
+        bulk.modal_fields.insert("bulk.target".into(), "headers".into());
+        bulk.modal_fields.insert("bulk.text".into(), "x-trace: 1\nX-User: neo".into());
+        bulk.modal_fields.insert("bulk.format".into(), "kv".into());
+        bulk.modal_fields.insert("bulk.caseStyle".into(), "camel".into());
+        bulk.modal_fields.insert("bulk.mode".into(), "append".into());
+        bulk.modal_fields.insert("bulk.copied".into(), "1".into());
+        smoke(&bulk, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, "request");
+        bulk.modal_fields.insert("bulk.format".into(), "json".into());
+        bulk.modal_fields.insert("bulk.text".into(), "{".into());
+        bulk.modal_fields.remove("bulk.copied");
+        smoke(&bulk, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Headers, ResponseTab::Body, "request");
     }
 }

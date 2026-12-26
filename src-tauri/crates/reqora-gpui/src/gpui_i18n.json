@@ -271,7 +271,6 @@
     "保存场景": "Save Scenario",
     "保存失败": "Save failed",
     "保存失败: password={{password}}": "Save failed: password={{password}}",
-    "保存失败: {message}": "Save failed: {message}",
     "保存套件": "Save Suite",
     "保存导出到 exports/": "Save export to exports/",
     "保存并关闭": "Save & Close",
@@ -1313,10 +1312,7 @@
     "注意：": "Note: ",
     "错误：": "Error: ",
     "结束状态": "Status",
-    "参数:": "Parameters:",
     "未解析变量：": "Unresolved variables: ",
-    "Cookie 罐:": "Cookie jar: ",
-    "缺少变量:": "Missing variables: ",
     "关闭": "Close",
     "已就绪": "Ready",
     "参数名": "Parameter name",
@@ -1339,6 +1335,7 @@
     "文件夹名称（支持 父/子 路径）": "Folder name (supports parent/child paths)",
     "新的文件夹名称": "New folder name",
     "确定删除文件夹「{path}」吗？其中的接口会上移到上一级文件夹，不会被删除。": "Delete folder \"{path}\"? Its requests move up one level and are not deleted.",
-    "{view_label} · {kind}视图": "{view_label} · {kind} view"
+    "{view_label} · {kind}视图": "{view_label} · {kind} view",
+    "Schema 大纲": "Schema outline"
   }
 }

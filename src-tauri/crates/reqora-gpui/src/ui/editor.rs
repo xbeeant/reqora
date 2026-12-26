@@ -4,7 +4,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::component::input::Position;
 use gpui_kit::{BoxShadow, Div, FontWeight, MouseButton, SharedString, div, hsla, px};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::i18n::localize_text;
 use crate::state::{EditorTab, Intent};
@@ -16,22 +16,17 @@ use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
     area_box, button, chip, clickable, clickable_many, field, hint_card, icon_button,
-    input_box, label, mini_badge, raw_label, raw_mono, section_title,
+    input_box, label, mini_badge, raw_label, raw_mono, raw_text, section_title,
     status_pill, styled_input, table_cell_input, text, url_input, wb_button, wb_button_shape,
     wb_copy_button, BtnKind,
 };
 use super::Cx;
 
-const BODY_TYPES: [(&str, &str); 7] = [
-    ("none", "无"), ("json", "JSON"), ("raw", "Raw"), ("formUrlEncoded", "Form URL"),
-    ("formData", "Form Data"), ("binary", "Binary"), ("graphql", "GraphQL"),
-];
 // Web `ProtocolBar.tsx`: HTTP / WS / TCP / MQTT / SOAP (gRPC lives in the
 // topbar gRPC debug entry, not the inline protocol segment).
 const PROTOCOLS: [(&str, &str); 5] = [
     ("http", "HTTP"), ("ws", "WS"), ("tcp", "TCP"), ("mqtt", "MQTT"), ("soap", "SOAP"),
 ];
-const HTTP_VERSIONS: [(&str, &str); 4] = [("auto", "自动"), ("http1", "HTTP/1.1"), ("http2", "HTTP/2"), ("http3", "HTTP/3")];
 
 fn preview_text(text: &str, limit: usize) -> String {
     let mut out: String = text.chars().take(limit).collect();
@@ -116,7 +111,7 @@ pub fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
         .child(div().max_h(px(280.)).scroll_y().child(list))
 }
 
-fn body_type(draft: &Value) -> String {
+pub(super) fn body_type(draft: &Value) -> String {
     match draft.get("body").and_then(|b| b.get("type")).and_then(Value::as_str).unwrap_or("none") {
         "form-urlencoded" => "formUrlEncoded".into(),
         "form-data" => "formData".into(),
@@ -160,56 +155,61 @@ fn toggle_row(
 }
 
 /// KeyValueTable card (`.wb-table`): rounded bordered card on surface, muted
-/// header (启用 / Key / Value / 私密), h36 rows with mono cells, hover row,
-/// trailing placeholder row (Web `placeholderRow.ts`) and optional bulk-edit
-/// toolbar.
-fn kv_table(
+/// header (启用 / Key / Value / [私密]), h36 rows with mono cells, trailing
+/// placeholder row (Web `placeholderRow.ts`) and optional bulk-edit toolbar.
+pub(super) fn kv_table(
     cx: &Cx<'_>,
     target: &str,
     rows: &[Value],
-    bulk_modal: Option<&'static str>,
+    bulk_target: Option<&'static str>,
+    show_secret: bool,
 ) -> Div {
     let p = palette(cx.mode);
     let target_owned = target.to_string();
-    let (key_ph, value_ph) = if target == "query" {
-        ("参数名", "参数值（支持 {{变量}}）")
-    } else {
-        ("Header 名", "Header 值（支持 {{变量}}）")
+    let (key_ph, value_ph) = match target {
+        "query" => ("参数名", "参数值（支持 {{变量}}）"),
+        "body" => ("字段名", "字段值（支持 {{变量}}）"),
+        _ => ("Header 名", "Header 值（支持 {{变量}}）"),
     };
-    let enabled_count = rows.iter().filter(|row| {
-        row.get("enabled").and_then(Value::as_bool).unwrap_or(true)
-            && !row.get("key").and_then(Value::as_str).unwrap_or("").trim().is_empty()
+    let visible_count = rows.iter().filter(|row| {
+        !row.get("key").and_then(Value::as_str).unwrap_or("").trim().is_empty()
     }).count();
     let mut card = div().flex().flex_col().rounded(px(6.)).border_1().border_color(p.border)
         .bg(p.surface).overflow_hidden();
-    if let Some(modal) = bulk_modal {
-        let count_text = cx.t("request.kv.count").replace("{count}", &enabled_count.to_string());
+    if let Some(bulk) = bulk_target {
+        let count_text = cx.t("request.kv.count").replace("{count}", &visible_count.to_string());
         let bulk_el = div().h(px(24.)).px(px(8.)).flex().items_center().gap(px(4.)).rounded(px(7.))
             .border_1().border_color(p.border).bg(p.surface)
             .text_size(px(10.)).text_color(p.ink_soft)
             .child(icon(IconName::ListPlus, 12., p.ink_soft))
-            .child(SharedString::from(localize_text("批量编辑")));
+            .child(raw_label(cx.t("request.kv.bulk"), 10., p.ink_soft));
         card = card.child(
             div().flex().items_center().justify_end().gap(px(8.)).px(px(8.)).py(px(4.))
                 .border_b_1().border_color(p.border).bg(p.surface_muted)
-                .child(text(count_text, 11., p.ink_faint, FontWeight::NORMAL))
-                .child(widgets_clickable(cx, bulk_el, modal)),
+                .child(raw_text(count_text, 10., p.ink_faint, FontWeight::NORMAL))
+                .child(clickable(cx, bulk_el, move || {
+                    Intent::EditorOp(json!({ "op": "bulk-open", "target": bulk }))
+                })),
         );
     }
     let border_soft = p.border.alpha(0.7);
-    let header = div().flex().items_center().border_b_1().border_color(p.border).bg(p.surface_muted)
+    let mut header = div().flex().items_center().border_b_1().border_color(p.border).bg(p.surface_muted)
         .text_size(px(11.)).line_height(px(16.)).text_color(p.ink_faint).font_weight(FontWeight::MEDIUM)
         .child(div().w(px(34.)).py(px(6.)).flex().justify_center()
-            .child(SharedString::from(localize_text("启用"))))
+            .child(raw_label(cx.t("request.kv.col.enabled"), 11., p.ink_faint)))
         .child(div().flex_1().min_w(px(0.)).py(px(6.)).pl(px(8.)).border_l_1().border_color(border_soft)
-            .child(SharedString::from("Key")))
+            .child(raw_text("Key", 11., p.ink_faint, FontWeight::MEDIUM)))
         .child(div().flex_1().min_w(px(0.)).py(px(6.)).pl(px(8.)).border_l_1().border_color(border_soft)
-            .child(SharedString::from("Value")))
-        .child(div().w(px(92.)).py(px(6.)).flex().items_center().justify_center().gap(px(4.))
-            .border_l_1().border_color(border_soft)
-            .child(icon(IconName::LockKeyhole, 12., p.ink_faint))
-            .child(SharedString::from(localize_text("私密"))))
-        .child(div().w(px(34.)));
+            .child(raw_text("Value", 11., p.ink_faint, FontWeight::MEDIUM)));
+    if show_secret {
+        header = header.child(
+            div().w(px(92.)).py(px(6.)).flex().items_center().justify_center().gap(px(4.))
+                .border_l_1().border_color(border_soft)
+                .child(icon(IconName::LockKeyhole, 12., p.ink_faint))
+                .child(raw_label(cx.t("request.kv.col.secret"), 11., p.ink_faint)),
+        );
+    }
+    header = header.child(div().w(px(34.)));
     card = card.child(header);
     for row in rows {
         let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -222,76 +222,78 @@ fn kv_table(
         let id_toggle = id.clone();
         let t_secret = target_owned.clone();
         let id_secret = id.clone();
+        let t_policy = target_owned.clone();
+        let id_policy = id.clone();
         let t_del = target_owned.clone();
         let toggle = clickable(cx,
             div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
-                .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 14.,
-                    if enabled { p.brand[5] } else { p.ink_faint })),
+                .child(super::widgets::checkbox(enabled, &p)),
             move || Intent::ToggleRowEnabled(t_toggle.clone(), id_toggle.clone(), (!enabled).to_string()));
-        let policy_label = if is_secret {
-            cx.t("request.kv.localOnly")
-        } else if secret_value == Some(false) {
-            cx.t("request.kv.policy.shared")
-        } else {
-            cx.t("request.kv.policy.auto")
-        };
-        let policy_color = if is_secret { p.warn } else if secret_value == Some(false) { p.ok } else { p.ink_faint };
-        let secret_cell = div().w(px(92.)).h(px(36.)).flex().items_center().justify_center().gap(px(4.))
-            .border_l_1().border_color(border_soft)
-            .when(is_secret, |el| el.bg(p.warn_soft))
-            .child(clickable(cx,
-                icon(if is_secret { IconName::SquareCheck } else { IconName::Square }, 12.,
-                    if is_secret { p.brand[5] } else { p.ink_faint }),
-                move || Intent::ToggleRowSecret(t_secret.clone(), id_secret.clone())))
-            .child(text(policy_label, 10., policy_color, FontWeight::MEDIUM));
+        let mut row_el = div().flex().items_center().border_b_1().border_color(border_soft)
+            .when(!enabled, |el| el.opacity(0.55))
+            .child(toggle)
+            .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+                .border_l_1().border_color(border_soft)
+                .child(var_field(cx, &key_id, table_cell_input(cx, &key_id, key_ph))))
+            .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+                .border_l_1().border_color(border_soft)
+                .child(var_field(cx, &value_id, table_cell_input(cx, &value_id, value_ph))));
+        if show_secret {
+            let policy_label = if is_secret {
+                cx.t("request.kv.localOnly")
+            } else if secret_value == Some(false) {
+                cx.t("request.kv.policy.shared")
+            } else {
+                cx.t("request.kv.policy.auto")
+            };
+            let policy_color = if is_secret { p.warn } else if secret_value == Some(false) { p.ok } else { p.ink_faint };
+            let mut secret_cell = div().w(px(92.)).h(px(36.)).flex().items_center().justify_center().gap(px(4.))
+                .border_l_1().border_color(border_soft)
+                .when(is_secret, |el| el.bg(p.warn_soft))
+                .child(clickable(cx,
+                    super::widgets::checkbox(is_secret, &p),
+                    move || Intent::ToggleRowSecret(t_secret.clone(), id_secret.clone())));
+            secret_cell = if is_secret {
+                secret_cell.child(raw_label(policy_label, 10., policy_color))
+            } else {
+                secret_cell.child(clickable(cx,
+                    raw_label(policy_label, 10., policy_color),
+                    move || Intent::ToggleRowSecretPolicy(t_policy.clone(), id_policy.clone())))
+            };
+            row_el = row_el.child(secret_cell);
+        }
         let delete = clickable(cx,
             div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
                 .child(icon(IconName::Trash, 13., p.ink_faint)),
             move || Intent::DeleteRow(t_del.clone(), id.clone()));
-        card = card.child(
-            div().flex().items_center().border_b_1().border_color(border_soft)
-                .when(!enabled, |el| el.opacity(0.55))
-                .child(toggle)
-                .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
-                    .border_l_1().border_color(border_soft)
-                    .child(var_field(cx, &key_id, table_cell_input(cx, &key_id, key_ph))))
-                .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
-                    .border_l_1().border_color(border_soft)
-                    .child(var_field(cx, &value_id, table_cell_input(cx, &value_id, value_ph))))
-                .child(secret_cell)
-                .child(delete),
-        );
+        card = card.child(row_el.child(delete));
     }
     let placeholder_id = crate::workspace::placeholder_row_id(rows);
     let ph_key_id = super::row_input_id(target, &placeholder_id, "key");
     let ph_value_id = super::row_input_id(target, &placeholder_id, "value");
     let ph_toggle_target = target_owned;
     let ph_toggle_id = placeholder_id;
-    card = card.child(
-        div().flex().items_center()
-            .child(clickable(cx,
-                div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
-                    .child(icon(IconName::SquareCheck, 14., p.brand[5])),
-                move || Intent::ToggleRowEnabled(ph_toggle_target.clone(), ph_toggle_id.clone(), "false".into())))
-            .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
-                .border_l_1().border_color(border_soft)
-                .child(var_field(cx, &ph_key_id, table_cell_input(cx, &ph_key_id, key_ph))))
-            .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
-                .border_l_1().border_color(border_soft)
-                .child(var_field(cx, &ph_value_id, table_cell_input(cx, &ph_value_id, value_ph))))
-            .child(div().w(px(92.)).h(px(36.)).border_l_1().border_color(border_soft))
-            .child(div().w(px(34.))),
-    );
+    let mut ph_row = div().flex().items_center()
+        .child(clickable(cx,
+            div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
+                .child(super::widgets::checkbox(true, &p)),
+            move || Intent::ToggleRowEnabled(ph_toggle_target.clone(), ph_toggle_id.clone(), "false".into())))
+        .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+            .border_l_1().border_color(border_soft)
+            .child(var_field(cx, &ph_key_id, table_cell_input(cx, &ph_key_id, key_ph))))
+        .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+            .border_l_1().border_color(border_soft)
+            .child(var_field(cx, &ph_value_id, table_cell_input(cx, &ph_value_id, value_ph))));
+    if show_secret {
+        ph_row = ph_row.child(div().w(px(92.)).h(px(36.)).border_l_1().border_color(border_soft));
+    }
+    card = card.child(ph_row.child(div().w(px(34.))));
     card
-}
-
-fn widgets_clickable(cx: &Cx<'_>, element: Div, modal: &'static str) -> Div {
-    clickable(cx, element, move || Intent::OpenModal(modal.into()))
 }
 
 /// Attach the shared `{{variable}}` dropdown to any variable-aware field.
 /// The deferred overlay keeps it above sibling rows and tabs.
-fn var_field(cx: &Cx<'_>, id: &str, element: Div) -> Div {
+pub(super) fn var_field(cx: &Cx<'_>, id: &str, element: Div) -> Div {
     let mut area = div().relative().flex_1().min_w(px(0.)).child(element);
     if let Some(menu) = cx.var_menu && menu.input_id == id {
         area = area.child(gpui_kit::deferred(super::widgets::var_menu_for(cx, menu)));
@@ -305,6 +307,10 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
     let method = draft.get("method").and_then(Value::as_str).unwrap_or("GET");
     let protocol = draft.get("protocol").and_then(Value::as_str).unwrap_or("http");
     let frozen = super::active_tab_frozen(cx.snap);
+    let case_tab = cx.snap.active_tab.as_deref()
+        .and_then(|id| cx.snap.tabs.iter().find(|tab| tab.id == id))
+        .map(|tab| tab.kind == "case")
+        .unwrap_or(false);
     let sending = cx.snap.is_sending;
     let settings = cx.snap.snapshot.get("settings").cloned().unwrap_or_else(|| serde_json::json!({}));
     let timeout = settings.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30);
@@ -400,8 +406,14 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         })
         .when(sending, |el| el.child(super::widgets::send_pulse(&p)))
         .child(send_wrap)
-        .child(wb_button(cx, "editor-save", BtnKind::Ghost, Some(IconName::Save),
-            if frozen { "只读冻结" } else { "保存" }, || Intent::SaveRequest))
+        .when(!frozen && !case_tab, |el| el.child(wb_button(
+            cx,
+            "editor-save",
+            BtnKind::Ghost,
+            Some(IconName::Save),
+            cx.t("request.editor.save"),
+            || Intent::SaveRequest,
+        )))
         .child(wb_copy_button(cx, "editor-copy-link", IconName::Share2, "复制链接", resolved.clone()));
 
     // ---- Row 2: `.wb-resolved` (name · resolved URL · protocol segment · SSE · TLS) ----
@@ -636,97 +648,15 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
             hint.push_str(&cx.t("request.editor.params.hint.3"));
             hint.push_str(" {{$uuid}} ");
             hint.push_str(&cx.t("request.editor.params.hint.4"));
-            col = col.child(kv_table(cx, "query", &rows, Some("bulk-query")))
+            col = col.child(kv_table(cx, "query", &rows, Some("query"), true))
                 .child(hint_card(hint, &p));
         }
         EditorTab::Headers => {
             let rows = draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
-            col = col.child(kv_table(cx, "headers", &rows, None));
-            let vars = env_vars(cx);
-            if !vars.is_empty() {
-                let mut chips = div().flex().items_center().gap(px(5.)).flex_wrap()
-                    .child(label("插入变量:", 10., p.ink_faint));
-                for (key, _) in vars {
-                    let k = key.clone();
-                    chips = chips.child(chip(cx, format!("{{{{{key}}}}}"), false, move || Intent::InsertUrlVar(k.clone())));
-                }
-                col = col.child(chips);
-            }
-            col = col.child(div().flex().items_center().gap(px(5.)).flex_wrap()
-                .child(text("常用 Header:", 10., p.ink_faint, FontWeight::NORMAL))
-                .child(chip(cx, "Content-Type: application/json", false, || {
-                    Intent::AddRowWithValues("headers".into(), "Content-Type".into(), "application/json".into())
-                }))
-                .child(chip(cx, "Accept: application/json", false, || {
-                    Intent::AddRowWithValues("headers".into(), "Accept".into(), "application/json".into())
-                }))
-                .child(chip(cx, "Authorization: Bearer", false, || {
-                    Intent::AddRowWithValues("headers".into(), "Authorization".into(), "Bearer {{token}}".into())
-                })));
+            col = col.child(kv_table(cx, "headers", &rows, Some("headers"), true));
         }
         EditorTab::Body => {
-            let kind = body_type(draft);
-            let mut types = div().flex().items_center().gap(px(5.)).flex_wrap();
-            for (key, text) in BODY_TYPES {
-                types = types.child(chip(cx, text, kind == key, move || Intent::SetDraftField("body.type".into(), key.into())));
-            }
-            col = col.child(types);
-            let body = draft.get("body").cloned().unwrap_or_else(|| serde_json::json!({ "type": "none" }));
-            match kind.as_str() {
-                "json" | "raw" => {
-                    col = col.child(var_field(cx, "body.content", area_box(cx, "body.content", 180.)))
-                        .child(div().flex().items_center().gap(px(8.))
-                            .child(label(if kind == "json" { "application/json · 支持 {{变量}}；发送后响应按 JSON 树展示" } else { "原始文本 · 由 reqora-core 原样发送" }, 10., p.ink_faint))
-                            .child(div().ml_auto().child(button(cx, "body-format-hint", "JSON 模板", || Intent::ApplyTemplate("json".into())))));
-                }
-                "formUrlEncoded" | "formData" => {
-                    let items = body.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-                    let mut table = div().flex().flex_col().gap(px(4.));
-                    table = table.child(
-                        div().flex().items_center().gap(px(8.)).px(px(4.)).py(px(4.)).border_b_1().border_color(p.border)
-                            .child(div().flex_1().child(label(if kind == "formData" { "字段名" } else { "键" }, 10., p.ink_faint)))
-                            .child(div().flex_1().child(label(if kind == "formData" { "值 / 文件" } else { "值" }, 10., p.ink_faint)))
-                            .child(div().w(px(26.))),
-                    );
-                    for row in &items {
-                        let row_id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-                        let del_id = row_id.clone();
-                        let key_id = super::row_input_id("body", &row_id, "key");
-                        let val_id = super::row_input_id("body", &row_id, "value");
-                        table = table.child(
-                            div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
-                                .child(div().flex_1().min_w(px(0.)).child(var_field(cx, &key_id, field(cx, &key_id, "字段名"))))
-                                .child(div().flex_1().min_w(px(0.)).child(var_field(cx, &val_id, field(cx, &val_id, "值"))))
-                                .child(clickable(cx,
-                                    div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
-                                    move || Intent::DeleteBodyItem(del_id.clone()))),
-                        );
-                    }
-                    if items.is_empty() {
-                        table = table.child(div().px(px(8.)).py(px(12.)).child(label("暂无字段", 11., p.ink_faint)));
-                    }
-                    let add_kind = kind.clone();
-                    col = col.child(table).child(div().flex().items_center().gap(px(6.))
-                        .child(button(cx, "body-add-item", "+ 新增字段", move || Intent::AddRow("body".into(), add_kind.clone())))
-                        .child(label(if kind == "formData" { "multipart/form-data · 文件字段以本地路径/内容送入 core" } else { "application/x-www-form-urlencoded" }, 10., p.ink_faint)));
-                }
-                "graphql" => {
-                    col = col.child(label("查询（Query / Mutation）", 10.5, p.ink_soft))
-                        .child(area_box(cx, "body.query", 130.))
-                        .child(label("变量 JSON", 10.5, p.ink_soft))
-                        .child(area_box(cx, "body.variables", 80.))
-                        .child(button(cx, "body-graphql-tpl", "GraphQL 模板", || Intent::ApplyTemplate("graphql".into())));
-                }
-                "binary" => {
-                    col = col.child(label("本地文件路径（由 reqora-core 读取并 spool，不进入日志）", 10.5, p.ink_soft))
-                        .child(field(cx, "body.binaryPath", "/path/to/file.bin"))
-                        .child(label("二进制内容通过 reqora-core 的 body spool 上限保护", 10., p.ink_faint));
-                }
-                _ => {
-                    col = col.child(div().px(px(8.)).py(px(16.))
-                        .child(label("此请求无请求体。选择上方类型开始编辑。", 11., p.ink_faint)));
-                }
-            }
+            col = col.child(super::editor_subtabs::body_editor(cx));
             if draft.get("protocol").and_then(Value::as_str) == Some("soap") {
                 col = col.child(div().border_t_1().border_color(p.border).pt(px(8.)).flex().flex_col().gap(px(6.))
                     .child(label("SOAP 信封", 11., p.ink))
@@ -762,7 +692,9 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 }, 360., 230.)));
             match kind.as_str() {
                 "bearer" => {
-                    col = col.child(auth_field(cx, &t("request.editor.auth.bearer.label"), "auth.token", "{{token}}"));
+                    let token = auth_str("token");
+                    col = col.child(auth_field(cx, &t("request.editor.auth.bearer.label"), "auth.token", "{{token}}"))
+                        .child(super::editor_subtabs::jwt_card(cx, &token));
                 }
                 "basic" => {
                     col = col.child(div().flex().items_start().gap(px(12.))
@@ -933,10 +865,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
             hint.push_str(&cx.t("request.editor.pre.hint.2"));
             hint.push_str(" {{VAR}} ");
             hint.push_str(&cx.t("request.editor.pre.hint.3"));
-            col = col.child(div().flex().items_center().gap(px(8.))
-                    .child(text("前置脚本（发送前执行）", 11.5, p.ink_soft, FontWeight::SEMIBOLD))
-                    .child(div().ml_auto().child(chip(cx, "插入脚本模板", false, || Intent::OpenModal("code-template".into())))))
-                .child(area_box(cx, "draft.preScript", 150.))
+            col = col.child(super::editor_subtabs::script_editor(cx, "pre"))
                 .child(hint_card(hint, &p));
         }
         EditorTab::PostScript => {
@@ -946,40 +875,16 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
             hint.push_str(&cx.t("request.editor.post.hint.2"));
             hint.push_str(" assert() ");
             hint.push_str(&cx.t("request.editor.post.hint.4"));
-            col = col.child(div().flex().items_center().gap(px(8.))
-                    .child(text("后置脚本（收到响应后执行）", 11.5, p.ink_soft, FontWeight::SEMIBOLD))
-                    .child(div().ml_auto().child(chip(cx, "插入脚本模板", false, || Intent::OpenModal("code-template".into())))))
-                .child(area_box(cx, "draft.postScript", 150.))
+            col = col.child(super::editor_subtabs::script_editor(cx, "post"))
                 .child(hint_card(hint, &p));
         }
         EditorTab::Assertions => {
-            let rows = draft.get("assertions").and_then(Value::as_array).cloned().unwrap_or_default();
-            col = col.child(section_title(format!("断言 · {} 项（响应到达后自动评估）", rows.len()), &p));
-            for row in &rows {
-                let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-                let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                let id_toggle = id.clone();
-                let id_del = id.clone();
-                col = col.child(
-                    div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
-                        .child(clickable(cx,
-                            div().w(px(32.)).flex().items_center().justify_center()
-                                .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
-                            move || Intent::ToggleRowEnabled("assertions".into(), id_toggle.clone(), (!enabled).to_string())))
-                        .child({ let aid = super::row_input_id("assertions", &id, "expression"); var_field(cx, &aid, field(cx, &aid, "status == 200")) })
-                        .child(clickable(cx,
-                            div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
-                            move || Intent::DeleteRow("assertions".into(), id_del.clone()))),
-                );
-            }
-            if rows.is_empty() {
-                col = col.child(div().px(px(8.)).py(px(12.)).child(label("暂无断言。支持 status == 200、body contains \"ok\"、jsonpath $.data.id == 1、responseTime < 500。", 10.5, p.ink_faint)));
-            }
-            col = col.child(div().flex().items_center().gap(px(6.)).flex_wrap()
-                .child(button(cx, "assert-add", "+ 新增断言", || Intent::AddRow("assertions".into(), "row".into())))
-                .child(button(cx, "assert-200", "status == 200", || Intent::AddRowWithValues("assertions".into(), "".into(), "status == 200".into())))
-                .child(button(cx, "assert-time", "responseTime < 500", || Intent::AddRowWithValues("assertions".into(), "".into(), "responseTime < 500".into())))
-                .child(button(cx, "assert-json", "jsonpath $.id != null", || Intent::AddRowWithValues("assertions".into(), "".into(), "jsonpath $.id != null".into()))));
+            let results = cx.snap.response.as_ref()
+                .and_then(|response| response.get("tests"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            col = col.child(super::editor_subtabs::assertion_editor(cx, &results));
         }
         EditorTab::Settings => {
             let timeout = draft.get("timeoutSecs").and_then(Value::as_u64)
@@ -987,9 +892,8 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
             let follow = bool_setting(draft, &settings, "followRedirects", true);
             let tls = bool_setting(draft, &settings, "verifyTls", true);
             let cookies = bool_setting(draft, &settings, "useCookies", true);
-            let version = draft.get("httpVersion").and_then(Value::as_str)
-                .or_else(|| settings.get("httpVersion").and_then(Value::as_str)).unwrap_or("auto").to_string();
-            col = col.child(section_title("请求级设置（覆盖全局设置，仅对本请求生效）", &p))
+            col = col.child(super::editor_subtabs::settings_panel(cx))
+                .child(section_title("请求级设置（覆盖全局设置，仅对本请求生效）", &p))
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().w(px(112.)).child(label(format!("超时 ({timeout}s)"), 11., p.ink)))
                     .child(div().w(px(120.)).child(input_box(cx, "draft.timeoutSecs", "30", 30.)))
@@ -1002,12 +906,6 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().w(px(112.)).child(label("代理 URL", 11., p.ink)))
                     .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "draft.proxyUrl", "代理地址（留空不使用代理）", 30.))))
-                .child(div().flex().items_center().gap(px(6.))
-                    .child(div().w(px(112.)).child(label("HTTP 版本", 11., p.ink)))
-                    .children(HTTP_VERSIONS.iter().map(|(key, text)| {
-                        let key = *key;
-                        chip(cx, *text, version == key, move || Intent::SetDraftField("httpVersion".into(), key.into()))
-                    })))
                 .child(div().flex().items_center().gap(px(6.)).pt(px(6.))
                     .child(button(cx, "req-settings-global", "打开全局设置中心", || Intent::OpenModal("settings".into())))
                     .child(button(cx, "req-settings-ai", "AI 生成请求", || Intent::OpenModal("ai-generate".into()))))
@@ -1064,8 +962,13 @@ fn auth_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
 fn pem_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
     let p = palette(cx.mode);
     let _ = placeholder;
+    let field_id = id.to_string();
     div().flex().flex_col().gap(px(4.))
-        .child(label(title, 10., p.ink_faint))
+        .child(div().flex().items_center().justify_between()
+            .child(label(title, 10., p.ink_faint))
+            .child(chip(cx, cx.t("request.editor.mtls.pickFile"), false, move || {
+                Intent::EditorOp(json!({ "op": "pick-mtls-file", "field": field_id.clone() }))
+            })))
         .child(var_field(cx, id, area_box(cx, id, 72.)))
 }
 
@@ -1081,22 +984,6 @@ fn auth_history_text(auth: &Value) -> String {
         _ => String::new(),
     };
     if text.is_empty() { "未知".into() } else { text }
-}
-
-fn env_vars(cx: &Cx<'_>) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let Some(envs) = cx.snap.snapshot.get("environments").and_then(Value::as_array) else { return out };
-    let active_id = cx.snap.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
-    let env = envs.iter().find(|e| e.get("id").and_then(Value::as_str) == active_id).or_else(|| envs.first());
-    if let Some(env) = env {
-        for var in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
-            let key = var.get("key").and_then(Value::as_str).unwrap_or_default().to_string();
-            if !key.is_empty() {
-                out.push((key, var.get("value").and_then(Value::as_str).unwrap_or_default().to_string()));
-            }
-        }
-    }
-    out
 }
 
 /// Response status helper reused by detail pages.

@@ -1375,6 +1375,8 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     let p = palette(cx.mode);
     let trash_title = cx.t("modals.trash.title");
     let trash_hint = cx.t("modals.trash.description");
+    let mut dyn_title: Option<String> = None;
+    let mut dyn_hint: Option<String> = None;
     let (title, hint, width, body): (&str, &str, f32, Div) = match key.as_str() {
         "search" => ("全局搜索", "搜索集合、接口、用例、场景与文档", 620., search_body(cx)),
         "environment" => ("", "", 900., super::env_manager::body(cx)),
@@ -1452,7 +1454,28 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "mock-rule" => ("Mock 规则", "规则按顺序匹配方法 + 路径，命中返回响应", 640., mock_rule_body(cx)),
         "ai-generate" => ("AI 生成请求", "由自然语言生成请求草稿，应用前可确认", 640., ai_generate_body(cx)),
         "project-switcher" => ("项目切换", "本机项目目录隔离，切换会重新加载工作区", 600., project_switcher_body(cx)),
+        "bulk-edit-rows" => {
+            let target = cx.snap.modal_fields.get("bulk.target").map(String::as_str).unwrap_or("query");
+            let description_key = match target {
+                "headers" => "request.editor.bulk.headers",
+                "formUrlEncoded" => "request.editor.bulk.formUrlEncoded",
+                "formData" => "request.editor.bulk.formData",
+                _ => "request.editor.bulk.query",
+            };
+            dyn_title = Some(cx.t("request.bulk.title"));
+            dyn_hint = Some(cx.t(description_key));
+            ("", "", 900., super::editor_subtabs::bulk_edit_body(cx))
+        }
+        "script-save" => {
+            dyn_title = Some(cx.t("testing.script.prompt.title"));
+            dyn_hint = Some(String::new());
+            ("", "", 440., super::editor_subtabs::script_save_body(cx))
+        }
         other => ("操作", "请确认", 520., generic_confirm_body(cx, other, "该对话框当前没有可用操作。")),
+    };
+    let (title, hint) = match (dyn_title.as_deref(), dyn_hint.as_deref()) {
+        (Some(dynamic), dynamic_hint) => (dynamic, dynamic_hint.unwrap_or(hint)),
+        (None, _) => (title, hint),
     };
     let title = if title.is_empty() && key == "environment" {
         cx.t("modals.env.title")

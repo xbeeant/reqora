@@ -85,7 +85,7 @@ fn request_doc_markdown(draft: &Value) -> String {
     if !assertions.is_empty() {
         out.push_str("## 断言\n\n");
         for row in assertions {
-            out.push_str(&format!("- `{}`\n", row.get("expression").and_then(Value::as_str).unwrap_or("")));
+            out.push_str(&format!("- `{}`\n", crate::assertion_tools::assertion_label(&row)));
         }
     }
     out
