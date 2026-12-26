@@ -9796,9 +9796,11 @@ mod scenario_p1_tests {
 
     #[test]
     fn git_convert_to_server_reports_boundary_without_faking_upload() {
-        let mut state = WorkspaceSnapshot::default();
-        state.loaded = true;
-        state.git_dir = "/tmp/not-used-reqora-sync".into();
+        let mut state = WorkspaceSnapshot {
+            loaded: true,
+            git_dir: "/tmp/not-used-reqora-sync".into(),
+            ..Default::default()
+        };
         state = smol::block_on(apply(1, state, Intent::SyncOp(json!({ "op": "convert", "target": "server" }))));
         assert!(state.git_error.as_deref().is_some_and(|text| text.contains("GPUI")));
         assert_eq!(state.sync_mode, "local");
