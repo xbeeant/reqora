@@ -401,6 +401,8 @@ pub enum Intent {
     ProtocolOp(serde_json::Value),
     HistoryOp(serde_json::Value),
     EnvOp(serde_json::Value),
+    /// Import/export dialog operations (stage / preview / confirm / export).
+    TransferOp(serde_json::Value),
     ProjectOp(serde_json::Value),
     AiGenerate(serde_json::Value),
     /// Persist text into the local exports folder.

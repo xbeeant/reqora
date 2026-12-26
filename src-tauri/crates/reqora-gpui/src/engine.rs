@@ -2314,8 +2314,10 @@ fn push_openapi_operation(ctx: &mut OpenApiImport<'_>, path: &str, method: &str,
 
 /// Import a Postman collection or OpenAPI/Swagger JSON document into the
 /// workspace snapshot. Invalid documents and unrecognized shapes fail loudly.
-pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, String> {
-    let root: Value = serde_json::from_str(text).map_err(|error| format!("JSON 解析失败: {error}"))?;
+/// Parse a Postman collection or OpenAPI/Swagger document into the default
+/// collection name and its normalized request rows. Shared by workspace import
+/// and the import/export dialog preview so both use identical parsing.
+pub(crate) fn parse_postman_or_openapi_root(root: &Value) -> Result<(String, Vec<Value>), String> {
     if !root.is_object() {
         return Err("导入 JSON 根节点必须是对象".into());
     }
@@ -2345,7 +2347,7 @@ pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, Str
             String::new()
         };
         for (path, raw_item) in paths {
-            let path_item = resolve_local_ref(&root, raw_item);
+            let path_item = resolve_local_ref(root, raw_item);
             let path_level_params: Vec<Value> = path_item.get("parameters").and_then(Value::as_array).cloned().unwrap_or_default();
             let Some(map) = path_item.as_object() else { continue; };
             for (method, operation) in map {
@@ -2354,7 +2356,7 @@ pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, Str
                     continue;
                 }
                 let mut ctx = OpenApiImport {
-                    root: &root,
+                    root,
                     base: &base,
                     path_params: &path_level_params,
                     slug: &slug,
@@ -2368,6 +2370,15 @@ pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, Str
     if items.is_empty() {
         return Err("未识别到 Postman/OpenAPI 请求条目".into());
     }
+    Ok((name, items))
+}
+
+/// Import a Postman collection or OpenAPI/Swagger JSON document into the
+/// workspace snapshot. Invalid documents and unrecognized shapes fail loudly.
+pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, String> {
+    let root: Value = serde_json::from_str(text).map_err(|error| format!("JSON 解析失败: {error}"))?;
+    let (name, items) = parse_postman_or_openapi_root(&root)?;
+    let slug = import_slug(&name);
     let mut next = snapshot.clone();
     let existing: Vec<String> = next.get("collections").and_then(Value::as_array)
         .map(|cols| cols.iter().filter_map(|col| col.get("id").and_then(Value::as_str).map(str::to_string)).collect())

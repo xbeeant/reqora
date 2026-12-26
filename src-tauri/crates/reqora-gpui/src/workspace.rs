@@ -2200,10 +2200,40 @@ fn request_settings(draft: &Value, settings: &Value) -> Value {
     merged
 }
 
+/// Enabled global header rows from the active environment. Disabled or blank
+/// rows are skipped by `merge_global_headers`; request headers with the same
+/// name (case-insensitive) always win.
+fn active_env_global_headers(state: &WorkspaceSnapshot) -> Vec<Value> {
+    let envs = state.snapshot.get("environments").and_then(Value::as_array);
+    let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
+    let active = envs.and_then(|list| {
+        list.iter()
+            .find(|env| active_id.is_some_and(|id| env.get("id").and_then(Value::as_str) == Some(id)))
+            .or_else(|| list.first())
+    });
+    active.and_then(|env| env.get("headers")).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+fn apply_global_headers_to_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value {
+    let globals = active_env_global_headers(state);
+    if globals.is_empty() {
+        return draft.clone();
+    }
+    let request_headers = draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
+    let merged = crate::ui::env_manager::merge_global_headers(&request_headers, &globals);
+    let mut next = draft.clone();
+    if !next.is_object() {
+        next = json!({});
+    }
+    next["headers"] = json!(merged);
+    next
+}
+
 async fn send_http_draft(state: &mut WorkspaceSnapshot, draft: Value, expected_status: Option<u16>) -> Value {
     let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
     let variables = env_variables(state);
     let effective = collection_auth_for_draft(state, &draft);
+    let effective = apply_global_headers_to_draft(state, &effective);
     let settings = request_settings(&effective, &base_settings);
     let mut response = crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await;
     if response.get("errorCode").and_then(Value::as_str) == Some("invalid_input") {
@@ -2233,7 +2263,13 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
     match protocol.as_str() {
         "ws" => {
             state.is_sending = false;
-            let headers = draft.get("headers").cloned().unwrap_or_else(|| json!([]));
+            let globals = active_env_global_headers(state);
+            let request_headers = draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
+            let headers = if globals.is_empty() {
+                json!(request_headers)
+            } else {
+                json!(crate::ui::env_manager::merge_global_headers(&request_headers, &globals))
+            };
             let payload = json!({ "url": url, "headers": headers, "sessionId": "ws-main" });
             run_protocol(state, "ws-connect", &payload).await;
         }
@@ -2671,10 +2707,11 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
         }
         "soap-send" => {
             let draft = payload.get("draft").cloned().unwrap_or_else(|| state.draft.clone());
+            let effective = apply_global_headers_to_draft(state, &draft);
             let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
-            let settings = request_settings(&draft, &base_settings);
+            let settings = request_settings(&effective, &base_settings);
             let variables = env_variables(state);
-            let mut response = crate::engine::send_draft_cancellable_with_variables(&draft, &settings, &variables).await;
+            let mut response = crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await;
             if response.get("errorCode").and_then(Value::as_str) == Some("invalid_input") {
                 let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求参数校验失败");
                 state.error = Some(format!("无法发送: {message}"));
@@ -3643,20 +3680,49 @@ fn push_trash(state: &mut WorkspaceSnapshot, payload: Value) {
     }
 }
 
+fn env_selected_id(state: &WorkspaceSnapshot) -> String {
+    let envs = state.snapshot.get("environments").and_then(Value::as_array);
+    let exists = |id: &str| envs.is_some_and(|list| list.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(id)));
+    if let Some(selected) = state.modal_fields.get("env.selected")
+        && !selected.is_empty() && exists(selected) {
+        return selected.clone();
+    }
+    let active = active_env_id(state);
+    if !active.is_empty() && exists(&active) {
+        return active;
+    }
+    envs.and_then(|list| list.first()).and_then(|env| env.get("id")).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn sync_env_fields(state: &mut WorkspaceSnapshot, env_id: Option<&str>) {
+    let id = env_id.map(str::to_string).unwrap_or_else(|| env_selected_id(state));
+    state.modal_fields.insert("env.selected".into(), id.clone());
+    let name = state.snapshot.get("environments").and_then(Value::as_array)
+        .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(id.as_str())))
+        .and_then(|env| env.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+    state.modal_fields.insert("env.name".into(), name);
+}
+
+fn tr_state(state: &WorkspaceSnapshot, key: &str) -> String {
+    crate::i18n::t_for(crate::i18n::Lang::from_code(&state.lang), key)
+}
+
 fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     ensure_arrays(&mut state.snapshot);
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "create" => {
+            let envs_len = state.snapshot.get("environments").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
             let name = str_at("name");
-            let name = if name.trim().is_empty() { format!("环境 {}", state.generation) } else { name };
+            let name = if name.trim().is_empty() { format!("环境 {}", envs_len + 1) } else { name };
             let id = format!("env-{}", state.generation);
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
-                envs.push(json!({ "id": id, "name": name, "variables": [] }));
+                envs.push(json!({ "id": id, "name": name, "variables": [], "headers": [] }));
             }
             state.snapshot["activeEnvironmentId"] = json!(id);
-            state.modal.clear();
+            state.modal_fields.remove("env.pendingDelete");
+            sync_env_fields(state, Some(&id));
             recompute_preview(state);
         }
         "rename" => {
@@ -3667,7 +3733,57 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     && !name.trim().is_empty() {
                         env["name"] = json!(name);
                     }
-            state.modal.clear();
+            // Keep the modal open when renaming from the environment manager;
+            // other entry points still close their owning dialog.
+            if state.modal != "environment" {
+                state.modal.clear();
+            } else {
+                sync_env_fields(state, Some(&id));
+            }
+        }
+        "duplicate" => {
+            let source_id = str_at("id");
+            let source = state.snapshot.get("environments").and_then(Value::as_array)
+                .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(source_id.as_str())))
+                .cloned();
+            if let Some(source) = source {
+                let count = state.snapshot.get("environments").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+                let id = format!("env-{}-dup-{}", now_ms(), count);
+                let base_name = source.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                let base_name = if base_name.is_empty() { "环境" } else { base_name };
+                let copy_rows = |rows: &[Value]| -> Vec<Value> {
+                    rows.iter().enumerate().map(|(index, row)| {
+                        let mut next = row.clone();
+                        next["id"] = json!(format!("{id}-row-{index}"));
+                        next
+                    }).collect()
+                };
+                let mut copy = json!({
+                    "id": id,
+                    "name": format!("{base_name} 副本"),
+                    "variables": copy_rows(source.get("variables").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])),
+                    "headers": copy_rows(source.get("headers").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])),
+                });
+                if let Some(initial) = source.get("initialVariables").and_then(Value::as_array) {
+                    copy["initialVariables"] = json!(copy_rows(initial));
+                }
+                if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
+                    envs.push(copy);
+                }
+                state.snapshot["activeEnvironmentId"] = json!(id);
+                state.modal_fields.remove("env.pendingDelete");
+                sync_env_fields(state, Some(&id));
+                recompute_preview(state);
+            }
+        }
+        "request-delete" => {
+            let id = str_at("id");
+            if !id.is_empty() {
+                state.modal_fields.insert("env.pendingDelete".into(), id);
+            }
+        }
+        "cancel-delete" => {
+            state.modal_fields.remove("env.pendingDelete");
         }
         "delete" => {
             let id = str_at("id");
@@ -3678,13 +3794,223 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     state.snapshot["activeEnvironmentId"] = next.unwrap_or(Value::Null);
                 }
             }
-            state.modal.clear();
+            state.modal_fields.remove("env.pendingDelete");
+            let selected = env_selected_id(state);
+            sync_env_fields(state, Some(&selected));
             recompute_preview(state);
         }
         "select" => {
             let id = str_at("id");
-            state.snapshot["activeEnvironmentId"] = json!(id);
+            if !id.is_empty() {
+                sync_env_fields(state, Some(&id));
+            }
+        }
+        "set-active" => {
+            let id = str_at("id");
+            if !id.is_empty() {
+                state.snapshot["activeEnvironmentId"] = json!(id);
+                sync_env_fields(state, Some(&id));
+                recompute_preview(state);
+            }
+        }
+        "env-row-field" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            let field = str_at("field");
+            let field = if field == "headers" { "headers" } else { "variables" };
+            let row_id = str_at("rowId");
+            let cell = str_at("cell");
+            let cell = if cell == "value" { "value" } else { "key" };
+            let value = str_at("value");
+            if row_id.is_empty() {
+                return;
+            }
+            let changed = if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+            {
+                let rows = field_mut(env, field, || json!([]));
+                if let Some(rows) = rows.as_array_mut() {
+                    let existing = rows.iter().position(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()));
+                    let at = match existing {
+                        Some(at) => at,
+                        None => {
+                            rows.push(json!({
+                                "id": row_id,
+                                "key": "",
+                                "value": "",
+                                "enabled": true,
+                                "secret": false,
+                            }));
+                            rows.len() - 1
+                        }
+                    };
+                    rows[at][cell] = json!(value);
+                    if !rows[at].get("enabled").is_some_and(Value::is_boolean) {
+                        rows[at]["enabled"] = json!(true);
+                    }
+                    if !rows[at].get("secret").is_some_and(Value::is_boolean) {
+                        rows[at]["secret"] = json!(false);
+                    }
+                }
+                true
+            } else {
+                false
+            };
+            if changed {
+                recompute_preview(state);
+            }
+        }
+        "toggle-env-row-enabled" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            let field = str_at("field");
+            let field = if field == "headers" { "headers" } else { "variables" };
+            let row_id = str_at("rowId");
+            let enabled = payload.get("enabled").and_then(Value::as_bool)
+                .unwrap_or_else(|| str_at("enabled") == "true");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+            {
+                let rows = field_mut(env, field, || json!([]));
+                if let Some(rows) = rows.as_array_mut() {
+                    if let Some(row) = rows.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                        row["enabled"] = json!(enabled);
+                    } else {
+                        // Toggling a placeholder promotes it as a disabled row.
+                        rows.push(json!({ "id": row_id, "key": "", "value": "", "enabled": enabled, "secret": false }));
+                    }
+                }
+            }
             recompute_preview(state);
+        }
+        "toggle-env-row-secret" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            let field = str_at("field");
+            let field = if field == "headers" { "headers" } else { "variables" };
+            let row_id = str_at("rowId");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+                && let Some(rows) = env.get_mut(field).and_then(Value::as_array_mut)
+                && let Some(row) = rows.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+            {
+                let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                row["secret"] = json!(next);
+            }
+            recompute_preview(state);
+        }
+        "delete-env-row" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            let field = str_at("field");
+            let field = if field == "headers" { "headers" } else { "variables" };
+            let row_id = str_at("rowId");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+                && let Some(rows) = env.get_mut(field).and_then(Value::as_array_mut)
+            {
+                rows.retain(|row| row.get("id").and_then(Value::as_str) != Some(row_id.as_str()));
+            }
+            recompute_preview(state);
+        }
+        "commit-baseline" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+            {
+                let initial = crate::ui::env_manager::commit_env_initial(env);
+                env["initialVariables"] = json!(initial);
+                toast(state, "ok", "已提交当前变量为基线");
+            }
+        }
+        "restore-baseline" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            let restored = state.snapshot.get("environments").and_then(Value::as_array)
+                .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str())))
+                .and_then(crate::ui::env_manager::restore_env_initial);
+            if let Some(variables) = restored
+                && let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+            {
+                env["variables"] = json!(variables);
+                recompute_preview(state);
+                toast(state, "ok", "已从基线恢复变量");
+            }
+        }
+        "merge-env" | "toggle-merge-select" => {
+            if op == "toggle-merge-select" {
+                let field = str_at("field");
+                let key = str_at("key");
+                let mut keys: Vec<String> = state.modal_fields.get(&field)
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+                    .unwrap_or_default();
+                if let Some(index) = keys.iter().position(|item| item == &key) {
+                    keys.remove(index);
+                } else if !key.is_empty() {
+                    keys.push(key);
+                }
+                keys.sort();
+                state.modal_fields.insert(field, serde_json::to_string(&keys).unwrap_or_else(|_| "[]".into()));
+                return;
+            }
+            let target_id = str_at("targetId");
+            let source_id = str_at("sourceId");
+            let overwrite = payload.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
+            let parse_keys = |field: &str| -> Option<Vec<String>> {
+                payload.get(field).and_then(Value::as_array)
+                    .map(|rows| rows.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            };
+            let jobs: Vec<(&str, Vec<String>, &str)> = if payload.get("variableKeys").is_some() || payload.get("headerKeys").is_some() {
+                vec![
+                    ("variables", parse_keys("variableKeys").unwrap_or_default(), "env.merge.vars"),
+                    ("headers", parse_keys("headerKeys").unwrap_or_default(), "env.merge.headers"),
+                ]
+            } else {
+                let kind = if str_at("kind") == "headers" { "headers" } else { "variables" };
+                let selection_field = if kind == "headers" { "env.merge.headers" } else { "env.merge.vars" };
+                vec![(kind, parse_keys("keys").unwrap_or_default(), selection_field)]
+            };
+            let source_name = state.snapshot.get("environments").and_then(Value::as_array)
+                .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(source_id.as_str())))
+                .and_then(|env| env.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+            let target_name = state.snapshot.get("environments").and_then(Value::as_array)
+                .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(target_id.as_str())))
+                .and_then(|env| env.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
+            let mut total_count = 0usize;
+            let mut merged_any = false;
+            for (kind, keys, selection_field) in jobs {
+                if keys.is_empty() {
+                    continue;
+                }
+                let source_rows = state.snapshot.get("environments").and_then(Value::as_array)
+                    .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(source_id.as_str())))
+                    .map(|env| env.get(kind).and_then(Value::as_array).cloned().unwrap_or_default())
+                    .unwrap_or_default();
+                let target_rows = state.snapshot.get("environments").and_then(Value::as_array)
+                    .and_then(|envs| envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(target_id.as_str())))
+                    .map(|env| env.get(kind).and_then(Value::as_array).cloned().unwrap_or_default())
+                    .unwrap_or_default();
+                let selected: std::collections::HashSet<String> = keys.iter().cloned().collect();
+                let merged = crate::ui::env_manager::apply_env_merge(
+                    &target_rows, &source_rows, &selected, overwrite, kind == "headers",
+                );
+                if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                    && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(target_id.as_str()))
+                {
+                    env[kind] = json!(merged);
+                }
+                total_count += keys.len();
+                merged_any = true;
+                state.modal_fields.remove(selection_field);
+            }
+            if merged_any {
+                state.modal_fields.insert("env.mergedCount".into(), total_count.to_string());
+                state.modal_fields.insert("env.mergedSource".into(), source_name);
+                state.modal_fields.insert("env.mergedTarget".into(), target_name);
+                recompute_preview(state);
+            }
         }
         "add-var" | "update-var" => {
             let env_id = str_at("envId");
@@ -3698,7 +4024,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let env_id = if env_id.is_empty() { active_env_id(state) } else { env_id };
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
                 if !envs.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
-                    envs.push(json!({ "id": env_id, "name": "本地环境", "variables": [] }));
+                    envs.push(json!({ "id": env_id, "name": "本地环境", "variables": [], "headers": [] }));
                 }
                 if let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str())) {
                     let vars = field_mut(env, "variables", || json!([]));
@@ -3762,19 +4088,50 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         }
         "import" => {
             let text = str_at("text");
+            let parse_env = |item: &Value, index: usize| -> Value {
+                let id = item.get("id").and_then(Value::as_str).map(str::to_string)
+                    .unwrap_or_else(|| format!("env-import-{}-{index}", now_ms()));
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("导入环境").to_string();
+                let clean_rows = |rows: Option<&Vec<Value>>| -> Vec<Value> {
+                    rows.map(|rows| rows.iter().enumerate().map(|(row_index, row)| {
+                        json!({
+                            "id": row.get("id").and_then(Value::as_str).map(str::to_string)
+                                .unwrap_or_else(|| format!("{id}-row-{row_index}")),
+                            "key": row.get("key").and_then(Value::as_str).unwrap_or(""),
+                            "value": row.get("value").and_then(Value::as_str).unwrap_or(""),
+                            "enabled": row.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                            "secret": row.get("secret").and_then(Value::as_bool).unwrap_or(false),
+                        })
+                    }).collect()).unwrap_or_default()
+                };
+                let mut env = json!({
+                    "id": id,
+                    "name": name,
+                    "variables": clean_rows(item.get("variables").and_then(Value::as_array)),
+                    "headers": clean_rows(item.get("headers").and_then(Value::as_array)),
+                });
+                if let Some(initial) = item.get("initialVariables").and_then(Value::as_array) {
+                    env["initialVariables"] = json!(clean_rows(Some(initial)));
+                }
+                env
+            };
             match serde_json::from_str::<Value>(&text) {
                 Ok(Value::Array(items)) => {
+                    let mut added = 0usize;
                     if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
-                        for item in items {
-                            let id = item.get("id").and_then(Value::as_str).map(str::to_string)
-                                .unwrap_or_else(|| format!("env-{}-{}", state.generation, envs.len()));
-                            let name = item.get("name").and_then(Value::as_str).unwrap_or("导入环境").to_string();
-                            let variables = item.get("variables").cloned().unwrap_or_else(|| json!([]));
-                            envs.push(json!({ "id": id, "name": name, "variables": variables }));
+                        for (index, item) in items.iter().enumerate() {
+                            if item.is_object() {
+                                envs.push(parse_env(item, index));
+                                added += 1;
+                            }
                         }
                     }
-                    state.modal.clear();
-                    toast(state, "ok", "环境已导入");
+                    if added == 0 {
+                        state.error = Some("环境导入需要数组或 JSON 对象".into());
+                        return;
+                    }
+                    state.modal_fields.insert("env.extras".into(), "0".into());
+                    toast(state, "ok", format!("已导入 {added} 个环境"));
                 }
                 Ok(Value::Object(mut map)) => {
                     let environments = map.remove("environments").unwrap_or(Value::Array(Vec::new()));
@@ -3786,6 +4143,8 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
         }
         "export" => {
+            // Match the Web blankPrivateRows rule for both variables and
+            // global headers; non-secret rows stay intact.
             let environments: Vec<Value> = state
                 .snapshot
                 .get("environments")
@@ -3797,13 +4156,19 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     if let Some(rows) = env.get_mut("variables").and_then(Value::as_array_mut) {
                         *rows = crate::redact::blank_private_rows(rows);
                     }
+                    if let Some(rows) = env.get_mut("headers").and_then(Value::as_array_mut) {
+                        *rows = crate::redact::blank_private_rows(rows);
+                    }
+                    if let Some(rows) = env.get_mut("initialVariables").and_then(Value::as_array_mut) {
+                        *rows = crate::redact::blank_private_rows(rows);
+                    }
                     env
                 })
                 .collect();
-            let text = serde_json::to_string_pretty(&json!({
+            let text = crate::redact::redact_free_text(&serde_json::to_string_pretty(&json!({
                 "environments": environments,
                 "activeEnvironmentId": state.snapshot.get("activeEnvironmentId").cloned().unwrap_or(Value::Null),
-            })).unwrap_or_default();
+            })).unwrap_or_default());
             state.export_text = text.clone();
             state.modal_fields.insert("envExport".into(), text.clone());
             state.modal = "import-export".into();
@@ -7198,6 +7563,315 @@ fn apply_sync_op(state: &mut WorkspaceSnapshot, payload: &Value) {
 /// State transition driven by the single worker. IO is delegated to the
 /// desktop service layer; the generation gate and serialization order are
 /// unit-tested without a GPU window.
+fn build_import_preview(content: &str, format_hint: &str) -> crate::transfer::ImportPreview {
+    use crate::transfer::ImportPreview;
+    if format_hint.is_empty() || format_hint == "collection" {
+        return crate::transfer::preview_import(content);
+    }
+    let detected = crate::transfer::detect_format(content);
+    if detected != "unknown" && detected != format_hint {
+        // A picked file is auto-detected when its content clearly identifies
+        // another format; a card click only breaks ties for unknown content.
+        return crate::transfer::preview_import(content);
+    }
+    let trimmed = content.trim();
+    let input_error = if trimmed.len() > 20 * 1024 * 1024 {
+        Some("导入内容超过 20MB，请拆分后再试".to_string())
+    } else if trimmed.starts_with("PK\u{3}") || trimmed.starts_with("PK\u{4}") {
+        Some("暂不支持 ZIP / OpenAPI 打包文件，请先解压后再导入".to_string())
+    } else if trimmed.is_empty() {
+        Some("导入内容不能为空".to_string())
+    } else {
+        None
+    };
+    let mut preview = ImportPreview { format: format_hint.to_string(), error: input_error, ..Default::default() };
+    if preview.error.is_some() {
+        return preview;
+    }
+    match crate::transfer::parse_import(trimmed, format_hint) {
+        Ok(result) => {
+            preview.collection_names = result.collections.iter()
+                .map(|collection| collection.get("name").and_then(Value::as_str).unwrap_or_default().to_string())
+                .collect();
+            preview.request_count = result.collections.iter()
+                .map(|collection| collection.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0))
+                .sum();
+            preview.environment_names = result.environments.iter()
+                .map(|env| env.get("name").and_then(Value::as_str).unwrap_or_default().to_string())
+                .collect();
+            preview.model_names = result.models.iter()
+                .map(|model| model.get("name").and_then(Value::as_str).unwrap_or_default().to_string())
+                .collect();
+            let mut seen: HashSet<String> = HashSet::new();
+            for env in &result.environments {
+                for row in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
+                    let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
+                    if !key.is_empty() && seen.insert(key.to_string()) {
+                        preview.variable_names.push(key.to_string());
+                    }
+                }
+            }
+            preview.warnings = result.warnings;
+        }
+        Err(error) => preview.error = Some(error),
+    }
+    preview
+}
+
+fn stage_import_preview(state: &mut WorkspaceSnapshot, content: String, name: String, format_hint: &str) {
+    let preview = build_import_preview(&content, format_hint);
+    state.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap_or_default());
+    state.modal_fields.insert("import.pendingContent".into(), content);
+    state.modal_fields.insert("import.pendingName".into(), name);
+    state.modal_fields.remove("import.message");
+    state.modal_fields.remove("import.messageKind");
+}
+
+fn set_import_message(state: &mut WorkspaceSnapshot, kind: &str, message: String) {
+    state.modal_fields.insert("import.message".into(), message);
+    state.modal_fields.insert("import.messageKind".into(), kind.into());
+}
+
+async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    use crate::transfer::{ImportPreview, ImportTarget, NEW_COLLECTION, NEW_FOLDER};
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
+    match op.as_str() {
+        "pick-import-file" => {
+            let hint = payload.get("format").and_then(Value::as_str).unwrap_or_default().to_string();
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter("支持的导入格式", &["json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru"]);
+            let Some(handle) = dialog.pick_file().await else { return; };
+            let name = handle.file_name();
+            let path = handle.path().to_path_buf();
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.len() > 20 * 1024 * 1024
+            {
+                let preview = ImportPreview {
+                    format: if hint.is_empty() { "unknown".into() } else { hint.clone() },
+                    error: Some("导入内容超过 20MB，请拆分后再试".into()),
+                    ..Default::default()
+                };
+                state.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap_or_default());
+                state.modal_fields.insert("import.pendingContent".into(), String::new());
+                state.modal_fields.insert("import.pendingName".into(), name);
+                state.modal_fields.remove("import.message");
+                state.modal_fields.remove("import.messageKind");
+                return;
+            }
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let content = String::from_utf8_lossy(&bytes).into_owned();
+                    stage_import_preview(state, content, name, &hint);
+                }
+                Err(error) => {
+                    let template = tr_state(state, "modals.importExport.parseError");
+                    set_import_message(state, "error", template.replace("{error}", &error.to_string()));
+                }
+            }
+        }
+        "preview-paste" => {
+            let hint = payload.get("hint").and_then(Value::as_str).unwrap_or("collection").to_string();
+            let content = state.modal_fields.get("import.text").cloned().unwrap_or_default();
+            if content.trim().is_empty() {
+                return;
+            }
+            let name_key = if hint == "curl" {
+                "modals.importExport.pastedCurlName"
+            } else {
+                "modals.importExport.pastedDocName"
+            };
+            let name = tr_state(state, name_key);
+            stage_import_preview(state, content, name, "collection");
+        }
+        "cancel-import" => {
+            state.modal_fields.remove("import.preview");
+            state.modal_fields.remove("import.pendingContent");
+            state.modal_fields.remove("import.pendingName");
+            state.modal_fields.remove("import.message");
+            state.modal_fields.remove("import.messageKind");
+        }
+        "confirm-import" => {
+            let content = state.modal_fields.get("import.pendingContent").cloned().unwrap_or_default();
+            let parsed_preview = state.modal_fields.get("import.preview")
+                .and_then(|raw| serde_json::from_str::<ImportPreview>(raw).ok());
+            let Some(preview) = parsed_preview else {
+                let message = tr_state(state, "modals.importExport.importFailed");
+                set_import_message(state, "error", message.clone());
+                state.error = Some(message);
+                return;
+            };
+            if let Some(error) = preview.error.clone() {
+                let message = tr_state(state, "modals.importExport.parseError").replace("{error}", &error);
+                set_import_message(state, "error", message.clone());
+                state.error = Some(message);
+                return;
+            }
+            let target_choice = state.modal_fields.get("import.targetCollection").cloned().unwrap_or_default();
+            let placeholder = state.snapshot.get("collections").and_then(Value::as_array)
+                .and_then(|cols| {
+                    let active = state.snapshot.get("activeCollectionId").and_then(Value::as_str);
+                    cols.iter().find(|col| active.is_some_and(|id| col.get("id").and_then(Value::as_str) == Some(id)))
+                        .or_else(|| cols.first())
+                })
+                .and_then(|col| col.get("id")).and_then(Value::as_str).unwrap_or(NEW_COLLECTION).to_string();
+            let target_choice = if target_choice.is_empty() { placeholder } else { target_choice };
+            let collections = state.snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
+            let existing_target = collections.iter().any(|col| col.get("id").and_then(Value::as_str) == Some(target_choice.as_str()));
+            let target_is_new = target_choice == NEW_COLLECTION || !existing_target;
+            let folder_choice = state.modal_fields.get("import.folderChoice").cloned().unwrap_or_else(|| crate::transfer::KEEP_FOLDER.to_string());
+            let new_folder = state.modal_fields.get("import.newFolder").cloned().unwrap_or_default();
+            if !target_is_new && folder_choice == NEW_FOLDER && new_folder.trim().is_empty() {
+                let message = tr_state(state, "modals.importExport.folderMissing");
+                set_import_message(state, "error", message.clone());
+                state.error = Some(message);
+                return;
+            }
+            let (folder_mode, folder) = if target_is_new {
+                ("keep".to_string(), String::new())
+            } else if folder_choice == crate::transfer::ROOT_FOLDER {
+                ("root".to_string(), String::new())
+            } else if folder_choice == NEW_FOLDER {
+                ("prefix".to_string(), new_folder.trim().to_string())
+            } else if folder_choice == crate::transfer::KEEP_FOLDER {
+                ("keep".to_string(), String::new())
+            } else {
+                ("prefix".to_string(), folder_choice.trim().to_string())
+            };
+            let preserve_source_folders = state.modal_fields.get("import.preserveSource").map(|value| value != "0").unwrap_or(true);
+            let new_collection_name = if target_is_new {
+                state.modal_fields.get("import.newCollection").cloned().filter(|name| !name.trim().is_empty())
+            } else {
+                None
+            };
+            let target = ImportTarget {
+                collection_id: if target_is_new { None } else { Some(target_choice.clone()) },
+                new_collection_name: new_collection_name.clone(),
+                folder_mode,
+                folder,
+                preserve_source_folders,
+            };
+            let parsed = match crate::transfer::parse_import(&content, &preview.format) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    let message = tr_state(state, "modals.importExport.parseError").replace("{error}", &error);
+                    set_import_message(state, "error", message.clone());
+                    state.error = Some(message);
+                    return;
+                }
+            };
+            let (next_snapshot, summary) = crate::transfer::apply_import(&state.snapshot, &parsed, &target, &preview.format);
+            let pending_name = state.modal_fields.get("import.pendingName").cloned().unwrap_or_default();
+            let pending_name = if pending_name.trim().is_empty() {
+                preview.collection_names.first().cloned().unwrap_or_else(|| tr_state(state, "modals.importExport.pasteLabel"))
+            } else {
+                pending_name
+            };
+            state.snapshot = next_snapshot;
+            ensure_arrays(&mut state.snapshot);
+            recompute_preview(state);
+
+            let tr = |key: &str| crate::i18n::t_for(crate::i18n::Lang::from_code(&state.lang), key);
+            let only_environment = parsed.collections.is_empty() && (!parsed.environments.is_empty() || !parsed.models.is_empty());
+            let destination = if only_environment {
+                tr("modals.importExport.envDestination")
+            } else if target_is_new {
+                let name = new_collection_name
+                    .or_else(|| parsed.collections.first().and_then(|col| col.get("name")).and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_else(|| "导入的集合".into());
+                tr("modals.importExport.labelNewCollection").replace("{name}", &name)
+            } else {
+                let name = state.snapshot.get("collections").and_then(Value::as_array)
+                    .and_then(|cols| cols.iter().find(|col| col.get("id").and_then(Value::as_str) == Some(target_choice.as_str())))
+                    .and_then(|col| col.get("name")).and_then(Value::as_str).unwrap_or("集合").to_string();
+                tr("modals.importExport.labelCollection").replace("{name}", &name)
+            };
+            let mut counts: Vec<String> = Vec::new();
+            if summary.added_requests > 0 || summary.overwritten_requests > 0 {
+                counts.push(tr("modals.importExport.requestCounts")
+                    .replace("{added}", &summary.added_requests.to_string())
+                    .replace("{overwritten}", &summary.overwritten_requests.to_string()));
+            }
+            if summary.added_environments > 0 || summary.merged_environments > 0 {
+                counts.push(tr("modals.importExport.envCounts")
+                    .replace("{added}", &summary.added_environments.to_string())
+                    .replace("{merged}", &summary.merged_environments.to_string()));
+            }
+            let warning_count = summary.warnings.len().max(preview.warnings.len());
+            let warnings = if warning_count > 0 {
+                tr("modals.importExport.warningSuffix").replace("{count}", &warning_count.to_string())
+            } else {
+                String::new()
+            };
+            let message = tr("modals.importExport.importedMessage")
+                .replace("{name}", &pending_name)
+                .replace("{destination}", &destination)
+                .replace("{counts}", &counts.join("；"))
+                .replace("{warnings}", &warnings);
+            state.modal_fields.remove("import.preview");
+            state.modal_fields.remove("import.pendingContent");
+            state.modal_fields.remove("import.pendingName");
+            state.modal_fields.remove("import.text");
+            state.modal_fields.remove("export.error");
+            set_import_message(state, "ok", message.clone());
+            state.error = None;
+            toast(state, "ok", message);
+        }
+        "export-run" => {
+            let current_format = state.modal_fields.get("export.format").cloned().unwrap_or_default();
+            let format_id = if crate::transfer::export_format_spec(&current_format).is_some() {
+                current_format
+            } else {
+                let family_id = state.modal_fields.get("export.family").cloned().unwrap_or_default();
+                let family = crate::transfer::EXPORT_FORMAT_GROUPS.iter().copied()
+                    .find(|family| family.id() == family_id)
+                    .unwrap_or(crate::transfer::ExportFamily::Postman);
+                crate::transfer::formats_of_family(family).first().map(|spec| spec.id.to_string())
+                    .unwrap_or_else(|| "postman-v21".into())
+            };
+            let Some(spec) = crate::transfer::export_format_spec(&format_id) else {
+                let message = format!("未知的导出格式：{format_id}");
+                state.modal_fields.insert("export.error".into(), message.clone());
+                state.error = Some(message);
+                return;
+            };
+            let password = state.modal_fields.get("export.password").cloned().unwrap_or_default();
+            let password = if password.is_empty() { None } else { Some(password) };
+            match crate::transfer::render_export(&state.snapshot, format_id.as_str(), password.as_deref()) {
+                Err(error) => {
+                    state.modal_fields.insert("export.error".into(), error.clone());
+                    state.error = Some(error);
+                }
+                Ok(text) => {
+                    state.modal_fields.remove("export.error");
+                    state.export_text = text.clone();
+                    state.modal_fields.insert("exportText".into(), text.clone());
+                    let dialog = rfd::AsyncFileDialog::new().set_file_name(spec.file_name).save_file().await;
+                    if let Some(handle) = dialog {
+                        match std::fs::write(handle.path(), text.as_bytes()) {
+                            Ok(()) => {
+                                let file_name = handle.file_name();
+                                let message = tr_state(state, "modals.importExport.exportDone")
+                                    .replace("{fileName}", &file_name);
+                                set_import_message(state, "ok", message.clone());
+                                state.error = None;
+                                state_toast_and_log(state, "ok", message);
+                            }
+                            Err(error) => {
+                                let message = tr_state(state, "modals.importExport.parseError")
+                                    .replace("{error}", &error.to_string());
+                                state.modal_fields.insert("export.error".into(), message.clone());
+                                state.error = Some(message.clone());
+                                set_import_message(state, "error", message);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
     state.generation = generation;
     state.error = None;
@@ -7537,6 +8211,45 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     state.modal_fields.remove("settings.rootNotice");
                     init_settings_draft(&mut state);
                 }
+                if name == "environment" {
+                    let envs = state.snapshot.get("environments").and_then(Value::as_array)
+                        .cloned().unwrap_or_default();
+                    let active = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str).map(str::to_string);
+                    let selected = envs.iter()
+                        .find(|env| active.as_deref().is_some_and(|id| env.get("id").and_then(Value::as_str) == Some(id)))
+                        .or_else(|| envs.first());
+                    let selected_id = selected.and_then(|env| env.get("id")).and_then(Value::as_str).unwrap_or_default().to_string();
+                    state.modal_fields.insert("env.view".into(), "edit".into());
+                    state.modal_fields.insert("env.selected".into(), selected_id);
+                    state.modal_fields.remove("env.pendingDelete");
+                    state.modal_fields.remove("env.mergedCount");
+                    state.modal_fields.remove("env.mergedSource");
+                    state.modal_fields.remove("env.mergedTarget");
+                    sync_env_fields(&mut state, None);
+                }
+                if name == "import-export" {
+                    // The Web dialog remounts fresh each open: import tab,
+                    // active collection target, keep grouping, Postman v2.1.
+                    state.modal_fields.insert("ie.mode".into(), "import".into());
+                    let collections = state.snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let active = state.snapshot.get("activeCollectionId").and_then(Value::as_str).map(str::to_string);
+                    let target = active.filter(|id| collections.iter().any(|col| col.get("id").and_then(Value::as_str) == Some(id.as_str())))
+                        .or_else(|| collections.first().and_then(|col| col.get("id")).and_then(Value::as_str).map(str::to_string))
+                        .unwrap_or_else(|| crate::transfer::NEW_COLLECTION.to_string());
+                    state.modal_fields.insert("import.targetCollection".into(), target);
+                    state.modal_fields.insert("import.folderChoice".into(), crate::transfer::KEEP_FOLDER.into());
+                    state.modal_fields.insert("import.preserveSource".into(), "1".into());
+                    for key in [
+                        "import.message", "import.messageKind", "import.preview",
+                        "import.pendingContent", "import.pendingName", "import.text",
+                        "import.newCollection", "import.newFolder", "export.error",
+                        "export.password",
+                    ] {
+                        state.modal_fields.remove(key);
+                    }
+                    state.modal_fields.insert("export.family".into(), "postman".into());
+                    state.modal_fields.insert("export.format".into(), "postman-v21".into());
+                }
                 state.modal = name;
             }
         }
@@ -7568,6 +8281,32 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 match key.as_str() {
                     "search.input" => state.search_query = value,
                     "import.text" => state.export_text.clear(),
+                    "import.targetCollection" => {
+                        state.modal_fields.insert("import.folderChoice".into(), crate::transfer::KEEP_FOLDER.into());
+                    }
+                    "export.family" => {
+                        if let Some(family) = crate::transfer::EXPORT_FORMAT_GROUPS.iter().copied()
+                            .find(|family| family.id() == value)
+                            && let Some(first) = crate::transfer::formats_of_family(family).first()
+                        {
+                            state.modal_fields.insert("export.format".into(), first.id.into());
+                        }
+                    }
+                    "export.format" => {
+                        if let Some(spec) = crate::transfer::export_format_spec(&value) {
+                            state.modal_fields.insert("export.family".into(), spec.family.id().into());
+                        }
+                    }
+                    "env.name" => {
+                        let selected = state.modal_fields.get("env.selected").cloned()
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_else(|| env_selected_id(&state));
+                        if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                            && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(selected.as_str()))
+                        {
+                            env["name"] = json!(value);
+                        }
+                    }
                     // Switching language/template discards the manual code edit
                     // copy, mirroring Web's reset on generated-code change.
                     "response.code.target" => { state.modal_fields.remove("response.code.edit"); }
@@ -8153,6 +8892,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::SettingsOp(payload) => { apply_settings_op(&mut state, &payload).await; }
         Intent::CloudOp(payload) => { apply_cloud_op(&mut state, &payload).await; }
         Intent::EnvOp(payload) => { apply_env_op(&mut state, &payload); }
+        Intent::TransferOp(payload) => { apply_transfer_op(&mut state, &payload).await; }
         Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
         Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
         Intent::DocOp(payload) => { apply_doc_op(&mut state, &payload); }
@@ -10621,5 +11361,298 @@ mod case_doc_ops_tests {
 
         update_settings(&mut state, "sseMerge.mode", "off");
         assert_eq!(state.snapshot["settings"]["sseMerge"]["mode"], "off");
+    }
+}
+
+
+#[cfg(test)]
+mod modal_p0_remediation_tests {
+    use super::*;
+
+    fn env_state() -> WorkspaceSnapshot {
+        WorkspaceSnapshot { snapshot: json!({
+            "collections": [],
+            "environments": [
+                { "id": "e1", "name": "one", "variables": [
+                    { "id": "v1", "key": "BASE", "value": "local", "enabled": true, "secret": false },
+                    { "id": "v2", "key": "KEEP", "value": "old", "enabled": true, "secret": false }
+                ], "headers": [
+                    { "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true, "secret": false }
+                ]},
+                { "id": "e2", "name": "two", "variables": [
+                    { "id": "v3", "key": "BASE", "value": "remote", "enabled": true, "secret": true }
+                ], "headers": [] }
+            ],
+            "activeEnvironmentId": "e1",
+            "settings": {}
+        }), ..Default::default() }
+    }
+
+    #[test]
+    fn env_modal_selection_is_local_and_set_active_switches_environment() {
+        let mut state = env_state();
+        state = smol::block_on(apply(1, state, Intent::OpenModal("environment".into())));
+        assert_eq!(state.modal_fields.get("env.selected").map(String::as_str), Some("e1"));
+        assert_eq!(state.modal_fields.get("env.name").map(String::as_str), Some("one"));
+        assert_eq!(state.modal_fields.get("env.view").map(String::as_str), Some("edit"));
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({ "op": "select", "id": "e2" }))));
+        assert_eq!(state.snapshot["activeEnvironmentId"], "e1", "select only changes the highlighted row");
+        assert_eq!(state.modal_fields.get("env.selected").map(String::as_str), Some("e2"));
+        assert_eq!(state.modal_fields.get("env.name").map(String::as_str), Some("two"));
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({ "op": "set-active", "id": "e2" }))));
+        assert_eq!(state.snapshot["activeEnvironmentId"], "e2");
+        state = smol::block_on(apply(4, state, Intent::SetModalField("env.name".into(), "renamed".into())));
+        assert_eq!(state.snapshot["environments"][1]["name"], "renamed");
+    }
+
+    #[test]
+    fn env_row_placeholder_promotes_in_place_and_toggles_delete() {
+        let mut state = env_state();
+        let placeholder = placeholder_row_id(state.snapshot["environments"][0]["variables"].as_array().unwrap());
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({
+            "op": "env-row-field", "envId": "e1", "field": "variables",
+            "rowId": placeholder, "cell": "key", "value": "NEW_KEY",
+        }))));
+        let rows = state.snapshot["environments"][0]["variables"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["id"], placeholder);
+        assert_eq!(rows[2]["key"], "NEW_KEY");
+        assert_eq!(rows[2]["enabled"], true);
+        assert_eq!(rows[2]["secret"], false);
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({
+            "op": "env-row-field", "envId": "e1", "field": "variables",
+            "rowId": placeholder, "cell": "value", "value": "v",
+        }))));
+        let rows = state.snapshot["environments"][0]["variables"].as_array().unwrap();
+        assert_eq!(rows.len(), 3, "same placeholder row is updated, not duplicated");
+        assert_eq!(rows[2]["value"], "v");
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-secret", "envId": "e1", "field": "variables", "rowId": placeholder,
+        }))));
+        state = smol::block_on(apply(4, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-enabled", "envId": "e1", "field": "variables", "rowId": placeholder,
+        }))));
+        let row = &state.snapshot["environments"][0]["variables"][2];
+        assert_eq!(row["secret"], true);
+        assert_eq!(row["enabled"], false);
+        state = smol::block_on(apply(5, state, Intent::EnvOp(json!({
+            "op": "delete-env-row", "envId": "e1", "field": "variables", "rowId": placeholder,
+        }))));
+        assert_eq!(state.snapshot["environments"][0]["variables"].as_array().unwrap().len(), 2);
+
+        let header_placeholder = placeholder_row_id(state.snapshot["environments"][0]["headers"].as_array().unwrap());
+        state = smol::block_on(apply(6, state, Intent::EnvOp(json!({
+            "op": "env-row-field", "envId": "e1", "field": "headers",
+            "rowId": header_placeholder, "cell": "key", "value": "X-New",
+        }))));
+        assert_eq!(state.snapshot["environments"][0]["headers"][1]["key"], "X-New");
+    }
+
+    #[test]
+    fn env_duplicate_delete_confirmation_and_active_fallback() {
+        let mut state = env_state();
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({ "op": "duplicate", "id": "e1" }))));
+        let envs = state.snapshot["environments"].as_array().unwrap();
+        assert_eq!(envs.len(), 3);
+        let dup_id = envs[2]["id"].as_str().unwrap().to_string();
+        assert_eq!(envs[2]["name"], "one 副本");
+        assert_eq!(state.snapshot["activeEnvironmentId"], dup_id);
+        assert_eq!(state.modal_fields.get("env.selected").map(String::as_str), Some(dup_id.as_str()));
+        let dup_var_id = envs[2]["variables"][0]["id"].as_str().unwrap().to_string();
+        assert_ne!(dup_var_id, "v1");
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({ "op": "request-delete", "id": dup_id }))));
+        assert_eq!(state.modal_fields.get("env.pendingDelete").map(String::as_str), Some(dup_id.as_str()));
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({ "op": "cancel-delete" }))));
+        assert!(!state.modal_fields.contains_key("env.pendingDelete"));
+        assert_eq!(state.snapshot["environments"].as_array().unwrap().len(), 3);
+        state = smol::block_on(apply(4, state, Intent::EnvOp(json!({ "op": "delete", "id": dup_id }))));
+        assert_eq!(state.snapshot["environments"].as_array().unwrap().len(), 2);
+        assert_eq!(state.snapshot["activeEnvironmentId"], "e1");
+        assert_eq!(state.modal_fields.get("env.selected").map(String::as_str), Some("e1"));
+        assert_eq!(state.modal_fields.get("env.name").map(String::as_str), Some("one"));
+    }
+
+    #[test]
+    fn env_baseline_commit_and_restore_round_trip() {
+        let mut state = env_state();
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({ "op": "commit-baseline", "envId": "e1" }))));
+        let initial = state.snapshot["environments"][0]["initialVariables"].as_array().unwrap().clone();
+        assert_eq!(initial.len(), 2);
+        assert_ne!(initial[0]["id"], "v1");
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({
+            "op": "env-row-field", "envId": "e1", "field": "variables",
+            "rowId": "v1", "cell": "value", "value": "changed",
+        }))));
+        let current = state.snapshot["environments"][0]["variables"][0]["value"].as_str().unwrap();
+        assert_eq!(current, "changed");
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({ "op": "restore-baseline", "envId": "e1" }))));
+        let restored = state.snapshot["environments"][0]["variables"].as_array().unwrap();
+        assert_eq!(restored[0]["value"], "local");
+        assert_eq!(restored[1]["value"], "old");
+    }
+
+    #[test]
+    fn env_compare_merge_variables_and_headers_respects_overwrite() {
+        let mut state = env_state();
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({
+            "op": "toggle-merge-select", "field": "env.merge.vars", "key": "BASE",
+        }))));
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({
+            "op": "toggle-merge-select", "field": "env.merge.vars", "key": "NEW",
+        }))));
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({
+            "op": "toggle-merge-select", "field": "env.merge.vars", "key": "NEW",
+        }))));
+        let selected: Vec<String> = serde_json::from_str(
+            state.modal_fields.get("env.merge.vars").map(String::as_str).unwrap_or("[]"),
+        ).unwrap();
+        assert_eq!(selected, vec!["BASE".to_string()]);
+        state = smol::block_on(apply(4, state, Intent::EnvOp(json!({
+            "op": "merge-env", "targetId": "e1", "sourceId": "e2", "kind": "variables",
+            "keys": ["BASE"], "overwrite": false,
+        }))));
+        assert_eq!(state.snapshot["environments"][0]["variables"][0]["value"], "local");
+        assert_eq!(state.modal_fields.get("env.mergedCount").map(String::as_str), Some("1"));
+        assert_eq!(state.modal_fields.get("env.mergedSource").map(String::as_str), Some("two"));
+        assert_eq!(state.modal_fields.get("env.mergedTarget").map(String::as_str), Some("one"));
+        state = smol::block_on(apply(5, state, Intent::EnvOp(json!({
+            "op": "merge-env", "targetId": "e1", "sourceId": "e2", "kind": "variables",
+            "keys": ["BASE"], "overwrite": true,
+        }))));
+        let row = &state.snapshot["environments"][0]["variables"][0];
+        assert_eq!(row["value"], "remote");
+        assert_eq!(row["secret"], true);
+        assert_eq!(row["id"], "v1");
+    }
+
+    #[test]
+    fn env_compare_merge_adds_enabled_source_rows_and_skips_disabled() {
+        let mut state = env_state();
+        state.snapshot["environments"][0]["variables"].as_array_mut().unwrap().push(json!({
+            "id": "v4", "key": "X-Tenant", "value": "local", "enabled": true, "secret": false,
+        }));
+        state.snapshot["environments"][0]["headers"] = json!([
+            { "id": "h1", "key": "x-tenant", "value": "local", "enabled": true, "secret": false }
+        ]);
+        state.snapshot["environments"][1]["headers"] = json!([
+            { "id": "h2", "key": "X-Tenant", "value": "remote", "enabled": true, "secret": false },
+            { "id": "h3", "key": "X-Off", "value": "off", "enabled": false, "secret": false },
+        ]);
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({
+            "op": "merge-env", "targetId": "e1", "sourceId": "e2", "kind": "headers",
+            "keys": ["x-tenant", "x-off"], "overwrite": true,
+        }))));
+        let headers = state.snapshot["environments"][0]["headers"].as_array().unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0]["key"], "X-Tenant");
+        assert_eq!(headers[0]["value"], "remote");
+        assert_eq!(headers[0]["id"], "h1");
+    }
+
+    #[test]
+    fn import_export_modal_defaults_and_family_selection_sync() {
+        let mut state = env_state();
+        state.snapshot["collections"] = json!([
+            { "id": "c1", "name": "集合一", "items": [] }
+        ]);
+        state.snapshot["activeCollectionId"] = json!("c1");
+        state = smol::block_on(apply(1, state, Intent::OpenModal("import-export".into())));
+        assert_eq!(state.modal_fields.get("ie.mode").map(String::as_str), Some("import"));
+        assert_eq!(state.modal_fields.get("import.targetCollection").map(String::as_str), Some("c1"));
+        assert_eq!(state.modal_fields.get("import.folderChoice").map(String::as_str), Some(crate::transfer::KEEP_FOLDER));
+        assert_eq!(state.modal_fields.get("import.preserveSource").map(String::as_str), Some("1"));
+        assert_eq!(state.modal_fields.get("export.family").map(String::as_str), Some("postman"));
+        assert_eq!(state.modal_fields.get("export.format").map(String::as_str), Some("postman-v21"));
+        state = smol::block_on(apply(2, state, Intent::SetModalField("export.family".into(), "openapi".into())));
+        let first = crate::transfer::formats_of_family(crate::transfer::ExportFamily::Openapi)[0].id;
+        assert_eq!(state.modal_fields.get("export.format").map(String::as_str), Some(first));
+        state = smol::block_on(apply(3, state, Intent::SetModalField("export.format".into(), "har-12".into())));
+        assert_eq!(state.modal_fields.get("export.family").map(String::as_str), Some("har"));
+        state = smol::block_on(apply(4, state, Intent::SetModalField("export.format".into(), "docsite-encrypted".into())));
+        assert_eq!(state.modal_fields.get("export.family").map(String::as_str), Some("doc"));
+        state = smol::block_on(apply(5, state, Intent::SetModalField("import.targetCollection".into(), crate::transfer::NEW_COLLECTION.into())));
+        assert_eq!(state.modal_fields.get("import.folderChoice").map(String::as_str), Some(crate::transfer::KEEP_FOLDER));
+    }
+
+    #[test]
+    fn paste_preview_then_confirm_import_overwrites_matching_request() {
+        let mut state = env_state();
+        state.snapshot["collections"] = json!([
+            { "id": "c1", "name": "集合一", "items": [
+                { "id": "r1", "name": "旧名称", "method": "POST", "url": "https://api.test/login",
+                  "headers": [], "query": [] }
+            ]}
+        ]);
+        state.snapshot["activeCollectionId"] = json!("c1");
+        state = smol::block_on(apply(1, state, Intent::OpenModal("import-export".into())));
+        state = smol::block_on(apply(2, state, Intent::SetModalField("import.text".into(),
+            "curl -X POST https://api.test/login -H 'Content-Type: application/json' -d '{\"a\":1}'".into())));
+        state = smol::block_on(apply(3, state, Intent::TransferOp(json!({ "op": "preview-paste", "hint": "curl" }))));
+        let preview: crate::transfer::ImportPreview = serde_json::from_str(
+            state.modal_fields.get("import.preview").expect("preview stored"),
+        ).unwrap();
+        assert_eq!(preview.format, "curl");
+        assert_eq!(preview.error, None);
+        assert_eq!(preview.request_count, 1);
+        assert_eq!(state.modal_fields.get("import.pendingName").map(String::as_str), Some("粘贴的 cURL 命令"));
+        assert_eq!(state.snapshot["collections"][0]["items"].as_array().unwrap().len(), 1, "preview does not write");
+        state = smol::block_on(apply(4, state, Intent::TransferOp(json!({ "op": "confirm-import" }))));
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "same method + URL merges instead of duplicating");
+        assert_eq!(items[0]["id"], "r1");
+        assert_eq!(state.modal_fields.get("import.messageKind").map(String::as_str), Some("ok"));
+        let message = state.modal_fields.get("import.message").cloned().unwrap_or_default();
+        assert!(message.contains("导入"), "{message}");
+        assert!(!state.modal_fields.contains_key("import.preview"));
+        assert!(!state.modal_fields.contains_key("import.pendingContent"));
+    }
+
+    #[test]
+    fn paste_preview_error_and_empty_new_folder_block_confirmation() {
+        let mut state = env_state();
+        state.snapshot["collections"] = json!([{ "id": "c1", "name": "集合一", "items": [] }]);
+        state.modal_fields.insert("import.targetCollection".into(), "c1".into());
+        state.modal_fields.insert("import.folderChoice".into(), crate::transfer::NEW_FOLDER.into());
+        state.modal_fields.insert("import.newFolder".into(), "".into());
+        state.modal_fields.insert("import.text".into(),
+            "curl -X GET https://api.test/x".into());
+        state = smol::block_on(apply(1, state, Intent::TransferOp(json!({ "op": "preview-paste", "hint": "curl" }))));
+        state = smol::block_on(apply(2, state, Intent::TransferOp(json!({ "op": "confirm-import" }))));
+        assert_eq!(state.modal_fields.get("import.messageKind").map(String::as_str), Some("error"));
+        assert!(state.modal_fields.get("import.message").is_some_and(|m| m.contains("文件夹")));
+        assert!(state.modal_fields.contains_key("import.preview"), "pending preview stays open");
+        state.modal_fields.insert("import.text".into(), "{not json".into());
+        state = smol::block_on(apply(3, state, Intent::SetModalField("import.folderChoice".into(), crate::transfer::KEEP_FOLDER.into())));
+        state = smol::block_on(apply(4, state, Intent::SetModalField("import.text".into(), "{not json".into())));
+        state = smol::block_on(apply(5, state, Intent::TransferOp(json!({ "op": "preview-paste", "hint": "collection" }))));
+        state = smol::block_on(apply(6, state, Intent::TransferOp(json!({ "op": "confirm-import" }))));
+        assert_eq!(state.modal_fields.get("import.messageKind").map(String::as_str), Some("error"));
+        assert!(state.snapshot["collections"][0]["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn global_headers_merge_into_request_draft_without_overriding_request() {
+        let mut state = env_state();
+        state.snapshot["environments"][0]["headers"].as_array_mut().unwrap().extend([
+            json!({ "id": "h2", "key": "X-Tenant", "value": "global-tenant", "enabled": true, "secret": false }),
+            json!({ "id": "h3", "key": "X-Global", "value": "on", "enabled": true, "secret": false }),
+            json!({ "id": "h4", "key": "X-Off", "value": "off", "enabled": false, "secret": false }),
+        ]);
+        let draft = json!({
+            "method": "GET", "url": "https://api.test/x",
+            "headers": [
+                { "id": "r1", "key": "x-tenant", "value": "request-wins", "enabled": true }
+            ]
+        });
+        let merged = apply_global_headers_to_draft(&state, &draft);
+        let headers = merged["headers"].as_array().unwrap();
+        assert_eq!(headers.len(), 2);
+        assert_eq!(headers[0]["value"], "request-wins");
+        assert_eq!(headers[1]["key"], "X-Global");
+        assert_eq!(headers[1]["value"], "on");
+        // No active environment headers -> draft untouched.
+        state.snapshot["activeEnvironmentId"] = json!("e2");
+        let untouched = apply_global_headers_to_draft(&state, &draft);
+        assert_eq!(untouched["headers"], draft["headers"]);
     }
 }

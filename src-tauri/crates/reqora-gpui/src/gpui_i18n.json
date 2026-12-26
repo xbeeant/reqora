@@ -1323,6 +1323,22 @@
     "常用 Header:": "Common headers:",
     "创建文件夹": "Create folder",
     "在集合内按路径创建文件夹": "Create folders by path inside the collection",
-    "文件夹按路径组织集合内的接口；新建接口后可在接口右键菜单中调整。": "Folders organize endpoints in the collection by path; after creating an endpoint, adjust its folder from the endpoint context menu."
+    "文件夹按路径组织集合内的接口；新建接口后可在接口右键菜单中调整。": "Folders organize endpoints in the collection by path; after creating an endpoint, adjust its folder from the endpoint context menu.",
+    "集合": "Collection",
+    "环境名称": "Environment name",
+    "新集合名称（留空则自动命名）": "New collection name (leave blank to auto-name)",
+    "例如：用户模块/登录": "e.g. users/auth",
+    "加密文档站密码": "Encrypted docs site password",
+    "变量名，如 baseUrl": "Variable name, e.g. baseUrl",
+    "变量值": "Variable value",
+    "Header 名，如 X-Tenant-Id": "Header name, e.g. X-Tenant-Id",
+    "Header 值，支持 {{变量}}": "Header value, supports {{variables}}",
+    "修改接口显示名称": "Edit request display name",
+    "其中接口上移到上一级文件夹": "Its requests move up one folder level",
+    "只修改末级文件夹名称": "Only edits the last folder segment name",
+    "文件夹名称（支持 父/子 路径）": "Folder name (supports parent/child paths)",
+    "新的文件夹名称": "New folder name",
+    "确定删除文件夹「{path}」吗？其中的接口会上移到上一级文件夹，不会被删除。": "Delete folder \"{path}\"? Its requests move up one level and are not deleted.",
+    "{view_label} · {kind}视图": "{view_label} · {kind} view"
   }
 }
