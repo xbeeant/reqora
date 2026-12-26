@@ -35,12 +35,6 @@ pub enum ContextMenuTarget {
         path: String,
         folders: Vec<String>,
     },
-    /// GPUI-only collection head menu (Web has no collection right-click
-    /// handler; its actions live in the collection header icon buttons).
-    Collection {
-        collection_id: String,
-        collection_name: String,
-    },
     /// Web `RequestTabs.tsx` tab menu.
     Tab { tab_id: String, index: usize, total: usize },
     /// Web `EnvironmentPicker` topbar / sidebar dropdown.
@@ -164,34 +158,6 @@ pub fn menu_item_intents(target: &ContextMenuTarget, item: &str) -> Vec<Intent> 
                 }))]
             }
         }
-        (ContextMenuTarget::Collection { collection_id, collection_name }, item) => match item {
-            "rename" => vec![
-                Intent::SetModalField("collection.rename.id".into(), collection_id.clone()),
-                Intent::SetModalField("collection.rename.name".into(), collection_name.clone()),
-                Intent::OpenModal("collection-rename".into()),
-            ],
-            "new-request" => vec![
-                Intent::SetModalField("request.createCollectionId".into(), collection_id.clone()),
-                Intent::SetModalField("request.create.name".into(), "".into()),
-                Intent::OpenModal("request-create".into()),
-            ],
-            "new-subfolder" => vec![
-                Intent::SetModalField("collection.folder.id".into(), collection_id.clone()),
-                Intent::SetModalField("collection.folder.parent".into(), "".into()),
-                Intent::SetModalField("collection.folder.name".into(), "".into()),
-                Intent::OpenModal("collection-folder-create".into()),
-            ],
-            "auth" => vec![
-                Intent::SetModalField("collection.auth.id".into(), collection_id.clone()),
-                Intent::OpenModal("collection-auth".into()),
-            ],
-            "delete" => vec![
-                Intent::SetModalField("collection.delete.id".into(), collection_id.clone()),
-                Intent::SetModalField("collection.delete.name".into(), collection_name.clone()),
-                Intent::OpenModal("confirm-delete-collection".into()),
-            ],
-            _ => vec![],
-        },
         (ContextMenuTarget::Tab { tab_id, index, total }, item) => match item {
             "close" => vec![Intent::CloseTab(tab_id.clone())],
             "close-others" => {
@@ -335,18 +301,6 @@ fn tab_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
         item(cx, t("request.tabs.menu.closeRight"), Some(IconName::ChevronRight), index + 1 < total, menu_item_intents(target, "close-right")),
         separator(cx),
         item(cx, t("request.tabs.menu.closeAll"), Some(IconName::CircleX), true, menu_item_intents(target, "close-all")),
-    ]
-}
-
-fn collection_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
-    let t = |key: &str| cx.t(key);
-    vec![
-        item(cx, "重命名集合", Some(IconName::Pencil), true, menu_item_intents(target, "rename")),
-        item(cx, t("shell.newRequest"), Some(IconName::Plus), true, menu_item_intents(target, "new-request")),
-        item(cx, t("shell.newSubfolder"), Some(IconName::FolderPlus), true, menu_item_intents(target, "new-subfolder")),
-        item(cx, t("shell.collectionAuth"), Some(IconName::Lock), true, menu_item_intents(target, "auth")),
-        separator(cx),
-        item(cx, t("shell.deleteCollection"), Some(IconName::Trash), true, menu_item_intents(target, "delete")),
     ]
 }
 
@@ -670,7 +624,6 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
     for row in match &menu.target {
         ContextMenuTarget::TreeRequest { .. } | ContextMenuTarget::TreeFolder { .. } => tree_menu_items(cx, &menu.target),
         ContextMenuTarget::Tab { .. } => tab_menu_items(cx, &menu.target),
-        ContextMenuTarget::Collection { .. } => collection_menu_items(cx, &menu.target),
         ContextMenuTarget::EnvPicker { .. } => env_picker_items(cx, &menu.target, menu.highlight),
         ContextMenuTarget::ProjectPicker { .. } => project_picker_items(cx, &menu.target, menu.highlight),
         ContextMenuTarget::MethodPicker { .. } => method_picker_items(cx, &menu.target, menu.highlight),

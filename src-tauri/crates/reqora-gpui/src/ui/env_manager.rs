@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, FontWeight, div, px};
 use serde_json::{Value, json};
@@ -49,6 +50,23 @@ fn row_secret(row: &Value) -> bool {
     row.get("secret").and_then(Value::as_bool).unwrap_or(false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SecretPolicy {
+    LocalOnly,
+    Shared,
+    Auto,
+}
+
+/// Web `KeyValueTable` tri-state policy: `secret: true` is private, explicit
+/// `secret: false` allows sharing, and an absent flag stays automatic.
+fn secret_policy(row: &Value) -> SecretPolicy {
+    match row.get("secret").and_then(Value::as_bool) {
+        Some(true) => SecretPolicy::LocalOnly,
+        Some(false) => SecretPolicy::Shared,
+        None => SecretPolicy::Auto,
+    }
+}
+
 pub fn env_row_value_input(env_id: &str, row_id: &str, cell: &str) -> String {
     format!("envv:{env_id}:{row_id}:{cell}")
 }
@@ -79,7 +97,7 @@ struct IndexedRow {
     label: String,
     value: String,
     enabled: bool,
-    secret: bool,
+    secret: Option<bool>,
 }
 
 fn index_rows(rows: &[Value], case_insensitive: bool) -> Vec<IndexedRow> {
@@ -96,7 +114,7 @@ fn index_rows(rows: &[Value], case_insensitive: bool) -> Vec<IndexedRow> {
             label,
             value: s(row, "value").to_string(),
             enabled: row_enabled(row),
-            secret: row_secret(row),
+            secret: row.get("secret").and_then(Value::as_bool),
         };
         if let Some(&at) = seen.get(&key) {
             if indexed.enabled {
@@ -126,7 +144,7 @@ pub fn diff_key_value_lists(source: &[Value], target: &[Value], case_insensitive
                 status: "only-source",
                 source_value: Some(row.value.clone()),
                 target_value: None,
-                source_secret: row.secret,
+                source_secret: row.secret.unwrap_or(false),
                 target_secret: false,
                 source_enabled: row.enabled,
                 target_enabled: false,
@@ -139,8 +157,8 @@ pub fn diff_key_value_lists(source: &[Value], target: &[Value], case_insensitive
                     status: if same { "same" } else { "different" },
                     source_value: Some(row.value.clone()),
                     target_value: Some(target_row.value.clone()),
-                    source_secret: row.secret,
-                    target_secret: target_row.secret,
+                    source_secret: row.secret.unwrap_or(false),
+                    target_secret: target_row.secret.unwrap_or(false),
                     source_enabled: row.enabled,
                     target_enabled: target_row.enabled,
                 });
@@ -156,7 +174,7 @@ pub fn diff_key_value_lists(source: &[Value], target: &[Value], case_insensitive
                 source_value: None,
                 target_value: Some(row.value.clone()),
                 source_secret: false,
-                target_secret: row.secret,
+                target_secret: row.secret.unwrap_or(false),
                 source_enabled: false,
                 target_enabled: row.enabled,
             });
@@ -191,25 +209,33 @@ pub fn apply_env_merge(
             candidate == *key
         });
         match position {
-            None => result.push(json!({
-                "id": fresh_id("var"),
-                "key": row.label,
-                "value": row.value,
-                "enabled": true,
-                "secret": row.secret,
-            })),
+            None => {
+                let mut next = json!({
+                    "id": fresh_id("var"),
+                    "key": row.label,
+                    "value": row.value,
+                    "enabled": true,
+                });
+                if let Some(secret) = row.secret {
+                    next["secret"] = json!(secret);
+                }
+                result.push(next);
+            }
             Some(at) => {
                 let target_enabled = row_enabled(&result[at]);
                 let target_blank = s(&result[at], "key").trim().is_empty();
                 if overwrite || !target_enabled || target_blank {
                     let id = result[at].get("id").cloned().unwrap_or_else(|| json!(fresh_id("var")));
-                    result[at] = json!({
+                    let mut next = json!({
                         "id": id,
                         "key": row.label,
                         "value": row.value,
                         "enabled": true,
-                        "secret": row.secret,
                     });
+                    if let Some(secret) = row.secret {
+                        next["secret"] = json!(secret);
+                    }
+                    result[at] = next;
                 }
             }
         }
@@ -396,7 +422,7 @@ fn env_list(cx: &Cx<'_>, envs: &[Value], active_id: &str, selected_id: &str) -> 
         let select_id = id.clone();
         let dup_id = id.clone();
         let del_id = id.clone();
-        let row = div().flex().items_center().gap(px(4.)).px(px(6.)).h(px(32.)).rounded(px(6.))
+        let row = div().flex().flex_shrink_0().items_center().gap(px(4.)).px(px(6.)).h(px(32.)).rounded(px(6.))
             .border_1()
             .border_color(if selected { p.brand[3] } else { p.surface_muted.alpha(0.) })
             .bg(if selected { p.brand[0] } else if active { p.surface_muted } else { p.surface.alpha(0.) })
@@ -430,9 +456,9 @@ fn env_list(cx: &Cx<'_>, envs: &[Value], active_id: &str, selected_id: &str) -> 
 fn kv_table(cx: &Cx<'_>, env_id: &str, field: &str, rows: &[Value], is_header: bool) -> Div {
     let p = palette(cx.mode);
     let border_soft = p.border.alpha(0.7);
-    let mut table = div().flex().flex_col().rounded(px(8.)).border_1().border_color(p.border)
+    let mut table = div().flex().flex_col().flex_shrink_0().rounded(px(8.)).border_1().border_color(p.border)
         .bg(p.surface).overflow_hidden();
-    let header = div().flex().items_center().border_b_1().border_color(p.border).bg(p.surface_muted)
+    let header = div().flex().flex_shrink_0().items_center().border_b_1().border_color(p.border).bg(p.surface_muted)
         .text_size(px(11.)).line_height(px(16.)).text_color(p.ink_faint).font_weight(FontWeight::MEDIUM)
         .child(div().w(px(34.)).py(px(6.)).flex().justify_center().child(checkbox(true, &p)))
         .child(div().flex_1().min_w(px(0.)).py(px(6.)).pl(px(8.)).border_l_1().border_color(border_soft)
@@ -442,14 +468,15 @@ fn kv_table(cx: &Cx<'_>, env_id: &str, field: &str, rows: &[Value], is_header: b
         .child(div().w(px(92.)).py(px(6.)).flex().items_center().justify_center().gap(px(4.))
             .border_l_1().border_color(border_soft)
             .child(icon(IconName::LockKeyhole, 12., p.ink_faint))
-            .child(label(cx.t("request.kv.policy.auto"), 10., p.ink_faint)))
+            .child(label(cx.t("request.kv.col.secret"), 10., p.ink_faint)))
         .child(div().w(px(34.)));
     table = table.child(header);
 
     for row in rows {
         let row_id = s(row, "id").to_string();
         let enabled = row_enabled(row);
-        let secret = row_secret(row);
+        let policy = secret_policy(row);
+        let is_secret = policy == SecretPolicy::LocalOnly;
         let key_id = if is_header {
             env_header_input(env_id, &row_id, "key")
         } else {
@@ -467,6 +494,9 @@ fn kv_table(cx: &Cx<'_>, env_id: &str, field: &str, rows: &[Value], is_header: b
         let secret_op = json!({
             "op": "toggle-env-row-secret", "envId": env_id, "field": field, "rowId": row_id,
         });
+        let policy_op = json!({
+            "op": "toggle-env-row-secret-policy", "envId": env_id, "field": field, "rowId": row_id,
+        });
         let delete_op = json!({
             "op": "delete-env-row", "envId": env_id, "field": field, "rowId": row_id,
         });
@@ -474,28 +504,32 @@ fn kv_table(cx: &Cx<'_>, env_id: &str, field: &str, rows: &[Value], is_header: b
             div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
                 .child(checkbox(enabled, &p)),
             move || Intent::EnvOp(toggle_op.clone()));
-        let policy_label = if secret {
-            cx.t("request.kv.localOnly")
-        } else {
-            cx.t("request.kv.policy.auto")
+        let (policy_label, policy_color) = match policy {
+            SecretPolicy::LocalOnly => (cx.t("request.kv.localOnly"), p.warn),
+            SecretPolicy::Shared => (cx.t("request.kv.policy.shared"), p.ok),
+            SecretPolicy::Auto => (cx.t("request.kv.policy.auto"), p.ink_faint),
         };
-        let policy_color = if secret { p.warn } else { p.ink_faint };
+        let policy_text = raw_label(policy_label, 10., policy_color).font_weight(FontWeight::MEDIUM);
+        let policy_text = if is_secret {
+            policy_text
+        } else {
+            clickable(cx, policy_text, move || Intent::EnvOp(policy_op.clone()))
+        };
         let secret_cell = div().w(px(92.)).h(px(36.)).flex().items_center().justify_center().gap(px(4.))
             .border_l_1().border_color(border_soft)
-            .when(secret, |el| el.bg(p.warn_soft))
+            .when(is_secret, |el| el.bg(p.warn_soft))
             .child(clickable(cx,
-                icon(if secret { IconName::SquareCheck } else { IconName::Square }, 12.,
-                    if secret { p.brand[5] } else { p.ink_faint }),
+                checkbox(is_secret, &p),
                 move || Intent::EnvOp(secret_op.clone())))
-            .child(label(policy_label, 10., policy_color).font_weight(FontWeight::MEDIUM));
+            .child(policy_text);
         let delete = clickable(cx,
             div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
                 .child(icon(IconName::Trash, 13., p.ink_faint)),
             move || Intent::EnvOp(delete_op.clone()));
         let key_placeholder = cx.t(if is_header { "modals.env.headerKeyPlaceholder" } else { "modals.env.varKeyPlaceholder" });
-        let value_placeholder = if secret { "••••••••".to_string() } else if is_header { cx.t("modals.env.headerValuePlaceholder") } else { cx.t("modals.env.varValuePlaceholder") };
+        let value_placeholder = if is_secret { "••••••••".to_string() } else if is_header { cx.t("modals.env.headerValuePlaceholder") } else { cx.t("modals.env.varValuePlaceholder") };
         table = table.child(
-            div().flex().items_center().border_b_1().border_color(border_soft)
+            div().flex().flex_shrink_0().items_center().border_b_1().border_color(border_soft)
                 .when(!enabled, |el| el.opacity(0.55))
                 .child(toggle)
                 .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
@@ -522,7 +556,7 @@ fn kv_table(cx: &Cx<'_>, env_id: &str, field: &str, rows: &[Value], is_header: b
         env_row_value_input(env_id, &placeholder_id, "value")
     };
     table = table.child(
-        div().flex().items_center()
+        div().flex().flex_shrink_0().items_center()
             .child(div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
                 .child(checkbox(false, &p)))
             .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
@@ -536,6 +570,14 @@ fn kv_table(cx: &Cx<'_>, env_id: &str, field: &str, rows: &[Value], is_header: b
     table
 }
 
+/// Own the bounded modal height and let `gpui-component`'s scroll area track
+/// the offset. A bare `overflow: scroll` div has no element state without an
+/// explicit id, so GPUI never enabled scrolling on the edit column.
+fn scroll_pane(col: Div) -> Div {
+    div().flex().flex_col().flex_1().min_w(px(0.)).min_h(px(0.))
+        .child(col.overflow_y_scrollbar())
+}
+
 fn edit_view(cx: &Cx<'_>, env: &Value, active_id: &str) -> Div {
     let p = palette(cx.mode);
     let env_id = s(env, "id").to_string();
@@ -544,7 +586,7 @@ fn edit_view(cx: &Cx<'_>, env: &Value, active_id: &str) -> Div {
     let variables = arr(env, "variables");
     let headers = arr(env, "headers");
     let name_display = if name.trim().is_empty() { cx.t("modals.env.unnamed") } else { name.to_string() };
-    let mut col = div().flex().flex_col().gap(px(10.)).flex_1().min_w(px(0.)).scroll_y();
+    let mut col = div().flex().flex_col().gap(px(10.));
 
     let dup_id = env_id.clone();
     let set_active_id = env_id.clone();
@@ -562,17 +604,17 @@ fn edit_view(cx: &Cx<'_>, env: &Value, active_id: &str) -> Div {
     name_row = name_row.child(button(cx, format!("env-dup-btn-{env_id}"), cx.t("modals.env.duplicate"), move || {
         Intent::EnvOp(json!({ "op": "duplicate", "id": dup_id.clone() }))
     }));
-    col = col.child(name_row);
+    col = col.child(name_row.flex_shrink_0());
 
     let vars_title = cx.t("modals.env.variablesLabel").replace("{count}", &variables.len().to_string());
-    col = col.child(section_title(vars_title, &p));
+    col = col.child(section_title(vars_title, &p).flex_shrink_0());
     col = col.child(kv_table(cx, &env_id, "variables", variables, false));
-    col = col.child(hint_card(cx.t("modals.env.variablesHint"), &p));
+    col = col.child(hint_card(cx.t("modals.env.variablesHint"), &p).flex_shrink_0());
 
     let headers_title = cx.t("modals.env.headersLabel").replace("{count}", &headers.len().to_string());
-    col = col.child(section_title(headers_title, &p));
+    col = col.child(section_title(headers_title, &p).flex_shrink_0());
     col = col.child(kv_table(cx, &env_id, "headers", headers, true));
-    col = col.child(hint_card(cx.t("modals.env.headersDesc"), &p));
+    col = col.child(hint_card(cx.t("modals.env.headersDesc"), &p).flex_shrink_0());
 
     // GPUI extra: JSON export / import of environments (preserved).
     let extras_open = mf(cx, "env.extras") == "1";
@@ -598,9 +640,9 @@ fn edit_view(cx: &Cx<'_>, env: &Value, active_id: &str) -> Div {
     } else {
         extras = extras.child(label(cx.t("modals.env.secretHint"), 9.5, p.ink_faint));
     }
-    col = col.child(hint_card(cx.t("modals.env.description"), &p));
-    col = col.child(extras);
-    col
+    col = col.child(hint_card(cx.t("modals.env.description"), &p).flex_shrink_0());
+    col = col.child(extras.flex_shrink_0());
+    scroll_pane(col)
 }
 
 fn value_cell(value: Option<&String>, secret: bool) -> String {
@@ -644,7 +686,7 @@ fn diff_table(
     let header_title = cx.t("modals.env.mergeableCount")
         .replace("{title}", &title)
         .replace("{count}", &actionable_keys.len().to_string());
-    let mut section = div().flex().flex_col().gap(px(4.));
+    let mut section = div().flex().flex_col().gap(px(4.)).flex_shrink_0();
     let mut head_row = div().flex().items_center().gap(px(8.))
         .child(div().flex_1().min_w(px(0.)).child(label(header_title, 10.5, p.ink_soft).font_weight(FontWeight::SEMIBOLD)));
     if !actionable_keys.is_empty() {
@@ -664,8 +706,8 @@ fn diff_table(
     if rows.is_empty() {
         return section.child(hint_card(cx.t("modals.env.diffEmpty"), &p));
     }
-    let mut table = div().flex().flex_col().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface).overflow_hidden();
-    table = table.child(div().flex().items_center().bg(p.surface_muted).border_b_1().border_color(p.border)
+    let mut table = div().flex().flex_col().flex_shrink_0().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface).overflow_hidden();
+    table = table.child(div().flex().flex_shrink_0().items_center().bg(p.surface_muted).border_b_1().border_color(p.border)
         .text_size(px(10.5)).text_color(p.ink_faint).font_weight(FontWeight::MEDIUM)
         .child(div().w(px(30.)).py(px(5.)).flex().justify_center())
         .child(div().w(px(160.)).py(px(5.)).pl(px(8.)).child("Key"))
@@ -725,9 +767,9 @@ fn compare_view(cx: &Cx<'_>, envs: &[Value], target: &Value) -> Div {
         if name.trim().is_empty() { cx.t("modals.env.unnamed") } else { name.to_string() }
     };
     if envs.len() < 2 {
-        return div().flex_1().flex().flex_col().child(empty_state(
+        return scroll_pane(div().flex().flex_col().child(empty_state(
             &cx.t("modals.env.compareEmptyTitle"), &cx.t("modals.env.compareEmptyDesc"), cx.mode,
-        ));
+        )));
     }
     let compare_source = mf(cx, "env.compareSource");
     let source = envs.iter()
@@ -763,8 +805,8 @@ fn compare_view(cx: &Cx<'_>, envs: &[Value], target: &Value) -> Div {
     let overwrite = mf(cx, "env.overwrite") == "1";
     let var_rows = diff_key_value_lists(arr(&source, "variables"), arr(target, "variables"), false);
     let header_rows = diff_key_value_lists(arr(&source, "headers"), arr(target, "headers"), true);
-    let mut col = div().flex().flex_col().gap(px(10.)).flex_1().min_w(px(0.)).scroll_y();
-    col = col.child(div().flex().items_center().gap(px(10.)).flex_wrap()
+    let mut col = div().flex().flex_col().gap(px(10.));
+    col = col.child(div().flex().flex_shrink_0().items_center().gap(px(10.)).flex_wrap()
         .child(label(cx.t("modals.env.target").replace("{name}", &target_name), 11., p.ink_soft))
         .child(div().w(px(200.)).child(picker)));
     let merged_count = mf(cx, "env.mergedCount");
@@ -773,10 +815,10 @@ fn compare_view(cx: &Cx<'_>, envs: &[Value], target: &Value) -> Div {
             .replace("{count}", &merged_count)
             .replace("{source}", &mf(cx, "env.mergedSource"))
             .replace("{target}", &mf(cx, "env.mergedTarget"));
-        col = col.child(hint_card(note, &p));
+        col = col.child(hint_card(note, &p).flex_shrink_0());
     }
-    col = col.child(diff_table(cx, cx.t("modals.env.variablesDiff"), var_rows.clone(), "env.merge.vars"));
-    col = col.child(diff_table(cx, cx.t("modals.env.headersDiff"), header_rows.clone(), "env.merge.headers"));
+    col = col.child(diff_table(cx, cx.t("modals.env.variablesDiff"), var_rows.clone(), "env.merge.vars").flex_shrink_0());
+    col = col.child(diff_table(cx, cx.t("modals.env.headersDiff"), header_rows.clone(), "env.merge.headers").flex_shrink_0());
 
     let actionable_vars: Vec<String> = var_rows.iter()
         .filter(|row| row.status == "different" || row.status == "only-source")
@@ -809,10 +851,10 @@ fn compare_view(cx: &Cx<'_>, envs: &[Value], target: &Value) -> Div {
         });
         div().ml_auto().child(primary_button(cx, "env-merge", label_merge, move || Intent::EnvOp(payload.clone())))
     };
-    col = col.child(div().flex().items_center().gap(px(8.)).border_t_1().border_color(p.border).pt(px(6.))
+    col = col.child(div().flex().flex_shrink_0().items_center().gap(px(8.)).border_t_1().border_color(p.border).pt(px(6.))
         .child(overwrite_toggle)
         .child(merge_button));
-    col
+    scroll_pane(col)
 }
 
 fn drift_view(cx: &Cx<'_>, target: &Value) -> Div {
@@ -820,33 +862,33 @@ fn drift_view(cx: &Cx<'_>, target: &Value) -> Div {
     let env_id = s(target, "id").to_string();
     let has_baseline = target.get("initialVariables").and_then(Value::as_array).is_some();
     let rows = diff_env_drift(target);
-    let mut col = div().flex().flex_col().gap(px(8.)).flex_1().min_w(px(0.)).scroll_y();
+    let mut col = div().flex().flex_col().gap(px(8.));
     let commit_id = env_id.clone();
     let restore_id = env_id;
-    col = col.child(div().flex().items_center().gap(px(8.))
+    col = col.child(div().flex().flex_shrink_0().items_center().gap(px(8.))
         .child(primary_button(cx, "env-drift-commit", cx.t("modals.env.driftCommit"), move || {
             Intent::EnvOp(json!({ "op": "commit-baseline", "envId": commit_id.clone() }))
         }))
         .child(button(cx, "env-drift-restore", cx.t("modals.env.driftRestore"), move || {
             Intent::EnvOp(json!({ "op": "restore-baseline", "envId": restore_id.clone() }))
         })));
-    col = col.child(hint_card(cx.t("modals.env.driftDesc"), &p));
+    col = col.child(hint_card(cx.t("modals.env.driftDesc"), &p).flex_shrink_0());
     if !has_baseline {
-        return col.child(empty_state("", &cx.t("modals.env.driftEmpty"), cx.mode));
+        return scroll_pane(col.child(empty_state("", &cx.t("modals.env.driftEmpty"), cx.mode)));
     }
     if rows.is_empty() {
-        return col.child(hint_card(cx.t("modals.env.driftNoChanges"), &p));
+        return scroll_pane(col.child(hint_card(cx.t("modals.env.driftNoChanges"), &p).flex_shrink_0()));
     }
     let border_soft = p.border.alpha(0.7);
-    let mut table = div().flex().flex_col().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface).overflow_hidden();
-    table = table.child(div().flex().items_center().bg(p.surface_muted).border_b_1().border_color(p.border)
+    let mut table = div().flex().flex_col().flex_shrink_0().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface).overflow_hidden();
+    table = table.child(div().flex().flex_shrink_0().items_center().bg(p.surface_muted).border_b_1().border_color(p.border)
         .text_size(px(10.5)).text_color(p.ink_faint).font_weight(FontWeight::MEDIUM)
         .child(div().w(px(160.)).py(px(5.)).pl(px(8.)).child("Key"))
         .child(div().flex_1().py(px(5.)).pl(px(8.)).child(cx.t("modals.env.driftInitial")))
         .child(div().flex_1().py(px(5.)).pl(px(8.)).child(cx.t("modals.env.driftCurrent")))
         .child(div().w(px(96.)).py(px(5.)).flex().justify_center().child(cx.t("modals.env.statusHeader"))));
     for row in &rows {
-        table = table.child(div().flex().items_center().border_b_1().border_color(border_soft)
+        table = table.child(div().flex().flex_shrink_0().items_center().border_b_1().border_color(border_soft)
             .child(div().w(px(160.)).h(px(32.)).pl(px(8.)).flex().items_center().child(raw_mono(&row.key, 11., p.ink)))
             .child(div().flex_1().h(px(32.)).pl(px(8.)).flex().items_center().border_l_1().border_color(border_soft)
                 .child(raw_mono(value_cell(row.initial_value.as_ref(), row.secret), 10.5, p.ink_soft)))
@@ -856,7 +898,7 @@ fn drift_view(cx: &Cx<'_>, target: &Value) -> Div {
                 .child(status_pill(cx, row.status))));
     }
     col = col.child(table);
-    col
+    scroll_pane(col)
 }
 
 fn delete_confirm(cx: &Cx<'_>) -> Option<Div> {
@@ -938,6 +980,64 @@ mod tests {
 
     fn row(id: &str, key: &str, value: &str, enabled: bool, secret: bool) -> Value {
         json!({ "id": id, "key": key, "value": value, "enabled": enabled, "secret": secret })
+    }
+
+    #[test]
+    fn secret_policy_distinguishes_private_shared_and_auto() {
+        assert_eq!(secret_policy(&row("p", "TOKEN", "x", true, true)), SecretPolicy::LocalOnly);
+        assert_eq!(secret_policy(&row("s", "TOKEN", "x", true, false)), SecretPolicy::Shared);
+        assert_eq!(
+            secret_policy(&json!({ "id": "a", "key": "BASE", "value": "x", "enabled": true })),
+            SecretPolicy::Auto
+        );
+    }
+
+    #[test]
+    fn kv_table_root_does_not_shrink_inside_scroll_column() {
+        use std::collections::HashMap;
+        use crate::state::{DetailTab, EditorTab, ResponseTab, SideView};
+        use crate::theme::ThemeMode;
+        use crate::ui::Cx;
+        use crate::workspace::WorkspaceSnapshot;
+        use gpui_kit::Styled;
+
+        let snap = WorkspaceSnapshot {
+            snapshot: json!({
+                "environments": [{
+                    "id": "e1", "name": "开发",
+                    "variables": [
+                        { "id": "v1", "key": "BASE", "value": "https://api.test", "enabled": true },
+                        { "id": "v2", "key": "TOKEN", "value": "secret", "enabled": true, "secret": true },
+                    ],
+                    "headers": [{ "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true, "secret": false }],
+                }],
+                "activeEnvironmentId": "e1",
+                "settings": {},
+            }),
+            ..Default::default()
+        };
+        let inputs = HashMap::new();
+        let textareas = HashMap::new();
+        let cx = Cx {
+            snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab: DetailTab::Debug,
+            editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+            show_console: false, stacked: false, dispatch: None,
+            inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None, window_width: 1440., window_height: 900.,
+            split_h: None, split_v: None,
+        };
+        let env = &snap.snapshot["environments"][0];
+        for (field, rows, is_header) in [
+            ("variables", arr(env, "variables"), false),
+            ("headers", arr(env, "headers"), true),
+        ] {
+            let mut table = kv_table(&cx, "e1", field, rows, is_header);
+            assert_eq!(
+                table.style().flex_shrink,
+                Some(0.0),
+                "{field} table root must keep its fixed row height instead of collapsing in the 452px modal",
+            );
+        }
     }
 
     #[test]

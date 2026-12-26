@@ -3898,7 +3898,6 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                                 "key": "",
                                 "value": "",
                                 "enabled": true,
-                                "secret": false,
                             }));
                             rows.len() - 1
                         }
@@ -3906,9 +3905,6 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                     rows[at][cell] = json!(value);
                     if !rows[at].get("enabled").is_some_and(Value::is_boolean) {
                         rows[at]["enabled"] = json!(true);
-                    }
-                    if !rows[at].get("secret").is_some_and(Value::is_boolean) {
-                        rows[at]["secret"] = json!(false);
                     }
                 }
                 true
@@ -3936,7 +3932,7 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                         row["enabled"] = json!(enabled);
                     } else {
                         // Toggling a placeholder promotes it as a disabled row.
-                        rows.push(json!({ "id": row_id, "key": "", "value": "", "enabled": enabled, "secret": false }));
+                        rows.push(json!({ "id": row_id, "key": "", "value": "", "enabled": enabled }));
                     }
                 }
             }
@@ -3953,8 +3949,36 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 && let Some(rows) = env.get_mut(field).and_then(Value::as_array_mut)
                 && let Some(row) = rows.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
             {
-                let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
-                row["secret"] = json!(next);
+                // Web checkbox toggles private (`secret: true`) vs unset (auto).
+                if row.get("secret").and_then(Value::as_bool) == Some(true) {
+                    if let Some(object) = row.as_object_mut() {
+                        object.remove("secret");
+                    }
+                } else {
+                    row["secret"] = json!(true);
+                }
+            }
+            recompute_preview(state);
+        }
+        "toggle-env-row-secret-policy" => {
+            let env_id = str_at("envId");
+            let env_id = if env_id.is_empty() { env_selected_id(state) } else { env_id };
+            let field = str_at("field");
+            let field = if field == "headers" { "headers" } else { "variables" };
+            let row_id = str_at("rowId");
+            if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut)
+                && let Some(env) = envs.iter_mut().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+                && let Some(rows) = env.get_mut(field).and_then(Value::as_array_mut)
+                && let Some(row) = rows.iter_mut().find(|row| row.get("id").and_then(Value::as_str) == Some(row_id.as_str()))
+            {
+                // Web policy text toggles explicit shared (`secret: false`) vs unset (auto).
+                if row.get("secret").and_then(Value::as_bool) == Some(false) {
+                    if let Some(object) = row.as_object_mut() {
+                        object.remove("secret");
+                    }
+                } else {
+                    row["secret"] = json!(false);
+                }
             }
             recompute_preview(state);
         }
@@ -4092,8 +4116,6 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                             row["value"] = json!(value);
                             if let Some(secret) = explicit_secret {
                                 row["secret"] = json!(secret);
-                            } else if !row.get("secret").is_some_and(Value::is_boolean) {
-                                row["secret"] = json!(false);
                             }
                             if row.get("id").and_then(Value::as_str).is_none() {
                                 row["id"] = json!(format!("var-{env_id}-{key}"));
@@ -4102,15 +4124,18 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                                 row["enabled"] = json!(true);
                             }
                         } else {
-                            // Same standard KeyValue row shape the Web
-                            // `privateValues.ts` helpers expect.
-                            rows.push(json!({
+                            // Web KeyValueTable rows omit `secret` until the
+                            // user marks them private or explicitly shared.
+                            let mut row = json!({
                                 "id": format!("var-{env_id}-{key}"),
                                 "key": key,
                                 "value": value,
                                 "enabled": true,
-                                "secret": explicit_secret.unwrap_or(false),
-                            }));
+                            });
+                            if let Some(secret) = explicit_secret {
+                                row["secret"] = json!(secret);
+                            }
+                            rows.push(row);
                         }
                     }
                 }
@@ -4153,14 +4178,17 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 let name = item.get("name").and_then(Value::as_str).unwrap_or("导入环境").to_string();
                 let clean_rows = |rows: Option<&Vec<Value>>| -> Vec<Value> {
                     rows.map(|rows| rows.iter().enumerate().map(|(row_index, row)| {
-                        json!({
+                        let mut clean = json!({
                             "id": row.get("id").and_then(Value::as_str).map(str::to_string)
                                 .unwrap_or_else(|| format!("{id}-row-{row_index}")),
                             "key": row.get("key").and_then(Value::as_str).unwrap_or(""),
                             "value": row.get("value").and_then(Value::as_str).unwrap_or(""),
                             "enabled": row.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                            "secret": row.get("secret").and_then(Value::as_bool).unwrap_or(false),
-                        })
+                        });
+                        if let Some(secret) = row.get("secret").and_then(Value::as_bool) {
+                            clean["secret"] = json!(secret);
+                        }
+                        clean
                     }).collect()).unwrap_or_default()
                 };
                 let mut env = json!({
@@ -12281,7 +12309,7 @@ mod modal_p0_remediation_tests {
         assert_eq!(rows[2]["id"], placeholder);
         assert_eq!(rows[2]["key"], "NEW_KEY");
         assert_eq!(rows[2]["enabled"], true);
-        assert_eq!(rows[2]["secret"], false);
+        assert!(rows[2].get("secret").is_none(), "new rows start on Auto via absent secret");
         state = smol::block_on(apply(2, state, Intent::EnvOp(json!({
             "op": "env-row-field", "envId": "e1", "field": "variables",
             "rowId": placeholder, "cell": "value", "value": "v",
@@ -12309,6 +12337,46 @@ mod modal_p0_remediation_tests {
             "rowId": header_placeholder, "cell": "key", "value": "X-New",
         }))));
         assert_eq!(state.snapshot["environments"][0]["headers"][1]["key"], "X-New");
+    }
+
+    #[test]
+    fn env_row_secret_policy_toggles_private_auto_and_shared() {
+        let mut state = env_state();
+        let secret_of = |state: &WorkspaceSnapshot, field: &str, row_id: &str| -> Value {
+            state.snapshot["environments"][0][field]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == row_id))
+                .and_then(|row| row.get("secret"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+
+        // `env_state` rows carry explicit secret:false (Shared). Policy text
+        // click removes the flag -> Auto, then adds false again -> Shared.
+        assert_eq!(secret_of(&state, "variables", "v1"), json!(false));
+        state = smol::block_on(apply(1, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-secret-policy", "envId": "e1", "field": "variables", "rowId": "v1",
+        }))));
+        assert!(secret_of(&state, "variables", "v1").is_null(), "shared policy toggles back to Auto (unset)");
+        state = smol::block_on(apply(2, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-secret-policy", "envId": "e1", "field": "variables", "rowId": "v1",
+        }))));
+        assert_eq!(secret_of(&state, "variables", "v1"), json!(false), "Auto toggles to explicit Shared");
+
+        // Checkbox toggles Local only (true) vs Auto (unset), leaving explicit
+        // Shared on headers reachable through the same policy click.
+        state = smol::block_on(apply(3, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-secret", "envId": "e1", "field": "variables", "rowId": "v1",
+        }))));
+        assert_eq!(secret_of(&state, "variables", "v1"), json!(true));
+        state = smol::block_on(apply(4, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-secret", "envId": "e1", "field": "variables", "rowId": "v1",
+        }))));
+        assert!(secret_of(&state, "variables", "v1").is_null(), "unchecking private returns to Auto, not Shared");
+        state = smol::block_on(apply(5, state, Intent::EnvOp(json!({
+            "op": "toggle-env-row-secret-policy", "envId": "e1", "field": "headers", "rowId": "h1",
+        }))));
+        assert!(secret_of(&state, "headers", "h1").is_null(), "global header policy follows the same tri-state");
     }
 
     #[test]
