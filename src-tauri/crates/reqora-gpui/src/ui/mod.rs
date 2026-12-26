@@ -28,6 +28,8 @@ use self::widgets::icon;
 pub mod context_menu;
 pub mod detail;
 pub mod editor;
+pub mod env_manager;
+pub mod import_export;
 pub mod modals;
 pub mod protocols;
 pub mod response;
@@ -115,6 +117,7 @@ enum InputBinding {
     Search,
     Find,
     EnvVar { env_id: String, key: String, secret: bool },
+    EnvRow { env_id: String, field: String, row_id: String, cell: String },
     ModelField { id: String, field: String },
     DocField { id: String, field: String },
     Setting(String),
@@ -136,6 +139,10 @@ impl InputBinding {
             Self::Find => Intent::SetFindQuery(value),
             Self::EnvVar { env_id, key, secret } => Intent::EnvOp(json!({
                 "op": "update-var", "envId": env_id, "key": key, "value": value, "secret": secret,
+            })),
+            Self::EnvRow { env_id, field, row_id, cell } => Intent::EnvOp(json!({
+                "op": "env-row-field", "envId": env_id, "field": field,
+                "rowId": row_id, "cell": cell, "value": value,
             })),
             Self::ModelField { id, field } => {
                 let mut payload = json!({ "op": "update", "id": id });
@@ -186,6 +193,18 @@ fn string_at(root: &Value, path: &str) -> String {
 fn placeholder_for(id: &str) -> String {
     if id == "url" { return "https://api.example.com/users/:id 或 {{baseUrl}}/users/{id} · 输入 {{ 选择变量".into(); }
     if id == "draft.name" { return "接口名称".into(); }
+    if id == "modal:env.name" { return "环境名称".into(); }
+    if id == "modal:import.newCollection" { return "新集合名称（留空则自动命名）".into(); }
+    if id == "modal:import.newFolder" { return "例如：用户模块/登录".into(); }
+    if id == "modal:export.password" { return "加密文档站密码".into(); }
+    if let Some(rest) = id.strip_prefix("envv:") {
+        if rest.ends_with(":key") { return "变量名，如 baseUrl".into(); }
+        if rest.ends_with(":value") { return "变量值".into(); }
+    }
+    if let Some(rest) = id.strip_prefix("envh:") {
+        if rest.ends_with(":key") { return "Header 名，如 X-Tenant-Id".into(); }
+        if rest.ends_with(":value") { return "Header 值，支持 {{变量}}".into(); }
+    }
     if let Some(rest) = id.strip_prefix("query:") {
         if rest.ends_with(":key") { return "参数名".into(); }
         if rest.ends_with(":value") { return "参数值（支持 {{变量}}）".into(); }
@@ -264,7 +283,8 @@ fn placeholder_for(id: &str) -> String {
 
 const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("env.newName", ""), ("env.renameName", ""), ("env.var.key", ""), ("env.var.value", ""),
-    ("env.import.text", ""), ("import.text", ""), ("curl.text", ""), ("bulk.text", ""),
+    ("env.name", ""), ("env.import.text", ""), ("import.text", ""), ("curl.text", ""), ("bulk.text", ""),
+    ("import.newCollection", ""), ("import.newFolder", ""), ("export.password", ""),
     ("collection.create.name", ""), ("collection.rename.id", ""), ("collection.rename.name", ""),
     ("collection.folder.id", ""), ("collection.folder.name", ""), ("settings.search", ""),
     ("collection.delete.id", ""), ("collection.delete.name", ""),
@@ -384,6 +404,26 @@ fn input_binding_for(id: &str) -> InputBinding {
                 InputBinding::Modal(key.to_string())
             } else if let Some(key) = id.strip_prefix("setting:") {
                 InputBinding::Setting(key.to_string())
+            } else if let Some(rest) = id.strip_prefix("envv:")
+                && let Some((env_id, tail)) = rest.split_once(':')
+                && let Some((row_id, cell)) = tail.rsplit_once(':')
+            {
+                InputBinding::EnvRow {
+                    env_id: env_id.to_string(),
+                    field: "variables".into(),
+                    row_id: row_id.to_string(),
+                    cell: cell.to_string(),
+                }
+            } else if let Some(rest) = id.strip_prefix("envh:")
+                && let Some((env_id, tail)) = rest.split_once(':')
+                && let Some((row_id, cell)) = tail.rsplit_once(':')
+            {
+                InputBinding::EnvRow {
+                    env_id: env_id.to_string(),
+                    field: "headers".into(),
+                    row_id: row_id.to_string(),
+                    cell: cell.to_string(),
+                }
             } else if let Some(rest) = id.strip_prefix("env:")
                 && let Some((env_id, key)) = rest.split_once(':')
             {
@@ -517,6 +557,55 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                 push(id, value, false, !secret, InputBinding::EnvVar {
                     env_id: env_id.clone(), key, secret,
                 });
+            }
+        }
+    }
+    // Environment management modal: KV table row inputs (variables + global
+    // headers) for the currently selected environment, including one trailing
+    // placeholder row per table (Web KeyValueTable semantics).
+    if let Some(envs) = snap.snapshot.get("environments").and_then(Value::as_array) {
+        let selected = snap.modal_fields.get("env.selected").cloned().unwrap_or_default();
+        let active = snap.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string();
+        let chosen = if !selected.is_empty() && envs.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(selected.as_str())) {
+            Some(selected)
+        } else if !active.is_empty() && envs.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(active.as_str())) {
+            Some(active)
+        } else {
+            envs.first().and_then(|env| env.get("id")).and_then(Value::as_str).map(str::to_string)
+        };
+        if let Some(env_id) = chosen
+            && let Some(env) = envs.iter().find(|env| env.get("id").and_then(Value::as_str) == Some(env_id.as_str()))
+        {
+            for (field, prefix) in [("variables", "envv"), ("headers", "envh")] {
+                let rows = env.get(field).and_then(Value::as_array).cloned().unwrap_or_default();
+                for row in &rows {
+                    let Some(row_id) = row.get("id").and_then(Value::as_str) else { continue; };
+                    if row_id.is_empty() { continue; }
+                    let secret = row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                    for cell in ["key", "value"] {
+                        let id = if prefix == "envv" {
+                            env_manager::env_row_value_input(&env_id, row_id, cell)
+                        } else {
+                            env_manager::env_header_input(&env_id, row_id, cell)
+                        };
+                        let raw = string_at(row, cell);
+                        let (value, sync) = if cell == "value" && secret { (String::new(), false) } else { (raw, true) };
+                        push(id, value, false, sync, InputBinding::EnvRow {
+                            env_id: env_id.clone(), field: field.into(), row_id: row_id.to_string(), cell: cell.into(),
+                        });
+                    }
+                }
+                let placeholder_id = crate::workspace::placeholder_row_id(&rows);
+                for cell in ["key", "value"] {
+                    let id = if prefix == "envv" {
+                        env_manager::env_row_value_input(&env_id, &placeholder_id, cell)
+                    } else {
+                        env_manager::env_header_input(&env_id, &placeholder_id, cell)
+                    };
+                    push(id, String::new(), false, true, InputBinding::EnvRow {
+                        env_id: env_id.clone(), field: field.into(), row_id: placeholder_id.clone(), cell: cell.into(),
+                    });
+                }
             }
         }
     }
@@ -959,6 +1048,40 @@ fn console_time(ms: u64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
 }
 
+thread_local! {
+    static CONSOLE_SCROLL: std::cell::RefCell<Option<gpui_kit::ScrollHandle>> = const { std::cell::RefCell::new(None) };
+    static CONSOLE_LOG_MARK: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// Console log viewport with autoscroll-to-bottom. A single tracked
+/// `ScrollHandle` is kept per UI thread so toggling autoscroll / appending new
+/// log lines scrolls the next frame to the newest entry.
+fn console_scroll(body: Div, autoscroll: bool, visible_count: usize) -> impl gpui_kit::IntoElement {
+    let handle = CONSOLE_SCROLL.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        slot.get_or_insert_with(gpui_kit::ScrollHandle::new).clone()
+    });
+    if autoscroll {
+        let changed = CONSOLE_LOG_MARK.with(|mark| {
+            let previous = mark.get();
+            let next = visible_count;
+            if previous != next {
+                mark.set(next);
+                true
+            } else {
+                false
+            }
+        });
+        if changed {
+            handle.scroll_to_bottom();
+        }
+    } else {
+        CONSOLE_LOG_MARK.with(|mark| mark.set(visible_count));
+    }
+    div().flex_1().min_h(px(0.)).id("console-log-scroll")
+        .overflow_y_scroll().track_scroll(&handle).child(body)
+}
+
 pub fn console(cx: &Cx<'_>) -> Div {
     if !cx.show_console { return div(); }
     let p = palette(cx.mode);
@@ -973,7 +1096,8 @@ pub fn console(cx: &Cx<'_>) -> Div {
     if indices.is_empty() {
         body = body.child(widgets::label(empty, 10.5, p.ink_faint).px(px(12.)).py(px(3.)));
     } else {
-        for i in indices.iter().rev().take(200) {
+        let skip = indices.len().saturating_sub(200);
+        for i in indices.iter().skip(skip) {
             let line = cx.snap.logs[*i].clone();
             let src = sources.get(*i).map(String::as_str).unwrap_or("http");
             let src_label = cx.t(&format!("response.console.source.{src}"));
@@ -1004,7 +1128,7 @@ pub fn console(cx: &Cx<'_>) -> Div {
             .text_size(px(10.))
             .text_color(if active { p.brand[6] } else { p.ink_faint })
             .bg(if active { p.brand[0] } else { p.surface.alpha(0.) })
-            .child(widgets::label(label_key, 10., if active { p.brand[6] } else { p.ink_faint }));
+            .child(widgets::label(cx.t(label_key), 10., if active { p.brand[6] } else { p.ink_faint }));
         head = head.child(widgets::clickable(cx, chip, move || Intent::ConsoleFilter(key_static.into())));
     }
     let autoscroll = cx.snap.console_autoscroll;
@@ -1013,7 +1137,7 @@ pub fn console(cx: &Cx<'_>) -> Div {
             .child(icon(if autoscroll { IconName::SquareCheck } else { IconName::Square }, 10., p.brand[6]))
             .child(widgets::label(cx.t("response.console.autoScroll"), 10., p.ink_faint)),
         move || Intent::ConsoleAutoscroll(!autoscroll));
-    let icon_action = |id: &'static str, name: IconName, tip: &'static str, intent: Intent| {
+    let icon_action = |id: &'static str, name: IconName, tip: String, intent: Intent| {
         widgets::icon_button(cx, id, name, 24., 12., false, Some(tip.into()), move || intent.clone())
     };
     div().h(px(200.)).flex_shrink_0().flex().flex_col()
@@ -1021,10 +1145,10 @@ pub fn console(cx: &Cx<'_>) -> Div {
         .child(head
             .child(div().ml_auto().flex().items_center().gap(px(4.))
                 .child(auto_check)
-                .child(icon_action("console-clear", IconName::Trash, "response.console.clear", Intent::ClearConsole))
-                .child(icon_action("console-collapse", IconName::ChevronDown, "response.console.collapse", Intent::ToggleConsole))
-                .child(icon_action("console-close", IconName::X, "response.console.close", Intent::ToggleConsole))))
-        .child(widgets::styled_scroll(body, gpui_kit::component::scroll::ScrollbarAxis::Vertical))
+                .child(icon_action("console-clear", IconName::Trash, cx.t("response.console.clear"), Intent::ClearConsole))
+                .child(icon_action("console-collapse", IconName::ChevronDown, cx.t("response.console.collapse"), Intent::ToggleConsole))
+                .child(icon_action("console-close", IconName::X, cx.t("response.console.close"), Intent::ToggleConsole))))
+        .child(console_scroll(body, autoscroll && !indices.is_empty(), indices.len()))
 }
 
 pub const STATUS_SYNC_LABEL: &str = "同步 本机模式";
@@ -1168,7 +1292,7 @@ pub struct AppView {
 fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
     let draft_id = snap.draft.get("id").and_then(Value::as_str).unwrap_or_default();
     format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         snap.active_tab.as_deref().unwrap_or_default(),
         draft_id,
         snap.modal,
@@ -1178,6 +1302,8 @@ fn input_sync_context(snap: &WorkspaceSnapshot) -> String {
         snap.editor_tab,
         snap.renaming_tab.as_deref().unwrap_or_default(),
         snap.lang,
+        snap.modal_fields.get("env.selected").map(String::as_str).unwrap_or_default(),
+        snap.modal_fields.get("env.view").map(String::as_str).unwrap_or_default(),
     )
 }
 
@@ -2239,6 +2365,110 @@ mod visual_view_tests {
                 let _ = modals::modal_overlay(&cx);
             }
         }
+    }
+
+    #[test]
+    fn environment_and_import_export_modal_states_construct_in_both_languages() {
+        use crate::transfer::ImportPreview;
+        let mut snap = rich_snapshot();
+        snap.snapshot["environments"] = json!([
+            {
+                "id": "e1", "name": "开发",
+                "variables": [
+                    { "id": "v1", "key": "BASE", "value": "https://api.test", "enabled": true, "secret": false },
+                    { "id": "v2", "key": "TOKEN", "value": "secret", "enabled": true, "secret": true }
+                ],
+                "headers": [{ "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true, "secret": false }],
+                "initialVariables": [{ "id": "i1", "key": "BASE", "value": "https://old.test", "enabled": true, "secret": false }]
+            },
+            {
+                "id": "e2", "name": "生产",
+                "variables": [{ "id": "v3", "key": "BASE", "value": "https://prod.test", "enabled": true, "secret": false }],
+                "headers": [{ "id": "h2", "key": "X-Env", "value": "prod", "enabled": true, "secret": false }]
+            }
+        ]);
+        snap.snapshot["activeEnvironmentId"] = json!("e1");
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let render = |snap: &WorkspaceSnapshot, mode: ThemeMode, lang: Lang| {
+            crate::i18n::set_lang(lang);
+            widgets::reset_label_ids();
+            let cx = Cx {
+                snap, mode, view: SideView::Apis, detail_tab: DetailTab::Debug,
+                editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+                show_console: false, stacked: false, dispatch: None,
+                inputs: &inputs, textareas: &textareas, var_menu: None, context_menu: None,
+                window_width: 1280., window_height: 820., split_h: None, split_v: None,
+            };
+            let _ = modals::modal_overlay(&cx);
+        };
+        for lang in [Lang::Zh, Lang::En] {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                snap.modal = "environment".into();
+                snap.modal_fields.insert("env.selected".into(), "e1".into());
+                snap.modal_fields.insert("env.name".into(), "开发".into());
+                for view in ["edit", "compare", "drift"] {
+                    snap.modal_fields.insert("env.view".into(), view.into());
+                    if view == "compare" {
+                        snap.modal_fields.insert("env.compareSource".into(), "e2".into());
+                        snap.modal_fields.insert("env.merge.vars".into(), json!(["BASE"]).to_string());
+                        snap.modal_fields.insert("env.merge.headers".into(), json!(["x-env"]).to_string());
+                        snap.modal_fields.insert("env.overwrite".into(), "1".into());
+                        snap.modal_fields.insert("env.mergedCount".into(), "2".into());
+                        snap.modal_fields.insert("env.mergedSource".into(), "生产".into());
+                        snap.modal_fields.insert("env.mergedTarget".into(), "开发".into());
+                    }
+                    render(&snap, mode, lang);
+                }
+                snap.modal_fields.insert("env.pendingDelete".into(), "e2".into());
+                snap.modal_fields.insert("env.view".into(), "edit".into());
+                render(&snap, mode, lang);
+                snap.modal_fields.remove("env.pendingDelete");
+
+                snap.modal = "import-export".into();
+                snap.modal_fields.insert("ie.mode".into(), "import".into());
+                snap.modal_fields.insert("import.targetCollection".into(), "c1".into());
+                snap.modal_fields.insert("import.folderChoice".into(), crate::transfer::NEW_FOLDER.into());
+                snap.modal_fields.insert("import.newFolder".into(), "".into());
+                let preview = ImportPreview {
+                    format: "curl".into(),
+                    collection_names: vec!["cURL 导入".into()],
+                    request_count: 1,
+                    environment_names: vec!["开发".into()],
+                    model_names: vec!["模型".into()],
+                    variable_names: vec!["BASE".into()],
+                    warnings: vec!["warning".into()],
+                    error: None,
+                };
+                snap.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap());
+                snap.modal_fields.insert("import.pendingName".into(), "粘贴的 cURL 命令".into());
+                snap.modal_fields.insert("import.message".into(), "解析失败".into());
+                snap.modal_fields.insert("import.messageKind".into(), "error".into());
+                render(&snap, mode, lang);
+                let broken = ImportPreview { format: "postman".into(), error: Some("bad json".into()), ..Default::default() };
+                snap.modal_fields.insert("import.preview".into(), serde_json::to_string(&broken).unwrap());
+                render(&snap, mode, lang);
+                snap.modal_fields.insert("import.targetCollection".into(), crate::transfer::NEW_COLLECTION.into());
+                snap.modal_fields.insert("import.folderChoice".into(), crate::transfer::KEEP_FOLDER.into());
+                snap.modal_fields.remove("import.preview");
+                render(&snap, mode, lang);
+
+                snap.modal_fields.insert("ie.mode".into(), "export".into());
+                for spec in crate::transfer::EXPORT_FORMATS {
+                    snap.modal_fields.insert("export.family".into(), spec.family.id().into());
+                    snap.modal_fields.insert("export.format".into(), spec.id.into());
+                    if spec.encrypted {
+                        snap.modal_fields.insert("export.password".into(), "pass".into());
+                    } else {
+                        snap.modal_fields.remove("export.password");
+                    }
+                    render(&snap, mode, lang);
+                }
+                snap.modal_fields.insert("export.error".into(), "导出失败".into());
+                render(&snap, mode, lang);
+            }
+        }
+        crate::i18n::set_lang(Lang::Zh);
     }
 
     #[test]

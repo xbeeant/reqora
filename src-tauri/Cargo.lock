@@ -7304,12 +7304,14 @@ dependencies = [
 name = "reqora-gpui"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "gpui-kit",
  "regex",
  "reqora",
  "reqora-core",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "smol",

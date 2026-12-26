@@ -13,6 +13,8 @@ tokio = { workspace = true }
 smol = "2"
 regex = "1"
 rfd = "0.15"
+base64 = { workspace = true }
+ring = { workspace = true }
 reqora = { path = "../.." }
 tauri = { version = "2", features = [] }
 

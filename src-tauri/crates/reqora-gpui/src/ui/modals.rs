@@ -136,130 +136,6 @@ fn search_body(cx: &Cx<'_>) -> Div {
         .child(div().h(px(300.)).scroll_y().child(results))
 }
 
-fn environment_body(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let envs = cx.snap.snapshot.get("environments").and_then(Value::as_array).cloned().unwrap_or_default();
-    let active_id = cx.snap.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut col = div().flex().flex_col().gap(px(6.));
-    let new_name = m(cx, "env.newName");
-    let rename_name = m(cx, "env.renameName");
-    col = col.child(div().flex().items_center().gap(px(6.))
-        .child(div().w(px(160.)).child(field(cx, "modal:env.newName", "新环境名称")))
-        .child(button(cx, "env-create", "新建环境", move || Intent::EnvOp(json!({
-            "op": "create", "name": new_name.clone(),
-        }))))
-        .child(div().w(px(160.)).child(field(cx, "modal:env.renameName", "重命名当前环境")))
-        .child(button(cx, "env-rename", "重命名", {
-            let id = active_id.clone();
-            move || Intent::EnvOp(json!({ "op": "rename", "id": id.clone(), "name": rename_name.clone() }))
-        })));
-    if envs.is_empty() {
-        col = col.child(empty_state("暂无环境", "创建环境后添加变量；值可用 {{变量}} 在 URL/Header/Body 中引用", cx.mode));
-    }
-    let list = div().flex().flex_col().gap(px(5.)).max_h(px(250.)).scroll_y();
-    for env in &envs {
-        let id = env.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-        let name = env.get("name").and_then(Value::as_str).unwrap_or("环境").to_string();
-        let active = id == active_id;
-        let switch_id = id.clone();
-        let del_id = id.clone();
-        let head = div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.))
-            .bg(if active { p.brand[0] } else { p.surface_muted })
-            .child(clickable(cx, div().flex().items_center().gap(px(6.))
-                .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
-                .child(raw_label(name, 11., p.ink)), move || {
-                    let id = switch_id.clone();
-                    Intent::EnvOp(json!({ "op": "select", "id": id }))
-                }))
-            .child(div().ml_auto().flex().items_center().gap(px(4.))
-                .child(button(cx, format!("env-del-{id}"), "删除", move || Intent::EnvOp(json!({
-                    "op": "delete", "id": del_id.clone(),
-                })))));
-        col = col.child(head);
-        if active {
-            let vars = env.get("variables").and_then(Value::as_array).cloned().unwrap_or_default();
-            let mut rows = div().flex().flex_col().gap(px(3.));
-            for var in &vars {
-                let key = var.get("key").and_then(Value::as_str).unwrap_or_default().to_string();
-                let secret = var.get("secret").and_then(Value::as_bool).unwrap_or(false);
-                let display = if secret { "••••••••（私密）".to_string() } else { var.get("value").and_then(Value::as_str).unwrap_or("").to_string() };
-                let env_id = id.clone();
-                let k_toggle = key.clone();
-                let k_del = key.clone();
-                let env_toggle = env_id.clone();
-                let env_del = env_id.clone();
-                let input_id = format!("env:{env_id}:{key}");
-                rows = rows.child(div().flex().items_center().gap(px(6.)).pl(px(12.)).py(px(2.))
-                    .child(div().w(px(120.)).child(raw_mono(key, 10.5, p.code_ink)))
-                    .child(div().flex_1().min_w(px(0.)).child(field(cx, &input_id, if secret { "输入新值更新私密变量" } else { "变量值" })))
-                    .child(raw_label(display, 9.5, p.ink_faint))
-                    .child(clickable(cx, div().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(p.surface)
-                        .child(label(if secret { "取消私密" } else { "设为私密" }, 9.5, p.ink_soft)), move || {
-                            Intent::EnvOp(json!({ "op": "toggle-secret", "envId": env_toggle.clone(), "key": k_toggle.clone() }))
-                        }))
-                    .child(clickable(cx, div().px(px(5.)).child(icon(IconName::X, 12., p.ink_faint)), move || {
-                        Intent::EnvOp(json!({ "op": "delete-var", "envId": env_del.clone(), "key": k_del.clone() }))
-                    })));
-            }
-            let add_key = m(cx, "env.var.key");
-            let add_val = m(cx, "env.var.value");
-            let secret_key = m(cx, "env.var.key");
-            let secret_val = m(cx, "env.var.value");
-            let add_env = id.clone();
-            let secret_env = id;
-            rows = rows.child(div().flex().items_center().gap(px(6.)).pl(px(12.)).pt(px(3.))
-                .child(div().w(px(120.)).child(field(cx, "modal:env.var.key", "变量名")))
-                .child(div().w(px(150.)).child(field(cx, "modal:env.var.value", "变量值")))
-                .child(button(cx, "env-add-var", "添加变量", move || Intent::EnvOp(json!({
-                    "op": "add-var", "envId": add_env.clone(), "key": add_key.clone(), "value": add_val.clone(), "secret": false,
-                }))))
-                .child(button(cx, "env-add-secret-var", "设为私密并添加", move || Intent::EnvOp(json!({
-                    "op": "add-var", "envId": secret_env.clone(), "key": secret_key.clone(), "value": secret_val.clone(), "secret": true,
-                })))));
-            col = col.child(rows);
-        }
-    }
-    col = col.child(div().flex().items_center().gap(px(6.))
-        .child(button(cx, "env-export", "导出环境", || Intent::EnvOp(json!({ "op": "export" }))))
-        .child(label("私密变量仅本机保险库加密保存；导出不包含私密值。", 9.5, p.ink_faint)));
-    let import_text = m(cx, "env.import.text");
-    col = col.child(div().flex().flex_col().gap(px(4.))
-        .child(modal_field(cx, "env.import.text", "导入环境 JSON", "粘贴 environments 数组或含 environments 的对象", Some(80.)))
-        .child(button(cx, "env-import", "导入", move || Intent::EnvOp(json!({
-            "op": "import", "text": import_text.clone(),
-        })))));
-    div().flex().flex_col().gap(px(6.))
-        .child(list)
-        .child(col)
-}
-
-fn import_export_body(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let text = m(cx, "import.text");
-    let export = cx.snap.export_text.clone();
-    let export_for_save = if export.is_empty() { m(cx, "exportText") } else { export };
-    div().flex().flex_col().gap(px(6.))
-        .child(modal_field(cx, "import.text", "导入内容", "粘贴 Postman / OpenAPI JSON 或 cURL 命令", Some(110.)))
-        .child(div().flex().items_center().gap(px(6.)).flex_wrap()
-            .child(button(cx, "import-curl", "导入 cURL（追加到 imports）", {
-                let text = text.clone();
-                move || Intent::ImportText("curl".into(), text.clone())
-            }))
-            .child(button(cx, "import-json", "导入 Postman / OpenAPI JSON", move || {
-                Intent::ImportText("json".into(), text.clone())
-            }))
-            .child(button(cx, "export-json", "导出工作区 JSON", || Intent::ExportSnapshot))
-            .child(button(cx, "export-save-file", "保存导出到 exports/", {
-                let content = m(cx, "exportText");
-                move || Intent::SaveExport("workspace-export.json".into(), content.clone())
-            }))
-            .child(button(cx, "open-curl-current", "从 cURL 导入当前请求", || Intent::OpenModal("curl-current".into()))))
-        .child(label(format!("导出预览 · {} 字符", export_for_save.chars().count()), 9.5, p.ink_faint))
-        .child(div().h(px(180.)).scroll_y().rounded(px(6.)).border_1().border_color(p.border)
-            .bg(p.code_bg).p(px(8.))
-            .child(if export_for_save.is_empty() { label("点击「导出工作区 JSON」生成脱敏快照", 10., p.code_ink) } else { raw_mono(export_for_save.chars().take(8000).collect::<String>(), 10., p.code_ink) }))
-}
-
 fn about_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let runtime = cx.snap.runtime.clone();
@@ -1478,9 +1354,9 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     let p = palette(cx.mode);
     let (title, hint, width, body): (&str, &str, f32, Div) = match key.as_str() {
         "search" => ("全局搜索", "搜索集合、接口、用例、场景与文档", 620., search_body(cx)),
-        "environment" => ("环境变量", "管理变量与私密标记（私密值仅本机加密保存，永不出现在导出）", 700., environment_body(cx)),
+        "environment" => ("", "", 900., super::env_manager::body(cx)),
         "settings" => ("设置中心", "请求、上限、AI、脚本、数据库、项目、运行时、协作、组织、管理与危险操作", 820., settings::settings_body(cx)),
-        "import-export" => ("导入 / 导出", "支持 cURL、Postman Collection 与 OpenAPI JSON；导出前脱敏", 680., import_export_body(cx)),
+        "import-export" => ("", "", 880., super::import_export::body(cx)),
         "curl-current" => ("从 cURL 导入当前请求", "解析 cURL 命令并写入当前编辑器（不执行任何 shell）", 640., {
             let text = m(cx, "curl.text");
             div().flex().flex_col().gap(px(6.))
@@ -1554,6 +1430,25 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "project-switcher" => ("项目切换", "本机项目目录隔离，切换会重新加载工作区", 600., project_switcher_body(cx)),
         other => ("操作", "请确认", 520., generic_confirm_body(cx, other, "该对话框当前没有可用操作。")),
     };
+    let title = if title.is_empty() && key == "environment" {
+        cx.t("modals.env.title")
+    } else if title.is_empty() && key == "import-export" {
+        cx.t("modals.importExport.title")
+    } else {
+        title.to_string()
+    };
+    let hint = if hint.is_empty() && key == "environment" {
+        cx.t("modals.env.description")
+    } else if hint.is_empty() && key == "import-export" {
+        cx.t("modals.importExport.description")
+    } else {
+        hint.to_string()
+    };
+    let footer = match key.as_str() {
+        "environment" => Some(super::env_manager::footer(cx)),
+        "import-export" => super::import_export::footer(cx),
+        _ => None,
+    };
     let close_tip: gpui_kit::SharedString = crate::i18n::localize_text("关闭").into();
     let close = super::widgets::icon_button(
         cx, "modal-close", gpui_kit::assets::IconName::X, 28., 16., false, Some(close_tip),
@@ -1579,9 +1474,12 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
             .child(div().flex().items_center().gap(px(8.))
                 .child(super::widgets::text(title, 14., p.ink, gpui_kit::FontWeight::SEMIBOLD))
                 .child(div().ml_auto().child(close)))
-            .child(label(hint.to_string(), 10.5, p.ink_faint))
+            .child(label(hint, 10.5, p.ink_faint))
             .child(div().h(px(1.)).bg(p.border))
             .child(div().flex_1().min_h(px(0.)).child(body))
+            .when_some(footer, |el, footer| el
+                .child(div().h(px(1.)).bg(p.border))
+                .child(footer))
         ),
         "reqora-modal",
     )
