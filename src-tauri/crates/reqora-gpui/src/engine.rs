@@ -333,6 +333,38 @@ pub fn rename_project(id: &str, name: &str) -> Result<Value, String> {
     Ok(projects_state())
 }
 
+/// Move the shared data root (or restore the default `~/.reqora`) and point
+/// the live workspace store at the copied active project, matching Web
+/// `set_data_root`.
+pub fn set_data_root(root: Option<String>) -> Result<Value, String> {
+    let rt = runtime()?;
+    let store = rt.store.write().map_err(|_| "工作区存储锁不可用".to_string())?;
+    let path = rt
+        .registry
+        .set_data_root(root, |target| store.copy_to(target))
+        .map_err(|error| safe_message(&error))?;
+    store.set_dir(path).map_err(|error| safe_message(&error))?;
+    Ok(projects_state())
+}
+
+/// Reset the active workspace back to the seeded default snapshot.
+pub fn reset_workspace() -> Result<Value, String> {
+    let rt = runtime()?;
+    let store = rt.store.write().map_err(|_| "工作区存储锁不可用".to_string())?;
+    store.reset().map_err(|error| safe_message(&error))
+}
+
+/// Open an http(s) URL with the OS default handler after strict scheme
+/// validation (same boundary as Tauri `open_url`).
+pub fn open_url(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url.trim())
+        .map_err(|_| "外部链接不是合法的 URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("只允许打开 http(s) 外部链接".into());
+    }
+    open::that(parsed.as_str()).map_err(|error| format!("打开外部链接失败: {error}"))
+}
+
 fn switch_runtime_store(rt: &Runtime) -> Result<(), String> {
     let store = build_store(&rt.config, &rt.registry, &rt.data_dir)?;
     let mut guard = rt.store.write().map_err(|_| "工作区存储锁不可用".to_string())?;
@@ -1515,8 +1547,11 @@ pub fn runtime_config() -> Value {
         "maxWorkspaceBytes": r.config.max_workspace_bytes,
         "inlineBodyBytes": r.config.inline_body_bytes,
         "maxBodySpoolBytes": r.config.max_body_spool_bytes,
+        "status": "ready",
         "logLevel": format!("{:?}", r.config.log_level),
         "dataDirectory": r.registry.project_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+        "workspacePath": r.registry.project_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+        "dataRoot": r.registry.info().map(|info| info.data_root).unwrap_or_default(),
         "version": env!("CARGO_PKG_VERSION"),
         "updateManifestConfigured": r.config.update_manifest_url.is_some(),
         "updateVerifyTls": r.config.update_verify_tls,

@@ -7306,9 +7306,11 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "gpui-kit",
+ "open",
  "regex",
  "reqora",
  "reqora-core",
+ "reqwest 0.12.28",
  "rfd",
  "serde",
  "serde_json",

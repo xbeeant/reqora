@@ -284,13 +284,18 @@ fn trash_body(cx: &Cx<'_>) -> Div {
     let trash = cx.snap.snapshot.get("trash").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut col = div().flex().flex_col().gap(px(4.));
     if trash.is_empty() {
-        return col.child(empty_state("回收站为空", "删除的接口/用例/场景会保留在此，可还原或永久删除", cx.mode));
+        return col.child(empty_state(&cx.t("modals.trash.empty"), &cx.t("modals.trash.description"), cx.mode));
     }
     let mut list = div().flex().flex_col().gap(px(3.)).max_h(px(300.)).scroll_y();
     for item in &trash {
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         let name = item.get("name").and_then(Value::as_str).unwrap_or("已删除项").to_string();
-        let kind = item.get("payload").and_then(|p| p.get("kind")).and_then(Value::as_str).unwrap_or("item").to_string();
+        let kind = match item.get("payload").and_then(|p| p.get("kind")).and_then(Value::as_str).unwrap_or("item") {
+            "request" => cx.t("modals.trash.type.request"),
+            "case" => cx.t("modals.trash.type.case"),
+            "scenario" => cx.t("modals.trash.type.scenario"),
+            other => other.to_string(),
+        };
         let r_id = id.clone();
         let d_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
@@ -303,10 +308,14 @@ fn trash_body(cx: &Cx<'_>) -> Div {
                 "op": "delete", "id": d_id.clone(),
             })))));
     }
+    let count_label = match crate::i18n::get_lang() {
+        crate::i18n::Lang::En => format!("{} items", trash.len()),
+        crate::i18n::Lang::Zh => format!("共 {} 项", trash.len()),
+    };
     col = col.child(list)
         .child(div().flex().items_center().gap(px(6.))
-            .child(label(format!("共 {} 项", trash.len()), 10., p.ink_faint))
-            .child(div().ml_auto().child(danger_button(cx, "trash-purge-all", "清空回收站", || {
+            .child(label(count_label, 10., p.ink_faint))
+            .child(div().ml_auto().child(danger_button(cx, "trash-purge-all", cx.t("modals.trash.emptyAll"), || {
                 Intent::OpenModal("confirm-danger-purge-trash".into())
             }))));
     col
@@ -1432,6 +1441,18 @@ fn confirm_close_tab_body(cx: &Cx<'_>) -> Div {
             .child(primary_button(cx, "close-tab-save", "保存并关闭", move || Intent::SaveAndCloseTab(save_id.clone()))))
 }
 
+fn confirm_reset_workspace_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    div().flex().flex_col().gap(px(8.))
+        .child(label(cx.t("shell.resetConfirmMsg"), 11., p.ink))
+        .child(row_actions(cx, div().child(danger_button(
+            cx,
+            "danger-confirm-reset",
+            cx.t("shell.confirmReset"),
+            || Intent::SettingsOp(json!({ "op": "reset-workspace" })),
+        ))))
+}
+
 fn confirm_danger_body(cx: &Cx<'_>, kind: &str) -> Div {
     let p = palette(cx.mode);
     let (title, confirm_text) = match kind {
@@ -1476,6 +1497,8 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         return settings::settings_center(cx);
     }
     let p = palette(cx.mode);
+    let trash_title = cx.t("modals.trash.title");
+    let trash_hint = cx.t("modals.trash.description");
     let (title, hint, width, body): (&str, &str, f32, Div) = match key.as_str() {
         "search" => ("全局搜索", "搜索集合、接口、用例、场景与文档", 620., search_body(cx)),
         "environment" => ("环境变量", "管理变量与私密标记（私密值仅本机加密保存，永不出现在导出）", 700., environment_body(cx)),
@@ -1498,7 +1521,7 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
                 }))))
         }),
         "about" => ("关于 Reqora", "本地优先、多协议 API 工作台（GPUI 原生桌面端）", 540., about_body(cx)),
-        "trash" => ("回收站", "还原或永久删除已移除的实体", 620., trash_body(cx)),
+        "trash" => (&trash_title, &trash_hint, 620., trash_body(cx)),
         "mcp" => ("MCP 服务", "通过 reqora-lib MCP 客户端连接 stdio / HTTP 服务并调用工具", 700., {
             div().flex().flex_col().gap(px(6.)).child(protocols::mcp_panel(cx)).child(result_box(cx))
         }),
@@ -1517,6 +1540,7 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "update-checker" => ("更新检查", "校验更新清单与签名（未配置时不会连接外部服务）", 620., update_checker_body(cx)),
         "confirm" => ("确认操作", "请确认是否继续", 520., generic_confirm_body(cx, "确认执行该操作？", "此操作不可撤销。")),
         "confirm-close-tab" => ("未保存修改", "关闭标签页前保存或丢弃草稿", 520., confirm_close_tab_body(cx)),
+        "confirm-danger-reset" => ("危险操作", "重置工作区", 520., confirm_reset_workspace_body(cx)),
         "confirm-danger-clear-history" => ("危险操作", "清空运行历史", 520., confirm_danger_body(cx, "clear-history")),
         "confirm-danger-clear-cookies" => ("危险操作", "清空 Cookie 罐", 520., confirm_danger_body(cx, "clear-cookies")),
         "confirm-danger-purge-trash" => ("危险操作", "永久清空回收站", 520., confirm_danger_body(cx, "purge-trash")),

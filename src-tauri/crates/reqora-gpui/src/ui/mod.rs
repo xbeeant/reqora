@@ -147,7 +147,7 @@ impl InputBinding {
                 payload[field] = json!(value);
                 Intent::DocOp(payload)
             }
-            Self::Setting(key) => Intent::UpdateSettings(format!("set:{key}"), value),
+            Self::Setting(key) => Intent::SetModalField(format!("settingDraft.{key}"), value),
             Self::TabRename => Intent::SetTabRename(value),
         }
     }
@@ -255,7 +255,8 @@ fn placeholder_for(id: &str) -> String {
             "aiModel" => "模型名称",
             "proxyUrl" => "代理地址",
             "dbUrl" => "postgres://user@host/db",
-            "autoSyncMinutes" => "0",
+            "autoSyncMinutes" => "5",
+            "cloudBaseUrl" => "",
             _ => "",
         }.to_string();
     }
@@ -316,12 +317,16 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("mcp.headersText", ""), ("mcp.callServer", ""),
     ("confirmTab", ""), ("gitSyncDir", ""), ("gitCommitMessage", ""),
     ("cloudBaseUrl", ""), ("loginName", ""), ("loginPassword", ""),
+    ("snippet.name", ""), ("snippet.code", ""), ("db.name", ""), ("db.url", ""),
+    ("settingDraft.maxResponseMib", "10"), ("settingDraft.maxRequestBodyMib", "5"),
+    ("settingDraft.inlineBodyMib", "0.25"), ("settingDraft.maxBodySpoolMib", "256"),
+    ("settingDraft.maxWorkspaceMib", "64"),
 ];
 
 const SETTING_INPUT_KEYS: &[&str] = &[
     "timeoutSecs", "proxyUrl", "maxResponseBytes", "maxRequestBodyBytes", "inlineBodyBytes",
     "maxBodySpoolBytes", "maxWorkspaceBytes", "scriptTimeoutMs", "aiBaseUrl", "aiApiKey",
-    "aiModel", "dbUrl", "autoSyncMinutes",
+    "aiModel", "dbUrl", "autoSyncMinutes", "cloudBaseUrl",
 ];
 
 /// Web renders `VariableInput` on every URL / Header / Query / Body / Auth field.
@@ -559,13 +564,18 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
     push("search.input".into(), snap.search_query.clone(), false, true, InputBinding::Search);
     let settings = snap.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
     for key in SETTING_INPUT_KEYS {
-        let value = match settings.get(*key) {
-            Some(Value::Bool(flag)) => flag.to_string(),
-            Some(Value::Number(num)) => num.to_string(),
-            Some(Value::String(text)) => text.clone(),
-            _ => String::new(),
+        let draft_key = format!("settingDraft.{key}");
+        let value = match snap.modal_fields.get(&draft_key) {
+            Some(text) => text.clone(),
+            None => match settings.get(*key) {
+                Some(Value::Bool(flag)) => flag.to_string(),
+                Some(Value::Number(num)) => num.to_string(),
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            },
         };
-        push(format!("setting:{key}"), value, false, true, InputBinding::Setting((*key).to_string()));
+        let multiline = matches!(*key, "globalPreScript" | "globalPostScript");
+        push(format!("setting:{key}"), value, multiline, true, InputBinding::Setting((*key).to_string()));
     }
     for (key, default) in MODAL_INPUT_KEYS {
         let value = snap.modal_fields.get(*key).cloned().unwrap_or_else(|| (*default).to_string());

@@ -167,6 +167,17 @@ pub log_sources: Vec<String>,
     pub git_resolutions: BTreeMap<String, String>,
     pub git_status: Option<Value>,
     pub git_baseline: Option<Value>,
+    /// In-memory cloud session (never written into the workspace snapshot).
+    pub cloud_session: Option<Value>,
+    pub cloud_busy: bool,
+    pub cloud_error: Option<String>,
+    pub cloud_notice: Option<String>,
+    pub cloud_last_import: Option<Value>,
+    /// Spaces returned by `GET /api/v1/projects` for the inline picker.
+    pub cloud_projects: Vec<Value>,
+    /// Local project id -> bound cloud space `{id,name,slug}` (in-memory).
+    pub cloud_bindings: BTreeMap<String, Value>,
+    pub cloud_picker_open: bool,
 }
 
 impl Default for WorkspaceSnapshot {
@@ -249,6 +260,14 @@ impl Default for WorkspaceSnapshot {
             git_resolutions: BTreeMap::new(),
             git_status: None,
             git_baseline: None,
+            cloud_session: None,
+            cloud_busy: false,
+            cloud_error: None,
+            cloud_notice: None,
+            cloud_last_import: None,
+            cloud_projects: Vec::new(),
+            cloud_bindings: BTreeMap::new(),
+            cloud_picker_open: false,
         }
     }
 }
@@ -1226,7 +1245,7 @@ fn ensure_arrays(snapshot: &mut Value) {
         for key in [
             "collections", "environments", "cases", "scenarios", "suites", "dataModels",
             "docPages", "codeTemplates", "trash", "mockRules", "imports", "history",
-            "scriptLibrary",
+            "scriptLibrary", "dbConnections",
         ] {
             obj.entry(key).or_insert_with(|| json!([]));
         }
@@ -4821,6 +4840,581 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
     }
 }
 
+
+/// Draft keys edited in the settings center (Web `Draft`). Text/number values
+/// are held in `modal_fields["settingDraft.<key>"]` and only written to the
+/// workspace snapshot when the footer Done / a sub-action flushes the draft.
+const SETTINGS_DRAFT_DEFAULTS: &[(&str, &str)] = &[
+    ("timeoutSecs", "30"),
+    ("scriptTimeoutMs", "2000"),
+    ("httpVersion", "auto"),
+    ("followRedirects", "true"),
+    ("verifyTls", "true"),
+    ("manageCookies", "true"),
+    ("proxyUrl", ""),
+    ("aiBaseUrl", ""),
+    ("aiApiKey", ""),
+    ("aiModel", ""),
+    ("globalPreScript", ""),
+    ("globalPostScript", ""),
+    ("autoSyncMinutes", "5"),
+    ("cloudBaseUrl", ""),
+];
+
+/// Web edits the five limits in MiB; the snapshot stores bytes.
+const LIMIT_MIB_DRAFT: &[(&str, &str, &str)] = &[
+    ("maxResponseMib", "maxResponseBytes", "10"),
+    ("maxRequestBodyMib", "maxRequestBodyBytes", "5"),
+    ("inlineBodyMib", "inlineBodyBytes", "0.25"),
+    ("maxBodySpoolMib", "maxBodySpoolBytes", "256"),
+    ("maxWorkspaceMib", "maxWorkspaceBytes", "64"),
+];
+
+const MIB: f64 = 1024.0 * 1024.0;
+
+fn compact_number(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    let rounded = value.round();
+    if (value - rounded).abs() < 1e-9 {
+        format!("{}", rounded as i64)
+    } else {
+        let mut text = format!("{value:.4}");
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+        text
+    }
+}
+
+fn settings_string(settings: &Value, key: &str, default: &str) -> String {
+    match settings.get(key) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(num)) => num.to_string(),
+        _ => default.to_string(),
+    }
+}
+
+fn normalize_cloud_base(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
+fn settings_cloud_base(state: &WorkspaceSnapshot) -> String {
+    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    normalize_cloud_base(&settings_string(&settings, "cloudBaseUrl", ""))
+}
+
+/// Populate the settings draft (and its dirty baseline) when the center opens.
+/// Existing unsaved draft edits are reset, matching Web's `useEffect([open])`.
+fn init_settings_draft(state: &mut WorkspaceSnapshot) {
+    state.modal_fields.retain(|key, _| !key.starts_with("settingDraft.") && key != "settings.draftBaseline");
+    let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
+    let mut baseline = serde_json::Map::new();
+    for (key, default) in SETTINGS_DRAFT_DEFAULTS {
+        let value = settings_string(&settings, key, default);
+        state.modal_fields.insert(format!("settingDraft.{key}"), value.clone());
+        baseline.insert((*key).to_string(), json!(value));
+    }
+    for (mib_key, bytes_key, default_mib) in LIMIT_MIB_DRAFT {
+        let bytes = settings
+            .get(*bytes_key)
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| default_mib.parse::<f64>().unwrap_or(0.0) * MIB);
+        let value = compact_number(bytes / MIB);
+        state.modal_fields.insert(format!("settingDraft.{mib_key}"), value.clone());
+        baseline.insert((*mib_key).to_string(), json!(value));
+    }
+    state.modal_fields.insert(
+        "settings.draftBaseline".into(),
+        serde_json::to_string(&Value::Object(baseline)).unwrap_or_else(|_| "{}".into()),
+    );
+}
+
+fn settings_sync_baseline(state: &mut WorkspaceSnapshot) {
+    let mut baseline = serde_json::Map::new();
+    for (key, _) in SETTINGS_DRAFT_DEFAULTS {
+        let value = state.modal_fields.get(&format!("settingDraft.{key}")).cloned().unwrap_or_default();
+        baseline.insert((*key).to_string(), json!(value));
+    }
+    for (mib_key, _, _) in LIMIT_MIB_DRAFT {
+        let value = state.modal_fields.get(&format!("settingDraft.{mib_key}")).cloned().unwrap_or_default();
+        baseline.insert((*mib_key).to_string(), json!(value));
+    }
+    state.modal_fields.insert(
+        "settings.draftBaseline".into(),
+        serde_json::to_string(&Value::Object(baseline)).unwrap_or_else(|_| "{}".into()),
+    );
+}
+
+fn clear_settings_draft(state: &mut WorkspaceSnapshot) {
+    state.modal_fields.retain(|key, _| !key.starts_with("settingDraft.") && key != "settings.draftBaseline");
+}
+
+/// Flush the draft settings into `snapshot.settings` (Web `commit`).
+fn commit_settings_draft(state: &mut WorkspaceSnapshot) -> Result<(), String> {
+    if !state.modal_fields.contains_key("settings.draftBaseline") {
+        return Ok(());
+    }
+    for (key, _) in SETTINGS_DRAFT_DEFAULTS {
+        if let Some(value) = state.modal_fields.get(&format!("settingDraft.{key}")).cloned() {
+            update_settings(state, &format!("set:{key}"), &value);
+        }
+    }
+    for (mib_key, bytes_key, _) in LIMIT_MIB_DRAFT {
+        let Some(raw) = state.modal_fields.get(&format!("settingDraft.{mib_key}")).cloned() else { continue };
+        let trimmed = raw.trim();
+        let parsed = trimmed.parse::<f64>().map_err(|_| format!("{bytes_key} 必须是数字（MiB）"))?;
+        if !parsed.is_finite() || parsed <= 0.0 {
+            return Err(format!("{bytes_key} 必须大于 0（MiB）"));
+        }
+        let bytes = (parsed * MIB).round();
+        if bytes < 0.0 || bytes > u64::MAX as f64 {
+            return Err(format!("{bytes_key} 超出范围"));
+        }
+        update_settings(state, &format!("set:{bytes_key}"), &format!("{}", bytes as u64));
+    }
+    settings_sync_baseline(state);
+    Ok(())
+}
+
+fn active_project_key(state: &WorkspaceSnapshot) -> String {
+    state.project.get("id").and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(crate::engine::active_project_id)
+}
+
+fn reload_after_data_root(state: &mut WorkspaceSnapshot) -> Result<(), String> {
+    let snapshot = crate::engine::load_workspace()?;
+    state.snapshot = snapshot;
+    ensure_arrays(&mut state.snapshot);
+    state.loaded = true;
+    state.load_error = None;
+    state.conflict = None;
+    state.disk_base = Some(state.snapshot.clone());
+    state.workspace_rev = read_workspace_rev();
+    state.tabs.clear();
+    state.tab_drafts.clear();
+    state.active_tab = None;
+    state.draft = default_draft("", "未命名请求", "GET");
+    state.selected_requests.clear();
+    state.selected_case = None;
+    state.selected_scenario = None;
+    state.selected_suite = None;
+    reset_sync_fields_from_snapshot(state);
+    apply_project_state(state);
+    select_first_request(state);
+    recompute_preview(state);
+    Ok(())
+}
+
+async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let lang = crate::i18n::Lang::from_code(&state.lang);
+    let t = |key: &str| crate::i18n::t_for(lang, key);
+    match op {
+        "save-draft" => {
+            if let Err(error) = commit_settings_draft(state) {
+                state.error = Some(error);
+                return;
+            }
+            clear_settings_draft(state);
+            state.modal.clear();
+            state.modal_fields.remove("settings.adminError");
+            state.modal_fields.remove("settings.rootError");
+            state.modal_fields.remove("settings.rootNotice");
+        }
+        "snippet-add" => {
+            let name = state.modal_fields.get("snippet.name").cloned().unwrap_or_default().trim().to_string();
+            let code = state.modal_fields.get("snippet.code").cloned().unwrap_or_default().trim().to_string();
+            if name.is_empty() || code.is_empty() {
+                return;
+            }
+            ensure_arrays(&mut state.snapshot);
+            if let Some(list) = state.snapshot.get_mut("scriptLibrary").and_then(Value::as_array_mut) {
+                list.push(json!({
+                    "id": format!("snippet-{}", now_ms()),
+                    "name": name,
+                    "description": "",
+                    "code": code,
+                }));
+            }
+            state.modal_fields.remove("snippet.name");
+            state.modal_fields.remove("snippet.code");
+            toast(state, "ok", t("shell.add"));
+        }
+        "snippet-delete" => {
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
+            ensure_arrays(&mut state.snapshot);
+            if let Some(list) = state.snapshot.get_mut("scriptLibrary").and_then(Value::as_array_mut) {
+                list.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+            }
+        }
+        "db-add" => {
+            let name = state.modal_fields.get("db.name").cloned().unwrap_or_default().trim().to_string();
+            let url = state.modal_fields.get("db.url").cloned().unwrap_or_default().trim().to_string();
+            if name.is_empty() || url.is_empty() {
+                return;
+            }
+            ensure_arrays(&mut state.snapshot);
+            if let Some(list) = state.snapshot.get_mut("dbConnections").and_then(Value::as_array_mut) {
+                list.push(json!({
+                    "id": format!("db-{}", now_ms()),
+                    "name": name,
+                    "url": url,
+                    "description": "",
+                }));
+            }
+            state.modal_fields.remove("db.name");
+            state.modal_fields.remove("db.url");
+            toast(state, "ok", t("shell.add"));
+        }
+        "db-delete" => {
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
+            ensure_arrays(&mut state.snapshot);
+            if let Some(list) = state.snapshot.get_mut("dbConnections").and_then(Value::as_array_mut) {
+                list.retain(|item| item.get("id").and_then(Value::as_str) != Some(id));
+            }
+        }
+        "refresh-projects" => {
+            apply_project_state(state);
+        }
+        "project-create" => {
+            let name = state.modal_fields.get("project.newName").cloned().unwrap_or_default().trim().to_string();
+            if name.is_empty() {
+                return;
+            }
+            apply_project_op(state, &json!({"op": "create", "name": name})).await;
+            if state.error.is_none() {
+                state.modal = "settings".into();
+                state.settings_tab = "projects".into();
+                state.modal_fields.remove("project.newName");
+                init_settings_draft(state);
+            }
+        }
+        "pick-data-root" => {
+            let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await else { return };
+            let dir = handle.path().to_string_lossy().into_owned();
+            match crate::engine::set_data_root(Some(dir.clone())) {
+                Ok(_) => {
+                    state.modal_fields.remove("settings.rootError");
+                    match reload_after_data_root(state) {
+                        Ok(()) => {
+                            state.modal = "settings".into();
+                            state.settings_tab = "projects".into();
+                            state.modal_fields.insert(
+                                "settings.rootNotice".into(),
+                                t("shell.dataRootChanged").replace("{path}", &dir),
+                            );
+                        }
+                        Err(error) => {
+                            state.modal_fields.insert(
+                                "settings.rootError".into(),
+                                crate::redact::redact_free_text(&error),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    state.modal_fields.insert(
+                        "settings.rootError".into(),
+                        crate::redact::redact_free_text(&error),
+                    );
+                }
+            }
+        }
+        "restore-data-root" => match crate::engine::set_data_root(None) {
+            Ok(_) => {
+                state.modal_fields.remove("settings.rootError");
+                match reload_after_data_root(state) {
+                    Ok(()) => {
+                        state.modal = "settings".into();
+                        state.settings_tab = "projects".into();
+                        state.modal_fields.insert("settings.rootNotice".into(), t("shell.dataRootRestored"));
+                    }
+                    Err(error) => {
+                        state.modal_fields.insert(
+                            "settings.rootError".into(),
+                            crate::redact::redact_free_text(&error),
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                state.modal_fields.insert(
+                    "settings.rootError".into(),
+                    crate::redact::redact_free_text(&error),
+                );
+            }
+        },
+        "reset-workspace" => match crate::engine::reset_workspace() {
+            Ok(snapshot) => {
+                state.snapshot = snapshot;
+                ensure_arrays(&mut state.snapshot);
+                state.loaded = true;
+                state.load_error = None;
+                state.conflict = None;
+                state.disk_base = Some(state.snapshot.clone());
+                state.workspace_rev = read_workspace_rev();
+                state.tabs.clear();
+                state.tab_drafts.clear();
+                state.active_tab = None;
+                state.draft = default_draft("", "未命名请求", "GET");
+                state.selected_requests.clear();
+                state.selected_case = None;
+                state.selected_scenario = None;
+                state.selected_suite = None;
+                reset_sync_fields_from_snapshot(state);
+                apply_project_state(state);
+                select_first_request(state);
+                recompute_preview(state);
+                state.modal.clear();
+                clear_settings_draft(state);
+                toast(state, "ok", t("shell.resetWorkspace"));
+            }
+            Err(error) => {
+                state.error = Some(crate::redact::redact_free_text(&error));
+            }
+        },
+        "open-admin" => {
+            if let Err(error) = commit_settings_draft(state) {
+                state.error = Some(error);
+                return;
+            }
+            let base = settings_cloud_base(state);
+            if base.is_empty() {
+                state.modal_fields.insert("settings.adminError".into(), t("shell.collabNotConfiguredShort"));
+                return;
+            }
+            let url = format!("{base}/admin/index.html");
+            match crate::engine::open_url(&url) {
+                Ok(()) => { state.modal_fields.remove("settings.adminError"); }
+                Err(error) => {
+                    state.modal_fields.insert(
+                        "settings.adminError".into(),
+                        t("shell.browserError").replace("{error}", &crate::redact::redact_free_text(&error)),
+                    );
+                }
+            }
+        }
+        _ => {
+            state.error = Some(format!("不支持的设置操作：{op}"));
+        }
+    }
+}
+
+/// Call the collaboration backend JSON envelope (`{code,data,message}`).
+async fn cloud_http(
+    base: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let base = normalize_cloud_base(base);
+    if base.is_empty() {
+        return Err("cloud backend URL is empty".into());
+    }
+    let url = format!("{base}{path}");
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "云端服务地址不是合法 URL".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("只允许 http(s) 云端服务地址".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|error| crate::redact::redact_free_text(&error.to_string()))?;
+    let mut request = match method {
+        "GET" => client.get(parsed),
+        "POST" => client.post(parsed),
+        _ => return Err(format!("不支持的云端请求方法：{method}")),
+    };
+    request = request.header("accept", "application/json").header("content-type", "application/json");
+    if let Some(token) = token.filter(|value| !value.is_empty()) {
+        request = request.bearer_auth(token);
+    }
+    if let Some(body) = body {
+        let encoded = serde_json::to_string(&body)
+            .map_err(|error| crate::redact::redact_free_text(&error.to_string()))?;
+        request = request.body(encoded);
+    }
+    let response = request.send().await.map_err(|error| {
+        let text = if error.is_timeout() { "请求超时" } else { "无法连接云端服务" };
+        crate::redact::redact_free_text(&format!("{text}: {error}"))
+    })?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    let payload: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let message = payload.get("message").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let code = payload.get("code").and_then(Value::as_i64);
+    if status.is_success() && code.unwrap_or(0) == 0 {
+        return Ok(payload.get("data").cloned().unwrap_or(Value::Null));
+    }
+    let detail = if !message.is_empty() { message } else { format!("HTTP {}", status.as_u16()) };
+    Err(crate::redact::redact_free_text(&detail))
+}
+
+async fn apply_cloud_op(state: &mut WorkspaceSnapshot, payload: &Value) {
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let lang = crate::i18n::Lang::from_code(&state.lang);
+    let t = |key: &str| crate::i18n::t_for(lang, key);
+    let session = state.cloud_session.clone();
+    let access = session.as_ref()
+        .and_then(|value| value.get("accessToken"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let refresh = session.as_ref()
+        .and_then(|value| value.get("refreshToken"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    match op {
+        "login" => {
+            if let Err(error) = commit_settings_draft(state) {
+                state.cloud_error = Some(error);
+                return;
+            }
+            let base = settings_cloud_base(state);
+            if base.is_empty() {
+                state.cloud_error = Some(t("cloud.error.noBaseUrl"));
+                return;
+            }
+            let username = state.modal_fields.get("loginName").cloned().unwrap_or_default().trim().to_string();
+            let password = state.modal_fields.get("loginPassword").cloned().unwrap_or_default();
+            if username.is_empty() || password.is_empty() {
+                return;
+            }
+            state.cloud_busy = true;
+            state.cloud_error = None;
+            state.cloud_notice = None;
+            let result = cloud_http(
+                &base,
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "username": username, "password": password })),
+            ).await;
+            state.cloud_busy = false;
+            match result {
+                Ok(data) => {
+                    let token = data.get("accessToken").and_then(Value::as_str).unwrap_or_default().to_string();
+                    if token.is_empty() {
+                        state.cloud_error = Some(t("cloud.error.requestFailed"));
+                        return;
+                    }
+                    let refresh_token = data.get("refreshToken").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let user = data.get("user").cloned().unwrap_or(Value::Null);
+                    let display = user.get("displayName").and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .or_else(|| user.get("username").and_then(Value::as_str))
+                        .unwrap_or(&username)
+                        .to_string();
+                    state.cloud_session = Some(json!({
+                        "accessToken": token,
+                        "refreshToken": refresh_token,
+                        "user": user,
+                    }));
+                    state.modal_fields.remove("loginPassword");
+                    state.cloud_notice = Some(t("store.cloud.loggedIn").replace("{name}", &display));
+                    state.cloud_error = None;
+                }
+                Err(error) => { state.cloud_error = Some(error); }
+            }
+        }
+        "logout" => {
+            let base = settings_cloud_base(state);
+            if !base.is_empty() && !refresh.is_empty() {
+                state.cloud_busy = true;
+                let _ = cloud_http(
+                    &base,
+                    "POST",
+                    "/api/v1/auth/logout",
+                    None,
+                    Some(json!({ "refreshToken": refresh })),
+                ).await;
+                state.cloud_busy = false;
+            }
+            state.cloud_session = None;
+            state.cloud_error = None;
+            state.cloud_projects.clear();
+            state.cloud_picker_open = false;
+            state.cloud_notice = Some(t("store.cloud.loggedOut"));
+        }
+        "list-spaces" | "pick-space" => {
+            if let Err(error) = commit_settings_draft(state) {
+                state.cloud_error = Some(error);
+                return;
+            }
+            if access.is_empty() {
+                state.cloud_error = Some(t("store.cloud.loginRequired"));
+                return;
+            }
+            let base = settings_cloud_base(state);
+            if base.is_empty() {
+                state.cloud_error = Some(t("cloud.error.noBaseUrl"));
+                return;
+            }
+            state.cloud_busy = true;
+            state.cloud_error = None;
+            let result = cloud_http(&base, "GET", "/api/v1/projects?size=100", Some(&access), None).await;
+            state.cloud_busy = false;
+            match result {
+                Ok(data) => {
+                    let records = data.get("records").and_then(Value::as_array).cloned()
+                        .or_else(|| data.as_array().cloned())
+                        .unwrap_or_default();
+                    state.cloud_projects = records;
+                    state.cloud_picker_open = true;
+                }
+                Err(error) => { state.cloud_error = Some(error); }
+            }
+        }
+        "bind-space" => {
+            let id = payload.get("id").cloned().unwrap_or(Value::Null);
+            let name = payload.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+            let slug = payload.get("slug").and_then(Value::as_str).unwrap_or_default().to_string();
+            let local_id = active_project_key(state);
+            state.cloud_bindings.insert(local_id, json!({ "id": id, "name": name, "slug": slug }));
+            state.cloud_picker_open = false;
+            state.cloud_notice = Some(t("store.cloud.justBound").trim().to_string());
+        }
+        "unbind-space" => {
+            let local_id = active_project_key(state);
+            state.cloud_bindings.remove(&local_id);
+            state.cloud_notice = Some(t("store.cloud.unbound"));
+        }
+        "close-picker" => { state.cloud_picker_open = false; }
+        "sync-data" => {
+            if let Err(error) = commit_settings_draft(state) {
+                state.cloud_error = Some(error);
+                return;
+            }
+            if access.is_empty() {
+                state.cloud_error = Some(t("store.cloud.loginRequired"));
+                return;
+            }
+            let local_id = active_project_key(state);
+            if !state.cloud_bindings.contains_key(&local_id) {
+                state.cloud_error = Some(t("store.cloud.notBoundResolve"));
+                return;
+            }
+            let message = if state.lang == "en" {
+                "Row-level cloud sync is not implemented in GPUI yet; local data is unchanged."
+            } else {
+                "GPUI 尚未实现行级云端同步；本地数据未改动。"
+            };
+            state.cloud_error = Some(message.to_string());
+        }
+        _ => { state.cloud_error = Some(format!("不支持的云端操作：{op}")); }
+    }
+}
+
 fn apply_project_state(state: &mut WorkspaceSnapshot) {
     let projects = crate::engine::projects_state();
     if let Some(active) = projects.get("activeProjectId").cloned()
@@ -4935,10 +5529,10 @@ async fn refresh_history(state: &mut WorkspaceSnapshot) {
 }
 
 fn draft_auth_object(draft: &mut Value) -> &mut serde_json::Map<String, Value> {
-    if !draft.get("auth").is_some_and(Value::is_object) {
-        if let Some(root) = draft.as_object_mut() {
-            root.insert("auth".into(), json!({}));
-        }
+    if !draft.get("auth").is_some_and(Value::is_object)
+        && let Some(root) = draft.as_object_mut()
+    {
+        root.insert("auth".into(), json!({}));
     }
     draft.get_mut("auth").and_then(Value::as_object_mut).expect("auth object")
 }
@@ -6050,6 +6644,18 @@ fn apply_sync_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
         }
         "convert-git" => convert_snapshot_to_git(state),
+        "convert" => {
+            let target = payload.get("target").and_then(Value::as_str).unwrap_or_default();
+            match target {
+                "git" => convert_snapshot_to_git(state),
+                "server" => {
+                    state.git_error = Some(
+                        "Git → 服务端转换依赖云端行级同步，GPUI 尚未实现；本地数据未改动".into(),
+                    );
+                }
+                other => { state.git_error = Some(format!("不支持的转换目标：{other}")); }
+            }
+        }
         "clear-conflicts" => {
             state.git_conflicts.clear();
             state.git_resolutions.clear();
@@ -6339,7 +6945,12 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::SetDetailTab(tab) => { state.detail_tab = tab.as_str().into(); }
         Intent::SetEditorTab(tab) => { state.editor_tab = tab.as_str().into(); }
         Intent::SetResponseTab(tab) => { state.response_tab = tab.as_str().into(); }
-        Intent::SetSettingsTab(tab) => { state.settings_tab = tab; }
+        Intent::SetSettingsTab(tab) => {
+            state.settings_tab = tab;
+            if !state.modal_fields.contains_key("settings.draftBaseline") {
+                init_settings_draft(&mut state);
+            }
+        }
         Intent::OpenContextMenu(_, _, _) => {
             state.context_menu_open = true;
         }
@@ -6401,11 +7012,19 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 if name == "settings" {
                     state.settings_tab = "collab".into();
                     state.modal_fields.remove("settings.search");
+                    state.modal_fields.remove("settings.adminError");
+                    state.modal_fields.remove("settings.rootError");
+                    state.modal_fields.remove("settings.rootNotice");
+                    init_settings_draft(&mut state);
                 }
                 state.modal = name;
             }
         }
-        Intent::CloseModal => { state.modal.clear(); }
+        Intent::CloseModal => {
+            state.modal.clear();
+            clear_settings_draft(&mut state);
+            state.cloud_picker_open = false;
+        }
         Intent::DismissToast => { state.toast = None; }
         Intent::SetSearchQuery(query) => {
             state.search_query = query;
@@ -6979,6 +7598,8 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             }
         }
         Intent::OAuth2Op(payload) => { apply_oauth2_op(&mut state, &payload).await; }
+        Intent::SettingsOp(payload) => { apply_settings_op(&mut state, &payload).await; }
+        Intent::CloudOp(payload) => { apply_cloud_op(&mut state, &payload).await; }
         Intent::EnvOp(payload) => { apply_env_op(&mut state, &payload); }
         Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
         Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
@@ -9109,4 +9730,78 @@ mod scenario_p1_tests {
         assert!(!select_first_request(&mut state), "existing tabs are never replaced");
         assert_eq!(state.tabs.len(), 1);
     }
+
+    #[test]
+    fn settings_draft_commits_on_done_and_cancel_discards() {
+        let mut state = WorkspaceSnapshot::default();
+        state.snapshot["settings"] = json!({
+            "timeoutSecs": 30, "followRedirects": true, "cloudBaseUrl": "",
+            "maxResponseBytes": 10485760,
+        });
+        state = smol::block_on(apply(1, state, Intent::OpenModal("settings".into())));
+        assert_eq!(state.modal_fields.get("settingDraft.timeoutSecs").map(String::as_str), Some("30"));
+        assert_eq!(state.modal_fields.get("settingDraft.maxResponseMib").map(String::as_str), Some("10"));
+        state = smol::block_on(apply(2, state, Intent::SetModalField("settingDraft.timeoutSecs".into(), "45".into())));
+        state = smol::block_on(apply(3, state, Intent::SetModalField("settingDraft.maxResponseMib".into(), "20".into())));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], json!(30), "draft is not committed while editing");
+        state = smol::block_on(apply(4, state, Intent::SettingsOp(json!({ "op": "save-draft" }))));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], json!(45));
+        assert_eq!(state.snapshot["settings"]["maxResponseBytes"], json!(20 * 1024 * 1024));
+        assert!(state.modal.is_empty());
+        assert!(!state.modal_fields.contains_key("settingDraft.timeoutSecs"));
+
+        state = smol::block_on(apply(5, state, Intent::OpenModal("settings".into())));
+        state = smol::block_on(apply(6, state, Intent::SetModalField("settingDraft.timeoutSecs".into(), "99".into())));
+        state = smol::block_on(apply(7, state, Intent::CloseModal));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], json!(45), "cancel must not write draft");
+        assert!(!state.modal_fields.contains_key("settingDraft.timeoutSecs"));
+    }
+
+    #[test]
+    fn settings_ops_add_and_delete_snippets_and_db_connections() {
+        let mut state = WorkspaceSnapshot::default();
+        state.modal_fields.insert("snippet.name".into(), "auth".into());
+        state.modal_fields.insert("snippet.code".into(), "return token".into());
+        state = smol::block_on(apply(1, state, Intent::SettingsOp(json!({ "op": "snippet-add" }))));
+        let snippets = state.snapshot["scriptLibrary"].as_array().unwrap();
+        assert_eq!(snippets.len(), 1);
+        assert_eq!(snippets[0]["name"], json!("auth"));
+        assert!(!state.modal_fields.contains_key("snippet.name"));
+        let snippet_id = snippets[0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(2, state, Intent::SettingsOp(json!({ "op": "snippet-delete", "id": snippet_id }))));
+        assert!(state.snapshot["scriptLibrary"].as_array().unwrap().is_empty());
+
+        state.modal_fields.insert("db.name".into(), "local".into());
+        state.modal_fields.insert("db.url".into(), "postgres://user@127.0.0.1/db".into());
+        state = smol::block_on(apply(3, state, Intent::SettingsOp(json!({ "op": "db-add" }))));
+        let conns = state.snapshot["dbConnections"].as_array().unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0]["name"], json!("local"));
+        let db_id = conns[0]["id"].as_str().unwrap().to_string();
+        state = smol::block_on(apply(4, state, Intent::SettingsOp(json!({ "op": "db-delete", "id": db_id }))));
+        assert!(state.snapshot["dbConnections"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cloud_login_without_backend_url_is_honest_and_never_fakes_session() {
+        let mut state = WorkspaceSnapshot::default();
+        state.snapshot["settings"] = json!({ "cloudBaseUrl": "" });
+        state.modal_fields.insert("loginName".into(), "alice".into());
+        state.modal_fields.insert("loginPassword".into(), "secret".into());
+        state = smol::block_on(apply(1, state, Intent::CloudOp(json!({ "op": "login" }))));
+        assert!(state.cloud_session.is_none());
+        assert!(state.cloud_error.as_deref().is_some_and(|text| !text.is_empty()));
+        assert_eq!(state.modal_fields.get("loginPassword").map(String::as_str), Some("secret"));
+    }
+
+    #[test]
+    fn git_convert_to_server_reports_boundary_without_faking_upload() {
+        let mut state = WorkspaceSnapshot::default();
+        state.loaded = true;
+        state.git_dir = "/tmp/not-used-reqora-sync".into();
+        state = smol::block_on(apply(1, state, Intent::SyncOp(json!({ "op": "convert", "target": "server" }))));
+        assert!(state.git_error.as_deref().is_some_and(|text| text.contains("GPUI")));
+        assert_eq!(state.sync_mode, "local");
+    }
+
 }

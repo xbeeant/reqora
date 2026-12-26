@@ -9,6 +9,8 @@ gpui-kit = "=1.0.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqora-core = { path = "../reqora-core" }
+reqwest = { workspace = true }
+open = "5"
 tokio = { workspace = true }
 smol = "2"
 regex = "1"

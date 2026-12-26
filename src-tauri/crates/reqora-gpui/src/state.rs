@@ -433,6 +433,10 @@ pub enum Intent {
     SetHistoryKind(String),
     /// OAuth2 authorize / token / exchange against the active draft auth.
     OAuth2Op(serde_json::Value),
+    /// Settings-center mutations (snippet/db/project/root/reset/admin/draft save).
+    SettingsOp(serde_json::Value),
+    /// Cloud collaboration login/logout/spaces/binding (real HTTP, no simulation).
+    CloudOp(serde_json::Value),
     ToggleSelectRequest(String),
     SetFindQuery(String),
     SetSettingsTab(String),
