@@ -137,21 +137,14 @@ struct ParsedLegacy {
 fn parse_legacy_expression(expr: &str) -> Option<ParsedLegacy> {
     let trimmed = expr.trim();
     if let Some(rest) = trimmed.strip_prefix("status ") {
-        let (op, number) = if let Some(n) = rest.strip_prefix("== ") {
-            ("eq", n)
-        } else if let Some(n) = rest.strip_prefix("!= ") {
-            ("ne", n)
-        } else if let Some(n) = rest.strip_prefix(">= ") {
-            ("gte", n)
-        } else if let Some(n) = rest.strip_prefix("<= ") {
-            ("lte", n)
-        } else if let Some(n) = rest.strip_prefix("> ") {
-            ("gt", n)
-        } else if let Some(n) = rest.strip_prefix("< ") {
-            ("lt", n)
-        } else {
-            return None;
-        };
+        let (op, number) = rest
+            .strip_prefix("== ")
+            .map(|n| ("eq", n))
+            .or_else(|| rest.strip_prefix("!= ").map(|n| ("ne", n)))
+            .or_else(|| rest.strip_prefix(">= ").map(|n| ("gte", n)))
+            .or_else(|| rest.strip_prefix("<= ").map(|n| ("lte", n)))
+            .or_else(|| rest.strip_prefix("> ").map(|n| ("gt", n)))
+            .or_else(|| rest.strip_prefix("< ").map(|n| ("lt", n)))?;
         if number.trim().parse::<f64>().is_ok() {
             return Some(ParsedLegacy {
                 source: "status",
@@ -216,15 +209,15 @@ pub fn materialize_assertion(row: &Value) -> Value {
     }
     let expression = string_field(&out, "expression");
     let has_source = out.get("source").and_then(Value::as_str).is_some();
-    if !has_source && !expression.trim().is_empty() {
-        if let Some(parsed) = parse_legacy_expression(&expression)
-            && let Some(obj) = out.as_object_mut()
-        {
-            obj.insert("source".into(), Value::String(parsed.source.into()));
-            obj.insert("path".into(), Value::String(parsed.path));
-            obj.insert("op".into(), Value::String(parsed.op.into()));
-            obj.insert("value".into(), Value::String(parsed.value));
-        }
+    if !has_source
+        && !expression.trim().is_empty()
+        && let Some(parsed) = parse_legacy_expression(&expression)
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("source".into(), Value::String(parsed.source.into()));
+        obj.insert("path".into(), Value::String(parsed.path));
+        obj.insert("op".into(), Value::String(parsed.op.into()));
+        obj.insert("value".into(), Value::String(parsed.value));
     }
     {
         let obj = out.as_object_mut().expect("object");

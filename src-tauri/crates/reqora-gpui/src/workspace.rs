@@ -1942,6 +1942,7 @@ fn evaluate_assertion(expr: &str, status: u16, time_ms: u64, body: &str) -> (boo
     (result, format!("{trimmed} -> {}", if result { "通过" } else { "失败" }))
 }
 
+#[cfg(test)]
 fn run_assertions(draft: &Value, status: u16, time_ms: u64, body: &str, expected_status: Option<u16>) -> Vec<Value> {
     run_assertions_with_response(draft, status, time_ms, body, None, None, expected_status)
 }
@@ -4993,10 +4994,10 @@ async fn refresh_history(state: &mut WorkspaceSnapshot) {
 }
 
 fn draft_auth_object(draft: &mut Value) -> &mut serde_json::Map<String, Value> {
-    if !draft.get("auth").is_some_and(Value::is_object) {
-        if let Some(root) = draft.as_object_mut() {
-            root.insert("auth".into(), json!({}));
-        }
+    if !draft.get("auth").is_some_and(Value::is_object)
+        && let Some(root) = draft.as_object_mut()
+    {
+        root.insert("auth".into(), json!({}));
     }
     draft.get_mut("auth").and_then(Value::as_object_mut).expect("auth object")
 }
@@ -7869,7 +7870,7 @@ async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, 
             if !matches!(target.as_str(), "query" | "headers" | "formUrlEncoded" | "formData") {
                 return;
             }
-            let format = crate::bulk_tools::BulkFormat::from_str(
+            let format = crate::bulk_tools::BulkFormat::parse(
                 state.modal_fields.get("bulk.format").map(String::as_str).unwrap_or("kv"),
             );
             let text = state.modal_fields.get("bulk.text").cloned().unwrap_or_default();
@@ -7877,10 +7878,10 @@ async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, 
             if parsed.error.is_some() {
                 return;
             }
-            let case_style = crate::bulk_tools::CaseStyle::from_str(
+            let case_style = crate::bulk_tools::CaseStyle::parse(
                 state.modal_fields.get("bulk.caseStyle").map(String::as_str).unwrap_or("as-is"),
             );
-            let mode = crate::bulk_tools::BulkMode::from_str(
+            let mode = crate::bulk_tools::BulkMode::parse(
                 state.modal_fields.get("bulk.mode").map(String::as_str).unwrap_or("replace"),
             );
             let draft = state.draft.clone();
@@ -7924,7 +7925,7 @@ async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, 
                 "headers" => draft["headers"] = Value::Array(result.items.clone()),
                 "formUrlEncoded" => {
                     let body = field_mut(&mut draft, "body", || json!({}));
-                    *body = json!({ "type": "formUrlEncoded", "items": result.items.clone() });
+                    *body = json!({ "type": "formUrlEncoded", "items": result.items });
                 }
                 "formData" => {
                     let mut parts: Vec<Value> = result
@@ -7942,7 +7943,7 @@ async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, 
                         })
                         .collect();
                     if mode == crate::bulk_tools::BulkMode::Append {
-                        parts.extend(file_parts.clone());
+                        parts.extend(file_parts);
                     }
                     let body = field_mut(&mut draft, "body", || json!({}));
                     *body = json!({ "type": "formData", "items": parts });
@@ -9970,5 +9971,298 @@ mod scenario_p1_tests {
         assert_eq!(state.draft["url"], "https://api.test/login");
         assert!(!select_first_request(&mut state), "existing tabs are never replaced");
         assert_eq!(state.tabs.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod editor_p0_tests {
+    use super::*;
+
+    fn state_with(draft: Value) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            draft,
+            snapshot: json!({ "settings": {}, "environments": [] }),
+            ..Default::default()
+        }
+    }
+
+    fn edit_op(generation: Generation, state: WorkspaceSnapshot, payload: Value) -> WorkspaceSnapshot {
+        smol::block_on(apply(generation, state, Intent::EditorOp(payload)))
+    }
+
+    #[test]
+    fn editor_ops_switch_body_shape_format_json_and_honor_frozen_tabs() {
+        let mut state = state_with(json!({
+            "id": "r1", "url": "https://api.test",
+            "body": { "type": "raw", "content": "plain", "contentType": "text/plain" },
+        }));
+        state = edit_op(1, state, json!({ "op": "set-body-type", "kind": "json" }));
+        assert_eq!(state.draft["body"], json!({ "type": "json", "content": "" }));
+        state = edit_op(2, state, json!({ "op": "set-body-type", "kind": "formData" }));
+        assert_eq!(state.draft["body"], json!({ "type": "formData", "items": [] }));
+        state = edit_op(3, state, json!({ "op": "set-body-type", "kind": "graphql" }));
+        assert_eq!(state.draft["body"], json!({ "type": "graphql", "query": "", "variables": "" }));
+
+        state = edit_op(4, state, json!({ "op": "set-body-type", "kind": "json" }));
+        state.draft["body"]["content"] = json!("{\"b\":2,\"a\":[1,2]}");
+        state = edit_op(5, state, json!({ "op": "format-json" }));
+        assert_eq!(state.draft["body"]["content"], "{\n  \"b\": 2,\n  \"a\": [\n    1,\n    2\n  ]\n}");
+        // Malformed JSON stays as typed (Web formatJson only runs when parseable).
+        state.draft["body"]["content"] = json!("{broken");
+        state = edit_op(6, state, json!({ "op": "format-json" }));
+        assert_eq!(state.draft["body"]["content"], "{broken");
+
+        // Frozen tabs reject body-shape edits.
+        state.tabs = vec![OpenTab {
+            id: "r1".into(), kind: "request".into(), name: "r1".into(), method: "GET".into(), dirty: false, frozen: true,
+        }];
+        state.active_tab = Some("r1".into());
+        state = edit_op(7, state, json!({ "op": "set-body-type", "kind": "raw" }));
+        assert_eq!(state.draft["body"]["type"], "json");
+    }
+
+    #[test]
+    fn editor_ops_add_quick_and_example_assertions_then_evaluate_structured_rows() {
+        let mut state = state_with(json!({
+            "id": "r1", "url": "https://api.test",
+            "doc": { "responses": [{
+                "name": "创建成功",
+                "status": 201,
+                "contentType": "application/json; charset=utf-8",
+                "body": "{\"data\":{\"id\":7,\"name\":\"neo\",\"tags\":[\"a\"]}}",
+            }] },
+        }));
+        state = edit_op(1, state, json!({ "op": "assertion-add" }));
+        let rows = state.draft["assertions"].as_array().cloned().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["source"], "status");
+        assert_eq!(rows[0]["path"], "$");
+        assert_eq!(rows[0]["op"], "eq");
+        assert_eq!(rows[0]["value"], "200");
+
+        state = edit_op(2, state, json!({ "op": "assertion-add-quick", "label": "testing.assert.quick.status2xx" }));
+        state = edit_op(3, state, json!({ "op": "assertion-generate-example" }));
+        let rows = state.draft["assertions"].as_array().cloned().unwrap();
+        assert!(rows.len() >= 4, "example generation merges status/content-type/jsonpath rules: {rows:?}");
+        assert!(rows.iter().any(|row| row["source"] == "status" && row["value"] == "201"));
+        assert!(rows.iter().any(|row| row["source"] == "json" && row["path"] == "$.data.id"));
+        assert!(rows.iter().any(|row| row["source"] == "json" && row["path"] == "$.data.tags[0]"));
+        let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(ids.len(), unique.len(), "generated assertions need unique ids");
+
+        // Web structured rows evaluate to ok/actual/source details.
+        let draft = state.draft;
+        let headers = json!({ "content-type": "application/json; charset=utf-8" });
+        let tests = run_assertions_with_response(
+            &draft,
+            201,
+            12,
+            "{\"data\":{\"id\":7,\"name\":\"neo\",\"tags\":[\"a\"]}}",
+            Some(&headers),
+            Some("json"),
+            Some(201),
+        );
+        let expect = tests.iter().find(|test| test["source"] == "expect").unwrap();
+        assert_eq!(expect["ok"], true);
+        assert!(expect.get("id").is_none());
+        let id_rule = tests
+            .iter()
+            .find(|test| test["assertionSource"] == "json" && test["path"] == "$.data.id")
+            .unwrap_or_else(|| panic!("structured json assertion result missing: {tests:?} rows={rows:?}"));
+        assert_eq!(id_rule["ok"], true);
+        assert_eq!(id_rule["actual"], "7");
+        assert_eq!(id_rule["expected"], "7");
+        assert_eq!(id_rule["op"], "eq");
+        let status_rule = tests
+            .iter()
+            .find(|test| test["assertionSource"] == "status" && test["expected"] == "200")
+            .unwrap();
+        assert_eq!(status_rule["ok"], false);
+        assert_eq!(status_rule["actual"], "201");
+
+        // Disabled rows are skipped entirely.
+        let mut disabled = draft;
+        for row in disabled["assertions"].as_array_mut().unwrap() {
+            if row["source"] == "json" && row["path"] == "$.data.id" {
+                row["enabled"] = json!(false);
+            }
+        }
+        let tests = run_assertions_with_response(&disabled, 201, 12, "{\"data\":{\"id\":7}}", None, Some("json"), None);
+        assert!(!tests.iter().any(|test| test["path"] == "$.data.id"));
+    }
+
+    #[test]
+    fn editor_ops_save_script_snippets_and_insert_them_at_the_caret() {
+        let mut state = state_with(json!({
+            "id": "r1", "preScript": "a\nb", "postScript": "",
+        }));
+        state.snapshot["scriptLibrary"] = json!([
+            { "id": "s0", "name": "Trace", "description": "", "code": "setHeader(\"X\", \"1\");" }
+        ]);
+        state = edit_op(1, state, json!({ "op": "script-save-open", "phase": "pre" }));
+        assert_eq!(state.modal, "script-save");
+        assert_eq!(state.modal_fields.get("script.save.phase").map(String::as_str), Some("pre"));
+        assert!(state.modal_fields.get("script.saveName").is_some_and(|name| !name.trim().is_empty()));
+        // Blank names never save.
+        state.modal_fields.insert("script.saveName".into(), "   ".into());
+        state = edit_op(2, state, json!({ "op": "script-save" }));
+        assert_eq!(state.snapshot["scriptLibrary"].as_array().map(Vec::len), Some(1));
+        state.modal_fields.insert("script.saveName".into(), "My snippet".into());
+        state = edit_op(3, state, json!({ "op": "script-save" }));
+        assert!(state.modal.is_empty());
+        let library = state.snapshot["scriptLibrary"].as_array().unwrap();
+        assert_eq!(library.len(), 2);
+        assert_eq!(library[1]["name"], "My snippet");
+        assert_eq!(library[1]["code"], "a\nb");
+        let saved_id = library[1]["id"].as_str().unwrap().to_string();
+        assert_ne!(saved_id, "s0");
+
+        state = edit_op(4, state, json!({ "op": "script-library-insert", "phase": "pre", "id": "s0", "caret": 1 }));
+        assert_eq!(state.draft["preScript"], "a\nsetHeader(\"X\", \"1\");\n\nb");
+        assert!(state.modal_fields.contains_key("script.inserted"));
+        let stamp = state.modal_fields.get("script.inserted").cloned();
+        state = edit_op(5, state, json!({ "op": "script-library-insert", "phase": "pre", "id": "missing", "caret": 0 }));
+        assert_eq!(state.modal_fields.get("script.inserted").cloned(), stamp);
+        state = edit_op(6, state, json!({ "op": "script-library-insert", "phase": "post", "id": "s0" }));
+        assert_eq!(state.draft["postScript"], "\nsetHeader(\"X\", \"1\");\n");
+    }
+
+    #[test]
+    fn editor_ops_bulk_edit_query_form_data_and_preserve_file_parts() {
+        let mut state = state_with(json!({
+            "id": "r1",
+            "query": [{ "id": "q1", "key": "page", "value": "1", "enabled": true }],
+            "body": { "type": "formData", "items": [
+                { "id": "b1", "key": "note", "value": "hi", "enabled": true, "file": false, "fileName": "", "contentType": "", "type": "text" },
+                { "id": "b2", "key": "avatar", "value": "iVBORw0KGgo=", "enabled": true, "file": true, "fileName": "a.png", "contentType": "image/png", "type": "file" },
+            ] },
+        }));
+        state = edit_op(1, state, json!({ "op": "bulk-open", "target": "formData" }));
+        assert_eq!(state.modal, "bulk-edit-rows");
+        let seeded = state.modal_fields.get("bulk.text").cloned().unwrap();
+        assert!(seeded.contains("note"), "text rows seed the editor: {seeded}");
+        assert!(!seeded.contains("avatar"), "file rows are excluded from bulk text: {seeded}");
+        assert_eq!(state.modal_fields.get("bulk.format").map(String::as_str), Some("kv"));
+        assert_eq!(state.modal_fields.get("bulk.mode").map(String::as_str), Some("replace"));
+
+        // Invalid JSON blocks apply (format=json, malformed text).
+        state = smol::block_on(apply(2, state, Intent::SetModalField("bulk.format".into(), "json".into())));
+        state = smol::block_on(apply(3, state, Intent::SetModalField("bulk.text".into(), "{".into())));
+        state = edit_op(4, state, json!({ "op": "bulk-apply" }));
+        assert_eq!(state.modal, "bulk-edit-rows");
+        assert_eq!(state.draft["body"]["items"].as_array().map(Vec::len), Some(2));
+
+        // Append camelCased kv rows keeps the picked file part at the end.
+        state = smol::block_on(apply(5, state, Intent::SetModalField("bulk.format".into(), "kv".into())));
+        state = smol::block_on(apply(6, state, Intent::SetModalField("bulk.mode".into(), "append".into())));
+        state = smol::block_on(apply(7, state, Intent::SetModalField("bulk.caseStyle".into(), "camel".into())));
+        state = smol::block_on(apply(8, state, Intent::SetModalField("bulk.text".into(), "user_id=7\nUser Name=neo".into())));
+        state = edit_op(9, state, json!({ "op": "bulk-apply" }));
+        assert!(state.modal.is_empty(), "successful apply closes the modal");
+        let items = state.draft["body"]["items"].as_array().unwrap();
+        let keys: Vec<&str> = items.iter().filter_map(|row| row["key"].as_str()).collect();
+        assert_eq!(keys, vec!["note", "userId", "userName", "avatar"]);
+        assert_eq!(items[3]["file"], true);
+        assert_eq!(items[3]["fileName"], "a.png");
+        assert_eq!(items[3]["contentType"], "image/png");
+
+        // Replace removes previously picked file parts (Web description).
+        state = edit_op(10, state, json!({ "op": "bulk-open", "target": "formData" }));
+        state = smol::block_on(apply(11, state, Intent::SetModalField("bulk.mode".into(), "replace".into())));
+        state = smol::block_on(apply(12, state, Intent::SetModalField("bulk.text".into(), "only=1".into())));
+        state = edit_op(13, state, json!({ "op": "bulk-apply" }));
+        let items = state.draft["body"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["key"], "only");
+        assert_eq!(items[0]["file"], false);
+
+        // Description format writes doc.paramMeta descriptions keyed q:<row id>.
+        state = edit_op(14, state, json!({ "op": "bulk-open", "target": "query" }));
+        assert_eq!(state.modal_fields.get("bulk.text").map(String::as_str), Some("page: 1"));
+        state = smol::block_on(apply(15, state, Intent::SetModalField("bulk.format".into(), "desc".into())));
+        state = smol::block_on(apply(16, state, Intent::SetModalField("bulk.text".into(), "size: 20: 每页条数".into())));
+        state = edit_op(17, state, json!({ "op": "bulk-apply" }));
+        let query = state.draft["query"].as_array().unwrap();
+        assert_eq!(query.len(), 1);
+        assert_eq!(query[0]["key"], "size");
+        assert_eq!(query[0]["value"], "20");
+        let row_id = query[0]["id"].as_str().unwrap().to_string();
+        assert_ne!(row_id, "q1");
+        let meta = state.draft["doc"]["paramMeta"][format!("q:{row_id}")].clone();
+        assert_eq!(meta["description"], "每页条数");
+        assert_eq!(meta["required"], false);
+    }
+
+    #[test]
+    fn editor_ops_graphql_guards_binary_removal_and_mtls_whitelist() {
+        let mut state = state_with(json!({
+            "id": "r1", "url": "https://api.test/graphql",
+            "body": { "type": "binary", "data": "aGVsbG8=", "fileName": "a.bin", "contentType": "application/octet-stream" },
+            "auth": { "type": "mtls", "certPem": "", "keyPem": "", "caPem": "" },
+        }));
+        // Introspection requires body.type=graphql and a non-empty URL, and never runs for other bodies.
+        state = edit_op(1, state, json!({ "op": "graphql-introspect" }));
+        assert!(state.modal_fields.get("graphql.error").is_some_and(|error| !error.is_empty()));
+        assert!(!state.modal_fields.contains_key("graphql.schema"));
+
+        state = edit_op(2, state, json!({ "op": "set-body-type", "kind": "graphql" }));
+        state.draft["url"] = json!("   ");
+        state = edit_op(3, state, json!({ "op": "graphql-introspect" }));
+        assert!(state.modal_fields.get("graphql.error").is_some_and(|error| !error.is_empty()));
+        assert!(!state.modal_fields.contains_key("graphql.introspecting"));
+
+        // Clearing drops schema/error/introspecting state.
+        state.modal_fields.insert("graphql.schema".into(), "{}".into());
+        state.modal_fields.insert("graphql.introspecting".into(), "1".into());
+        state = edit_op(4, state, json!({ "op": "graphql-clear" }));
+        assert!(!state.modal_fields.contains_key("graphql.schema"));
+        assert!(!state.modal_fields.contains_key("graphql.error"));
+        assert!(!state.modal_fields.contains_key("graphql.introspecting"));
+
+        // Binary removal resets all part metadata.
+        state = edit_op(5, state, json!({ "op": "set-body-type", "kind": "binary" }));
+        state.draft["body"] = json!({ "type": "binary", "data": "aGVsbG8=", "fileName": "a.bin", "contentType": "application/pdf" });
+        state = edit_op(6, state, json!({ "op": "remove-binary-file" }));
+        assert_eq!(state.draft["body"], json!({ "type": "binary", "data": "", "fileName": "", "contentType": "" }));
+
+        // mTLS picker rejects any field outside the PEM whitelist before opening a dialog.
+        let before = state.draft.clone();
+        state = edit_op(7, state, json!({ "op": "pick-mtls-file", "field": "auth.token" }));
+        state = edit_op(8, state, json!({ "op": "pick-mtls-file", "field": "body.content" }));
+        assert_eq!(state.draft, before);
+        assert!(state.error.is_none(), "rejected fields must not invoke the native picker");
+    }
+
+    #[test]
+    fn form_data_kind_flips_clear_file_metadata_and_run_assertions_skip_expect_rows() {
+        let mut state = state_with(json!({
+            "id": "r1",
+            "body": { "type": "formData", "items": [
+                { "id": "b1", "key": "f", "value": "", "enabled": true, "file": false, "fileName": "", "contentType": "", "type": "text" }
+            ] },
+        }));
+        state = smol::block_on(apply(1, state, Intent::SetRowField("body".into(), "b1".into(), "type".into(), "file".into())));
+        let row = &state.draft["body"]["items"][0];
+        assert_eq!(row["type"], "file");
+        assert_eq!(row["file"], true);
+        assert_eq!(row["value"], "");
+        assert_eq!(row["fileName"], "");
+        assert_eq!(row["contentType"], "");
+        // Legacy expression rows still evaluate with expression as name.
+        let tests = run_assertions(draft_with_legacy_assertion(), 200, 10, "{\"ok\":true}", None);
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0]["name"], "status == 200");
+        assert_eq!(tests[0]["ok"], true);
+    }
+
+    fn draft_with_legacy_assertion() -> &'static Value {
+        use std::sync::OnceLock;
+        static DRAFT: OnceLock<Value> = OnceLock::new();
+        DRAFT.get_or_init(|| json!({
+            "assertions": [{ "id": "a1", "expression": "status == 200", "enabled": true }]
+        }))
     }
 }

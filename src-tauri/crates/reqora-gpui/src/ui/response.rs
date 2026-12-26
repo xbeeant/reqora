@@ -630,9 +630,23 @@ fn assertions_tab(cx: &Cx<'_>, resp: &Value) -> Div {
     let mut col = div().flex_1().min_h(px(0.)).scroll_y().p(px(12.)).flex().flex_col().gap(px(6.));
     col = col.child(section_title(format!("当前请求断言 · 配置 {} 条 / 已评估 {} 条", draft_assertions.len(), tests.len()), &p));
     for row in &draft_assertions {
-        let expression = row.get("expression").and_then(Value::as_str).unwrap_or("");
+        let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+        let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+        let label = crate::assertion_tools::assertion_label(row);
         let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-        let matched = tests.iter().find(|t| t.get("name").and_then(Value::as_str) == Some(expression));
+        let matched = tests.iter().find(|test| {
+            if !id.is_empty() && test.get("id").and_then(Value::as_str) == Some(id) {
+                return true;
+            }
+            if test.get("source").and_then(Value::as_str) == Some("expect") {
+                return false;
+            }
+            if test.get("id").and_then(Value::as_str).is_some_and(|value| !value.is_empty()) {
+                return false;
+            }
+            let test_name = test.get("name").and_then(Value::as_str).unwrap_or("");
+            (!name.trim().is_empty() && test_name == name) || test_name == label
+        });
         let (text, fg, bg) = match matched {
             Some(test) if test.get("ok").and_then(Value::as_bool).unwrap_or(false) => ("通过", p.ok, p.ok_soft),
             Some(_) => ("失败", p.danger, p.danger_soft),
@@ -641,7 +655,7 @@ fn assertions_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         col = col.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
             .child(pill(text, fg, bg))
             .when(!enabled, |el| el.opacity(0.55))
-            .child(raw_mono(expression.to_string(), 10.5, p.code_ink)));
+            .child(raw_mono(label, 10.5, p.code_ink)));
     }
     if draft_assertions.is_empty() {
         col = col.child(label("当前请求尚未配置断言", 10.5, p.ink_faint));

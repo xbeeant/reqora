@@ -1323,6 +1323,7 @@
     "常用 Header:": "Common headers:",
     "创建文件夹": "Create folder",
     "在集合内按路径创建文件夹": "Create folders by path inside the collection",
+    "Schema 大纲": "Schema outline",
     "文件夹按路径组织集合内的接口；新建接口后可在接口右键菜单中调整。": "Folders organize endpoints in the collection by path; after creating an endpoint, adjust its folder from the endpoint context menu."
   }
 }

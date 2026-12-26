@@ -28,6 +28,7 @@ use self::widgets::icon;
 pub mod context_menu;
 pub mod detail;
 pub mod editor;
+pub mod editor_subtabs;
 pub mod modals;
 pub mod protocols;
 pub mod response;
@@ -1484,7 +1485,7 @@ impl AppView {
                 continue;
             }
             let value = entity.read(cx).value().to_string();
-            let raw_cursor = entity.read(cx).cursor() as usize;
+            let raw_cursor = entity.read(cx).cursor();
             let mut cursor = raw_cursor.min(value.len());
             while cursor > 0 && !value.is_char_boundary(cursor) {
                 cursor -= 1;
@@ -2405,6 +2406,7 @@ mod visual_view_tests {
             "case-edit", "confirm-delete-case", "scenario-create", "scenario-edit", "step-edit", "extract-add",
             "suite-create", "suite-edit", "confirm-delete-suite", "model-generate", "confirm-delete-model",
             "doc-create", "confirm-delete-doc", "revision-diff", "mock-rule", "ai-generate", "project-switcher",
+            "bulk-edit-rows", "script-save",
         ];
         let mut snap = rich_snapshot();
         snap.conflict = Some("检测到外部写入".into());
@@ -2548,4 +2550,139 @@ mod visual_view_tests {
         }
         crate::i18n::set_lang(Lang::Zh);
     }
+    #[test]
+    fn editor_subtabs_render_for_scripts_assertions_body_kinds_and_bulk_modal() {
+        // Pre/Post script editor: sample, library insert, filter and collapsed helpers.
+        let mut scripts = rich_snapshot();
+        scripts.draft["preScript"] = json!("setVar('a', 1);\nlog(getVar('a'));");
+        scripts.draft["postScript"] = json!("test('ok', () => assert(response.ok));");
+        scripts.snapshot["scriptLibrary"] = json!([
+            { "id": "s1", "name": "Trace", "description": "", "code": "setHeader('X', '1');" }
+        ]);
+        scripts.modal_fields.insert("script.pre.filter".into(), "header".into());
+        scripts.modal_fields.insert("script.post.helpersCollapsed".into(), "1".into());
+        smoke(&scripts, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::PreScript, ResponseTab::Body, "request");
+        smoke(&scripts, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::PostScript, ResponseTab::Body, "request");
+        {
+            scripts.draft["preScript"] = json!("");
+            scripts.draft["postScript"] = json!("");
+            smoke(&scripts, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::PreScript, ResponseTab::Body, "request");
+        }
+        scripts.modal = "script-save".into();
+        scripts.modal_fields.insert("script.save.phase".into(), "post".into());
+        scripts.modal_fields.insert("script.saveName".into(), "Saved".into());
+        smoke(&scripts, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::PostScript, ResponseTab::Body, "request");
+
+        // Structured assertions with example selector, pass/fail/skip/not-run states.
+        let mut assertions = rich_snapshot();
+        assertions.draft["doc"] = json!({
+            "responses": [{ "name": "200 OK", "status": 200, "contentType": "application/json", "body": "{\"a\":1}" }]
+        });
+        assertions.modal_fields.insert("assertion.example".into(), "0".into());
+        assertions.draft["assertions"] = json!([
+            { "id": "a1", "enabled": true, "name": "", "source": "json", "path": "$.a", "op": "eq", "value": "1" },
+            { "id": "a2", "enabled": true, "name": "状态", "source": "status", "path": "$", "op": "eq", "value": "500" },
+            { "id": "a3", "enabled": false, "source": "text", "path": "$", "op": "contains", "value": "x" },
+            { "id": "a4", "enabled": true, "source": "status", "path": "$", "op": "exists", "value": "" },
+        ]);
+        assertions.response = Some(json!({
+            "status": 200,
+            "headers": { "content-type": "application/json" },
+            "body": "{\"a\":1}", "timeMs": 12, "sizeBytes": 7,
+            "tests": [
+                { "id": "a1", "ok": true, "name": "json eq 1", "message": "", "actual": "1", "source": "assertion" },
+                { "id": "a2", "ok": false, "name": "状态", "message": "期望 eq 500，实际 200", "actual": "200", "source": "assertion" },
+                { "name": "期望状态码 200", "ok": true, "message": "实际状态码 200", "source": "expect" },
+            ],
+        }));
+        smoke(&assertions, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Assertions, ResponseTab::Assertions, "request");
+        smoke(&assertions, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Assertions, ResponseTab::Tests, "request");
+        assertions.draft["assertions"] = json!([]);
+        smoke(&assertions, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Assertions, ResponseTab::Assertions, "request");
+
+        // Every body kind, including malformed JSON, empty/new form-data file rows.
+        let bodies = [
+            json!({ "type": "none" }),
+            json!({ "type": "json", "content": "{\n  \"a\": 1\n}" }),
+            json!({ "type": "json", "content": "{broken" }),
+            json!({ "type": "raw", "content": "hello", "contentType": "text/plain" }),
+            json!({ "type": "formUrlEncoded", "items": [
+                { "id": "f1", "key": "a", "value": "1", "enabled": true, "type": "text" },
+                { "id": "f2", "key": "off", "value": "2", "enabled": false, "type": "text" },
+            ] }),
+            json!({ "type": "formData", "items": [
+                { "id": "b1", "key": "note", "value": "x", "enabled": true, "file": false, "fileName": "", "contentType": "", "type": "text" },
+                { "id": "b2", "key": "avatar", "value": "aGVsbG8=", "enabled": true, "file": true, "fileName": "a.png", "contentType": "image/png", "type": "file" },
+                { "id": "b3", "key": "pending", "value": "", "enabled": true, "file": true, "fileName": "", "contentType": "", "type": "file" },
+            ] }),
+            json!({ "type": "binary", "data": "aGVsbG8=", "fileName": "a.bin", "contentType": "application/octet-stream" }),
+            json!({ "type": "binary", "data": "", "fileName": "", "contentType": "" }),
+            json!({ "type": "graphql", "query": "query { a }", "variables": "{\n  \"id\": 1\n}" }),
+        ];
+        for (index, body) in bodies.into_iter().enumerate() {
+            let mut snap = rich_snapshot();
+            snap.draft["body"] = body;
+            let mode = if index % 2 == 0 { ThemeMode::Light } else { ThemeMode::Dark };
+            smoke(&snap, mode, SideView::Apis, DetailTab::Debug, EditorTab::Body, ResponseTab::Body, "request");
+        }
+
+        // GraphQL schema outline (expanded + introspecting/error states).
+        let mut graphql = rich_snapshot();
+        graphql.draft["body"] = json!({ "type": "graphql", "query": "", "variables": "" });
+        graphql.modal_fields.insert("graphql.schema".into(), json!({
+            "queryType": "Query",
+            "mutationType": "Mutation",
+            "types": [{
+                "name": "Query",
+                "kind": "OBJECT",
+                "description": null,
+                "fields": [{ "name": "user", "description": null, "type": "User", "args": [{ "name": "id", "type": "ID!" }] }]
+            }]
+        }).to_string());
+        smoke(&graphql, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Body, ResponseTab::Body, "request");
+        graphql.modal_fields.insert("graphql.introspecting".into(), "1".into());
+        graphql.modal_fields.insert("graphql.error".into(), "请求超时 token=abc".into());
+        graphql.modal_fields.remove("graphql.schema");
+        smoke(&graphql, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Body, ResponseTab::Body, "request");
+
+        // Bearer JWT inspector card (invalid token) and mTLS file picker chips.
+        let mut auth = rich_snapshot();
+        auth.draft["auth"] = json!({ "type": "bearer", "token": "header.payload.signature" });
+        smoke(&auth, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Auth, ResponseTab::Body, "request");
+        auth.draft["auth"] = json!({ "type": "mtls", "certPem": "", "keyPem": "", "caPem": "" });
+        smoke(&auth, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Auth, ResponseTab::Body, "request");
+
+        // Settings panel with active env, show-values toggle and secret variable.
+        let mut settings = rich_snapshot();
+        settings.snapshot["activeEnvironmentId"] = json!("e1");
+        settings.snapshot["environments"] = json!([{
+            "id": "e1", "name": "开发", "variables": [
+                { "key": "BASE", "value": "https://api.test", "enabled": true },
+                { "key": "TOKEN", "value": "plain-demo-secret", "enabled": true, "secret": true },
+            ]
+        }]);
+        settings.modal_fields.insert("settings.env.show".into(), "1".into());
+        settings.draft["httpVersion"] = json!("http2");
+        settings.draft["stream"] = json!("on");
+        smoke(&settings, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Settings, ResponseTab::Body, "request");
+        settings.snapshot["environments"] = json!([]);
+        settings.modal_fields.insert("settings.env.show".into(), "0".into());
+        smoke(&settings, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Settings, ResponseTab::Body, "request");
+
+        // Bulk edit modal: valid decode with tabs/preview, json decode error, copied state.
+        let mut bulk = rich_snapshot();
+        bulk.modal = "bulk-edit-rows".into();
+        bulk.modal_fields.insert("bulk.target".into(), "headers".into());
+        bulk.modal_fields.insert("bulk.text".into(), "x-trace: 1\nX-User: neo".into());
+        bulk.modal_fields.insert("bulk.format".into(), "kv".into());
+        bulk.modal_fields.insert("bulk.caseStyle".into(), "camel".into());
+        bulk.modal_fields.insert("bulk.mode".into(), "append".into());
+        bulk.modal_fields.insert("bulk.copied".into(), "1".into());
+        smoke(&bulk, ThemeMode::Light, SideView::Apis, DetailTab::Debug, EditorTab::Params, ResponseTab::Body, "request");
+        bulk.modal_fields.insert("bulk.format".into(), "json".into());
+        bulk.modal_fields.insert("bulk.text".into(), "{".into());
+        bulk.modal_fields.remove("bulk.copied");
+        smoke(&bulk, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Headers, ResponseTab::Body, "request");
+    }
+
 }

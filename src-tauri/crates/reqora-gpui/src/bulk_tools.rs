@@ -31,7 +31,7 @@ impl BulkFormat {
         }
     }
 
-    pub fn from_str(text: &str) -> Self {
+    pub fn parse(text: &str) -> Self {
         match text {
             "json" => Self::Json,
             "desc" => Self::Desc,
@@ -49,7 +49,7 @@ pub enum CaseStyle {
 }
 
 impl CaseStyle {
-    pub fn from_str(text: &str) -> Self {
+    pub fn parse(text: &str) -> Self {
         match text {
             "camel" => Self::Camel,
             "pascal" => Self::Pascal,
@@ -66,7 +66,7 @@ pub enum BulkMode {
 }
 
 impl BulkMode {
-    pub fn from_str(text: &str) -> Self {
+    pub fn parse(text: &str) -> Self {
         match text {
             "append" => Self::Append,
             _ => Self::Replace,
@@ -208,7 +208,7 @@ fn parse_key_value_text(text: &str) -> BulkParseResult {
         let cells = if has_tab || first.is_some() {
             split_quoted(&line, separator)
         } else {
-            vec![line.clone()]
+            vec![line]
         };
         let key = unquote(cells.first().map(String::as_str).unwrap_or(""));
         if key.trim().is_empty() {
