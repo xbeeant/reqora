@@ -5,7 +5,6 @@ description = "Reqora - a local-first, multi-protocol API workbench built with T
 authors = ["xbeeant"]
 license = "MIT"
 repository = "https://github.com/xbeeant/reqora"
-homepage = "https://github.com/xbeeant/reqora"
 edition = "2024"
 
 [lints]
