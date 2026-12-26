@@ -1,3 +1,4 @@
+pub mod case_tools;
 pub mod diff;
 pub mod mock_tools;
 pub mod scenario_tools;

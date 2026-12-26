@@ -298,7 +298,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         });
         let delete_btn = clickable_tip_icon(cx, format!("collection-delete-{col_id}"), IconName::Trash, cx.t("shell.deleteCollection"), {
             let c = col_id.clone();
-            let n = name.clone();
+            let n = name;
             move || vec![
                 Intent::SetModalField("collection.delete.id".into(), c.clone()),
                 Intent::SetModalField("collection.delete.name".into(), n.clone()),

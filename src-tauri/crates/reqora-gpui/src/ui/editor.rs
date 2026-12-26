@@ -26,10 +26,6 @@ const BODY_TYPES: [(&str, &str); 7] = [
     ("none", "无"), ("json", "JSON"), ("raw", "Raw"), ("formUrlEncoded", "Form URL"),
     ("formData", "Form Data"), ("binary", "Binary"), ("graphql", "GraphQL"),
 ];
-const AUTH_TYPES: [(&str, &str); 6] = [
-    ("none", "无"), ("inherit", "继承集合"), ("bearer", "Bearer"), ("basic", "Basic"),
-    ("apiKey", "API Key"), ("oauth2", "OAuth 2"),
-];
 // Web `ProtocolBar.tsx`: HTTP / WS / TCP / MQTT / SOAP (gRPC lives in the
 // topbar gRPC debug entry, not the inline protocol segment).
 const PROTOCOLS: [(&str, &str); 5] = [
@@ -853,9 +849,9 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                         Intent::OAuth2Op(serde_json::json!({ "op": "token" }))
                     };
                     let mut actions = div().flex().items_center().gap(px(8.))
-                        .child(wb_button(cx, "oauth-get-token", BtnKind::Primary, None, &t("request.editor.oauth.getToken"), move || get_token_intent.clone()));
+                        .child(wb_button(cx, "oauth-get-token", BtnKind::Primary, None, t("request.editor.oauth.getToken"), move || get_token_intent.clone()));
                     if is_auth_code {
-                        actions = actions.child(button(cx, "oauth-exchange", &t("request.editor.oauth.exchange"), || {
+                        actions = actions.child(button(cx, "oauth-exchange", t("request.editor.oauth.exchange"), || {
                             Intent::OAuth2Op(serde_json::json!({ "op": "exchange" }))
                         }));
                     }
@@ -1085,13 +1081,6 @@ fn auth_history_text(auth: &Value) -> String {
         _ => String::new(),
     };
     if text.is_empty() { "未知".into() } else { text }
-}
-
-fn wrap_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
-    let p = palette(cx.mode);
-    div().flex().items_center().gap(px(8.))
-        .child(div().w(px(112.)).child(label(title, 10.5, p.ink_soft)))
-        .child(div().flex_1().min_w(px(0.)).child(var_field(cx, id, field(cx, id, placeholder))))
 }
 
 fn env_vars(cx: &Cx<'_>) -> Vec<(String, String)> {
