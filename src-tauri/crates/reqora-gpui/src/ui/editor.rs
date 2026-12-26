@@ -1,21 +1,24 @@
-//! Request editor: protocol bar, method/URL/send controls, resolved URL bar,
-//! and all seven configuration tabs with real editable forms.
+//! Request editor: two-row request header (`.wb-req-bar` + `.wb-resolved`),
+//! split send button with mode menu, eight configuration tabs and forms.
 
 use gpui_kit::prelude::*;
 use gpui_kit::component::input::Position;
-use gpui_kit::{Div, MouseButton, div, px};
+use gpui_kit::{BoxShadow, Div, FontWeight, MouseButton, SharedString, div, hsla, px};
 use serde_json::Value;
 
+use crate::i18n::localize_text;
 use crate::state::{EditorTab, Intent};
-use crate::theme::{method_color, palette};
+use crate::theme::palette;
 use crate::variable_tools::{apply_completion, utf16_column};
 
 use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    area_box, button, chip, clickable, clickable_many, danger_button, field, input_box, label,
-    primary_button, raw_label, raw_mono, section_title, status_pill,
+    area_box, button, chip, clickable, clickable_many, field, hint_card, icon_button,
+    input_box, label, mini_badge, raw_label, raw_mono, section_title,
+    status_pill, styled_input, table_cell_input, text, url_input, wb_button, wb_button_shape,
+    wb_copy_button, BtnKind,
 };
 use super::Cx;
 
@@ -137,46 +140,114 @@ fn toggle_row(
     )
 }
 
-fn row_table(cx: &Cx<'_>, target: &str, rows: &[Value], title: &str, value_label: &str) -> Div {
+/// KeyValueTable card (`.wb-table`): rounded bordered card on surface, muted
+/// header (启用 / Key / Value / 私密), h36 rows with mono cells, hover row,
+/// trailing add-row and optional bulk-edit toolbar.
+fn kv_table(
+    cx: &Cx<'_>,
+    target: &str,
+    rows: &[Value],
+    bulk_modal: Option<&'static str>,
+) -> Div {
     let p = palette(cx.mode);
     let target_owned = target.to_string();
-    let mut col = div().flex().flex_col().gap(px(4.));
-    col = col.child(
-        div().flex().items_center().gap(px(8.)).px(px(4.)).py(px(4.)).border_b_1().border_color(p.border)
-            .child(div().w(px(38.)).child(label("启用", 10., p.ink_faint)))
-            .child(div().flex_1().child(label(title, 10., p.ink_faint)))
-            .child(div().flex_1().child(label(value_label, 10., p.ink_faint)))
-            .child(div().w(px(26.))),
-    );
+    let enabled_count = rows.iter().filter(|row| {
+        row.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+            && !row.get("key").and_then(Value::as_str).unwrap_or("").trim().is_empty()
+    }).count();
+    let mut card = div().flex().flex_col().rounded(px(6.)).border_1().border_color(p.border)
+        .bg(p.surface).overflow_hidden();
+    if let Some(modal) = bulk_modal {
+        let count_text = cx.t("request.kv.count").replace("{count}", &enabled_count.to_string());
+        let bulk_el = div().h(px(24.)).px(px(8.)).flex().items_center().gap(px(4.)).rounded(px(7.))
+            .border_1().border_color(p.border).bg(p.surface)
+            .text_size(px(10.)).text_color(p.ink_soft)
+            .child(icon(IconName::ListPlus, 12., p.ink_soft))
+            .child(SharedString::from(localize_text("批量编辑")));
+        card = card.child(
+            div().flex().items_center().justify_end().gap(px(8.)).px(px(8.)).py(px(4.))
+                .border_b_1().border_color(p.border).bg(p.surface_muted)
+                .child(text(count_text, 11., p.ink_faint, FontWeight::NORMAL))
+                .child(widgets_clickable(cx, bulk_el, modal)),
+        );
+    }
+    let border_soft = p.border.alpha(0.7);
+    let header = div().flex().items_center().border_b_1().border_color(p.border).bg(p.surface_muted)
+        .text_size(px(11.)).line_height(px(16.)).text_color(p.ink_faint).font_weight(FontWeight::MEDIUM)
+        .child(div().w(px(34.)).py(px(6.)).flex().justify_center()
+            .child(SharedString::from(localize_text("启用"))))
+        .child(div().flex_1().min_w(px(0.)).py(px(6.)).pl(px(8.)).border_l_1().border_color(border_soft)
+            .child(SharedString::from("Key")))
+        .child(div().flex_1().min_w(px(0.)).py(px(6.)).pl(px(8.)).border_l_1().border_color(border_soft)
+            .child(SharedString::from("Value")))
+        .child(div().w(px(92.)).py(px(6.)).flex().items_center().justify_center().gap(px(4.))
+            .border_l_1().border_color(border_soft)
+            .child(icon(IconName::LockKeyhole, 12., p.ink_faint))
+            .child(SharedString::from(localize_text("私密"))))
+        .child(div().w(px(34.)));
+    card = card.child(header);
     for row in rows {
         let id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let secret_value = row.get("secret").and_then(Value::as_bool);
+        let is_secret = secret_value.unwrap_or(false);
         let key_id = super::row_input_id(target, &id, "key");
         let value_id = super::row_input_id(target, &id, "value");
         let t_toggle = target_owned.clone();
         let id_toggle = id.clone();
+        let t_secret = target_owned.clone();
+        let id_secret = id.clone();
         let t_del = target_owned.clone();
-        let id_del = id;
         let toggle = clickable(cx,
-            div().w(px(38.)).flex().items_center().justify_center()
-                .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 12., if enabled { p.brand[5] } else { p.ink_faint })),
+            div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
+                .child(icon(if enabled { IconName::SquareCheck } else { IconName::Square }, 14.,
+                    if enabled { p.brand[5] } else { p.ink_faint })),
             move || Intent::ToggleRowEnabled(t_toggle.clone(), id_toggle.clone(), (!enabled).to_string()));
+        let policy_label = if is_secret {
+            cx.t("request.kv.localOnly")
+        } else if secret_value == Some(false) {
+            cx.t("request.kv.policy.shared")
+        } else {
+            cx.t("request.kv.policy.auto")
+        };
+        let policy_color = if is_secret { p.warn } else if secret_value == Some(false) { p.ok } else { p.ink_faint };
+        let secret_cell = div().w(px(92.)).h(px(36.)).flex().items_center().justify_center().gap(px(4.))
+            .border_l_1().border_color(border_soft)
+            .when(is_secret, |el| el.bg(p.warn_soft))
+            .child(clickable(cx,
+                icon(if is_secret { IconName::SquareCheck } else { IconName::Square }, 12.,
+                    if is_secret { p.brand[5] } else { p.ink_faint }),
+                move || Intent::ToggleRowSecret(t_secret.clone(), id_secret.clone())))
+            .child(text(policy_label, 10., policy_color, FontWeight::MEDIUM));
         let delete = clickable(cx,
-            div().w(px(26.)).flex().items_center().justify_center().child(icon(IconName::X, 13., p.ink_faint)),
-            move || Intent::DeleteRow(t_del.clone(), id_del.clone()));
-        col = col.child(
-            div().flex().items_center().gap(px(8.)).px(px(2.)).py(px(2.))
+            div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
+                .child(icon(IconName::Trash, 13., p.ink_faint)),
+            move || Intent::DeleteRow(t_del.clone(), id.clone()));
+        card = card.child(
+            div().flex().items_center().border_b_1().border_color(border_soft)
                 .when(!enabled, |el| el.opacity(0.55))
                 .child(toggle)
-                .child(div().flex_1().min_w(px(0.)).child(field(cx, &key_id, "键")))
-                .child(div().flex_1().min_w(px(0.)).child(field(cx, &value_id, "值")))
+                .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+                    .border_l_1().border_color(border_soft)
+                    .child(table_cell_input(cx, &key_id, "Key")))
+                .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+                    .border_l_1().border_color(border_soft)
+                    .child(table_cell_input(cx, &value_id, "Value")))
+                .child(secret_cell)
                 .child(delete),
         );
     }
-    if rows.is_empty() {
-        col = col.child(div().px(px(8.)).py(px(12.)).child(label("暂无条目，点击下方按钮新增或批量粘贴", 11., p.ink_faint)));
-    }
-    col
+    let add_label = if target == "query" { "＋ 新增参数" } else { "＋ 新增请求头" };
+    let add_target = target_owned;
+    card = card.child(clickable(cx,
+        div().h(px(34.)).px(px(10.)).flex().items_center()
+            .child(text(add_label, 11., p.ink_faint, FontWeight::NORMAL)),
+        move || Intent::AddRow(add_target.clone(), "row".into())));
+    card
+}
+
+fn widgets_clickable(cx: &Cx<'_>, element: Div, modal: &'static str) -> Div {
+    clickable(cx, element, move || Intent::OpenModal(modal.into()))
 }
 
 pub fn request_editor(cx: &Cx<'_>) -> Div {
@@ -185,114 +256,209 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
     let method = draft.get("method").and_then(Value::as_str).unwrap_or("GET");
     let protocol = draft.get("protocol").and_then(Value::as_str).unwrap_or("http");
     let frozen = super::active_tab_frozen(cx.snap);
-
-    let mut cfg = div().h(px(36.)).flex().items_stretch().flex_shrink_0()
-        .border_b_1().border_color(p.border).bg(p.surface);
-    for tab in EditorTab::ALL {
-        let active = cx.editor_tab == tab;
-        let cell = div().h_full().flex().items_center().gap(px(5.)).px(px(10.))
-            .border_b_2().border_color(if active { p.brand[5] } else { gpui_kit::rgba(0x00000000) })
-            .child(label(tab.label(), 11., if active { p.brand[6] } else { p.ink_faint }));
-        cfg = cfg.child(clickable(cx, cell, move || Intent::SetEditorTab(tab)));
-    }
-    cfg = cfg.child(div().ml_auto().flex().items_center().gap(px(6.)).pr(px(8.))
-        .child(label(format!("TLS · {}s", cx.snap.snapshot.get("settings").and_then(Value::as_object).and_then(|s| s.get("timeoutSecs")).and_then(Value::as_u64).unwrap_or(30)), 10., p.ink_faint)));
-
-    let send_id = if cx.snap.is_sending { "editor-cancel" } else { "editor-send" };
-    let send_button = if cx.snap.is_sending {
-        danger_button(cx, send_id, "取消发送", || Intent::CancelSend(String::new()))
-    } else {
-        primary_button(cx, send_id, "发送", || Intent::SendCurrent)
-    };
-    let download_button = button(cx, "editor-send-download", "发送并下载", || Intent::SendCurrentDownload);
-    let save_button = button(cx, "editor-save", if frozen { "只读冻结" } else { "保存" }, || Intent::SaveRequest);
-    let curl_button = button(cx, "editor-import-curl", "导入 cURL", || Intent::OpenModal("curl-current".into()));
-
-    // Resolved URL bar: environment switcher, resolved preview, missing vars.
-    let envs = cx.snap.snapshot.get("environments").and_then(Value::as_array).cloned().unwrap_or_default();
-    let active_env = cx.snap.snapshot.get("activeEnvironmentId").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut env_bar = div().flex().items_center().gap(px(5.)).flex_wrap();
-    if envs.is_empty() {
-        env_bar = env_bar.child(clickable(cx,
-            div().px(px(7.)).py(px(2.)).rounded(px(5.)).bg(p.warn_soft).border_1().border_color(p.warn)
-                .child(label("未配置环境 · 点击管理", 9.5, p.warn)),
-            || Intent::OpenModal("environment".into())));
-    } else {
-        for env in &envs {
-            let id = env.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let name = env.get("name").and_then(Value::as_str).unwrap_or("环境").to_string();
-            let active = active_env == id;
-            env_bar = env_bar.child(clickable(cx,
-                div().px(px(7.)).py(px(2.)).rounded(px(5.))
-                    .border_1().border_color(if active { p.brand[3] } else { p.border })
-                    .bg(if active { p.brand[0] } else { p.surface_muted })
-                    .child(raw_label(name, 9.5, if active { p.brand[6] } else { p.ink_soft })),
-                move || Intent::ChangeEnvironment(id.clone())));
-        }
-    }
+    let sending = cx.snap.is_sending;
+    let settings = cx.snap.snapshot.get("settings").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let timeout = settings.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30);
+    let verify_tls = settings.get("verifyTls").and_then(Value::as_bool).unwrap_or(true);
+    let hide_http_actions = matches!(protocol, "ws" | "mqtt");
+    let show_body = protocol == "http" || protocol == "soap";
     let resolved = if cx.snap.resolved_url.is_empty() {
         draft.get("url").and_then(Value::as_str).unwrap_or("").to_string()
     } else {
         cx.snap.resolved_url.clone()
     };
+
+    // ---- Row 1: `.wb-req-bar` (method · URL · send split · save · copy) ----
+    let url_ph = match protocol {
+        "ws" => cx.t("request.editor.url.placeholder.ws"),
+        "tcp" => cx.t("request.editor.url.placeholder.tcp"),
+        "mqtt" => cx.t("request.editor.url.placeholder.mqtt"),
+        "soap" => cx.t("request.editor.url.placeholder.soap"),
+        _ => cx.t("request.editor.url.placeholder.http"),
+    };
+    let send_wrap = {
+        let mut wrap = div().relative().flex_shrink_0();
+        if sending {
+            wrap = wrap.child(wb_button(cx, "editor-cancel", BtnKind::Danger, None, "取消发送", || {
+                Intent::CancelSend(String::new())
+            }));
+        } else {
+            let mut group = div().flex().items_stretch().flex_shrink_0();
+            if !hide_http_actions {
+                group = group
+                    .child(wb_button_shape(cx, "editor-send", BtnKind::Primary, Some(IconName::Play), "发送",
+                        None, true, false, None, || Intent::SendCurrent))
+                    .child(wb_button_shape(cx, "editor-send-toggle", BtnKind::Primary, Some(IconName::ChevronDown), "",
+                        Some(30.), false, true, Some(gpui_kit::rgb(0xFFFFFF).alpha(0.3)), || Intent::ToggleSendMenu));
+            }
+            if !hide_http_actions && cx.snap.send_menu_open {
+                let menu_item = |icon_name: IconName, title: &'static str, hint: &'static str, make: fn() -> Intent| -> Div {
+                    let el = div().w_full().flex().items_start().gap(px(10.)).rounded(px(6.)).px(px(10.)).py(px(8.))
+                        .child(div().pt(px(2.)).child(icon(icon_name, 14., p.brand[5])))
+                        .child(div().flex().flex_col().items_start().min_w(px(0.))
+                            .child(text(title, 12., p.ink, FontWeight::SEMIBOLD))
+                            .child(div().text_size(px(10.5)).line_height(px(15.)).text_color(p.ink_faint)
+                                .child(SharedString::from(localize_text(hint)))));
+                    clickable(cx, el, make)
+                };
+                let menu = div().absolute().top(px(40.)).right(px(0.)).w(px(248.)).rounded(px(8.))
+                    .border_1().border_color(p.border).bg(p.surface).p(px(4.))
+                    .child(menu_item(IconName::Play, "发送", "响应写入执行历史，并在响应区查看", || Intent::SendCurrent))
+                    .child(menu_item(IconName::Download, "发送并下载", "把完整响应保存为文件，不写入执行历史", || Intent::SendCurrentDownload));
+                wrap = wrap.child(super::widgets::modal_shadow(menu, cx.mode));
+            }
+            wrap = wrap.child(group);
+        }
+        wrap
+    };
+    let bar = div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(10.))
+        .border_b_1().border_color(p.border)
+        .child(if protocol == "ws" {
+            div().w(px(62.)).h(px(34.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(7.))
+                .border_1().border_color(p.border).bg(p.surface_muted)
+                .child(text("WS", 11., p.brand[6], FontWeight::BOLD))
+        } else {
+            clickable(cx,
+                div().w(px(104.)).h(px(34.)).flex_shrink_0().flex().items_center().justify_between().px(px(8.))
+                    .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
+                    .child(text(method, 12., p.ink, FontWeight::BOLD))
+                    .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
+                || Intent::CycleMethod)
+        })
+        .child({
+            let mut url_area = div().relative().flex_1().min_w(px(0.)).child(url_input(cx, "url", &url_ph));
+            if let Some(menu) = cx.var_menu {
+                url_area = url_area.child(gpui_kit::deferred(variable_menu(cx, menu)));
+            }
+            url_area
+        })
+        .when(sending, |el| el.child(super::widgets::send_pulse(&p)))
+        .child(send_wrap)
+        .child(wb_button(cx, "editor-save", BtnKind::Ghost, Some(IconName::Save),
+            if frozen { "只读冻结" } else { "保存" }, || Intent::SaveRequest))
+        .child(wb_copy_button(cx, "editor-copy-link", IconName::Share2, "复制链接", resolved.clone()));
+
+    // ---- Row 2: `.wb-resolved` (name · resolved URL · protocol segment · SSE · TLS) ----
     let mut resolved_bar = div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(5.))
         .border_b_1().border_color(p.border).bg(p.surface_muted)
-        .child(label("URL", 9.5, p.ink_faint))
-        .child(div().flex_1().min_w(px(0.)).child(if resolved.is_empty() { label("输入请求 URL 后在此预览变量替换结果", 10., p.ink_soft) } else { raw_mono(resolved.as_str(), 10., p.ink_soft) }))
-        .child(env_bar);
-    if !cx.snap.missing_variables.is_empty() {
+        .child(icon(IconName::Braces, 12., p.ink_faint))
+        .child(div().w(px(144.)).flex_shrink_0()
+            .child(styled_input(cx, "draft.name", &cx.t("request.editor.name.placeholder.request"), 24., 11., false, 4., 6.)))
+        .child(text("→", 10.5, p.ink_faint, FontWeight::NORMAL))
+        .child(div().flex_1().min_w(px(0.)).overflow_hidden()
+            .child(if resolved.is_empty() {
+                text("—", 10.5, p.ink_faint, FontWeight::NORMAL)
+            } else {
+                raw_mono(resolved, 10.5, p.ink_soft)
+            }));
+    // `.wb-segment .wb-segment-xs`: HTTP / WS / TCP / MQTT / SOAP
+    let mut seg = div().flex().items_center().gap(px(1.)).p(px(2.)).rounded(px(6.)).flex_shrink_0()
+        .border_1().border_color(p.border).bg(p.surface_muted);
+    for (key, text_label) in PROTOCOLS {
+        let active = protocol == key;
+        let cell = div().px(px(9.)).py(px(2.)).rounded(px(4.)).text_size(px(10.)).line_height(px(14.))
+            .text_color(if active { p.brand[6] } else { p.ink_faint })
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(active, |el| el.bg(p.surface)
+                .shadow(vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.08)).blur_radius(px(2.))]))
+            .child(SharedString::from(localize_text(text_label)));
+        seg = seg.child(clickable(cx, cell, move || Intent::SetDraftField("protocol".into(), key.into())));
+    }
+    resolved_bar = resolved_bar.child(seg);
+    if !matches!(protocol, "tcp" | "mqtt" | "soap") {
+        let stream_mode = draft.get("stream").and_then(Value::as_str).unwrap_or("auto");
+        let mode_label = match stream_mode {
+            "on" => cx.t("request.editor.stream.on"),
+            "off" => cx.t("request.editor.stream.off"),
+            _ => cx.t("request.editor.stream.auto"),
+        };
+        let active = stream_mode != "auto";
+        let sse = div().h(px(24.)).px(px(8.)).flex().items_center().gap(px(4.)).rounded(px(7.)).flex_shrink_0()
+            .border_1().border_color(if active { p.brand[4] } else { p.border })
+            .bg(if active { p.brand[0] } else { p.surface })
+            .text_size(px(10.)).text_color(if active { p.brand[6] } else { p.ink_faint })
+            .child(icon(IconName::Radio, 12., if active { p.brand[6] } else { p.ink_faint }))
+            .child(SharedString::from(format!("SSE {mode_label}")));
+        let next_mode = match stream_mode { "auto" => "on", "on" => "off", _ => "auto" };
+        resolved_bar = resolved_bar.child(clickable(cx, sse, move || Intent::SetDraftField("stream".into(), next_mode.into())));
+    }
+    if frozen {
         resolved_bar = resolved_bar.child(
-            div().px(px(7.)).py(px(2.)).rounded(px(5.)).bg(p.warn_soft).border_1().border_color(p.warn)
-                .child(div().flex().items_center().gap(px(3.)).child(label("缺少变量:", 9.5, p.warn)).child(raw_label(cx.snap.missing_variables.join(", "), 9.5, p.warn))),
+            div().h(px(24.)).px(px(8.)).flex().items_center().gap(px(4.)).rounded(px(7.)).flex_shrink_0()
+                .border_1().border_color(p.border).bg(p.surface)
+                .text_size(px(10.)).text_color(p.ink_faint)
+                .child(icon(IconName::Lock, 12., p.ink_faint))
+                .child(SharedString::from(localize_text("只读"))),
         );
     }
-    resolved_bar = resolved_bar.child(clickable(cx,
-        div().px(px(7.)).py(px(2.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
-            .child(label("管理环境", 9.5, p.ink_soft)),
-        || Intent::OpenModal("environment".into())));
-
-    // Protocol switcher bar (http / ws / mqtt / soap / grpc).
-    let mut proto_bar = div().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.))
-        .border_b_1().border_color(p.border).bg(p.surface);
-    for (key, text) in PROTOCOLS {
-        proto_bar = proto_bar.child(chip(cx, text, protocol == key, move || Intent::SetDraftField("protocol".into(), key.into())));
+    if !cx.snap.missing_variables.is_empty() {
+        let warn_text = cx.t("request.editor.warn.unresolved")
+            .replace("{count}", &cx.snap.missing_variables.len().to_string());
+        resolved_bar = resolved_bar.child(
+            div().flex().items_center().gap(px(4.)).rounded(px(5.)).px(px(7.)).py(px(2.)).flex_shrink_0()
+                .bg(p.warn_soft).child(text(warn_text, 10., p.warn, FontWeight::BOLD)),
+        );
     }
-    proto_bar = proto_bar.child(div().ml_auto().flex().items_center().gap(px(6.))
-        .child(label(match protocol {
-            "ws" => "WebSocket 会话 · 连接/发送/关闭",
-            "mqtt" => "MQTT 3.1.1/5 · 连接/订阅/发布",
-            "soap" => "SOAP · XML 信封 + SOAPAction",
-            "grpc" => "gRPC · 反射/调用",
-            _ => "HTTP · 唯一发送链 reqora-core",
-        }, 9.5, p.ink_faint))
-        .child(clickable(cx,
-            div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
-                .child(label("协议面板", 9.5, p.ink_soft)),
-            || Intent::ToggleProtocolDock)));
+    let dock_open = cx.snap.modal_fields.get("protocolOpen").map(String::as_str) == Some("1");
+    resolved_bar = resolved_bar.child(icon_button(cx, "protocol-dock-toggle", IconName::Network, 24., 12., dock_open,
+        Some(SharedString::from(localize_text("协议面板"))), || Intent::ToggleProtocolDock));
+    resolved_bar = resolved_bar.child(text(
+        format!("TLS {} · {}s", if verify_tls { cx.t("request.editor.tls.on") } else { cx.t("request.editor.tls.off") }, timeout),
+        10., p.ink_faint, FontWeight::NORMAL));
+
+    // ---- `.wb-cfg-tabs`: eight tabs with live count badges ----
+    let query_rows = draft.get("query").and_then(Value::as_array).cloned().unwrap_or_default();
+    let header_rows = draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
+    let enabled_count = |rows: &[Value]| rows.iter().filter(|row| {
+        row.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+            && !row.get("key").and_then(Value::as_str).unwrap_or("").trim().is_empty()
+    }).count();
+    let auth_kind = auth_type(draft);
+    let body_kind = body_type(draft);
+    let pre_nonempty = draft.get("preScript").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false);
+    let post_nonempty = draft.get("postScript").and_then(Value::as_str).map(|v| !v.trim().is_empty()).unwrap_or(false);
+    let assertion_count = draft.get("assertions").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let tab_badge = |tab: EditorTab| -> Option<usize> {
+        match tab {
+            EditorTab::Params => Some(enabled_count(&query_rows)).filter(|n| *n > 0),
+            EditorTab::Headers => Some(enabled_count(&header_rows)).filter(|n| *n > 0),
+            EditorTab::Body => (body_kind != "none").then_some(1),
+            EditorTab::Auth => (auth_kind != "none").then_some(1),
+            EditorTab::PreScript => pre_nonempty.then_some(1),
+            EditorTab::PostScript => post_nonempty.then_some(1),
+            EditorTab::Assertions => Some(assertion_count).filter(|n| *n > 0),
+            EditorTab::Settings => None,
+        }
+    };
+    let hover_ink = p.ink;
+    let mut cfg = div().h(px(36.)).flex().items_stretch().gap(px(2.)).px(px(8.)).flex_shrink_0()
+        .border_b_1().border_color(p.border).bg(p.surface);
+    for tab in EditorTab::ALL {
+        if tab == EditorTab::Body && !show_body {
+            continue;
+        }
+        let active = cx.editor_tab == tab;
+        let mut cell = div().relative().h(px(36.)).flex().flex_shrink_0().items_center().gap(px(5.)).px(px(10.))
+            .text_size(px(11.)).line_height(px(15.))
+            .text_color(if active { p.brand[6] } else { p.ink_faint })
+            .font_weight(if active { FontWeight::BOLD } else { FontWeight::MEDIUM })
+            .hover(move |style| style.text_color(hover_ink))
+            .child(SharedString::from(localize_text(tab.label())));
+        if let Some(count) = tab_badge(tab) {
+            cell = cell.child(mini_badge(count.to_string(), &p));
+        }
+        if active {
+            cell = cell.child(div().absolute().bottom(px(-1.)).left(px(8.)).right(px(8.)).h(px(2.))
+                .rounded_tl(px(2.)).rounded_tr(px(2.)).bg(p.brand[5]));
+        }
+        cfg = cfg.child(super::widgets::apply_click(
+            cell.tab_index(0),
+            super::widgets::on_intent(cx, move || Intent::SetEditorTab(tab)),
+        ));
+    }
 
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().bg(p.surface);
-    col = col.child(
-        div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(9.))
-            .border_b_1().border_color(p.border)
-            .child(clickable(cx,
-                div().w(px(104.)).h(px(34.)).flex().items_center().justify_center()
-                    .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface_muted)
-                    .child(label(method, 12., method_color(method, cx.mode)).child(icon(IconName::ChevronDown, 9., p.ink_faint))),
-                || Intent::CycleMethod))
-            .child({
-                let mut url_area = div().relative().flex_1().min_w(px(0.))
-                    .child(input_box(cx, "url", "输入请求 URL（支持 {{变量}} 补全）", 34.));
-                if let Some(menu) = cx.var_menu {
-                    url_area = url_area.child(gpui_kit::deferred(variable_menu(cx, menu)));
-                }
-                url_area
-            })
-            .when(cx.snap.is_sending, |el| el.child(super::widgets::send_pulse(&p)))
-            .child(send_button)
-            .child(download_button)
-            .child(save_button)
-            .child(curl_button),
-    );
+    col = col.child(bar);
     if frozen {
         let tab_id = cx.snap.active_tab.clone().unwrap_or_default();
         col = col.child(
@@ -304,12 +470,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                 }))),
         );
     }
-    let name_bar = div().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.))
-        .border_b_1().border_color(p.border).bg(p.surface)
-        .child(label("名称", 9.5, p.ink_faint))
-        .child(div().w(px(240.)).child(field(cx, "draft.name", "请求名称")));
-    col = col.child(resolved_bar).child(proto_bar).child(name_bar).child(cfg).child(editor_tab_body(cx));
-    col
+    col.child(resolved_bar).child(cfg).child(editor_tab_body(cx))
 }
 
 pub fn protocol_inline(cx: &Cx<'_>) -> Div {
@@ -401,28 +562,20 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
     match cx.editor_tab {
         EditorTab::Params => {
             let rows = draft.get("query").and_then(Value::as_array).cloned().unwrap_or_default();
-            col = col.child(section_title(format!("查询参数 · {} 项", rows.len()), &p))
-                .child(row_table(cx, "query", &rows, "键", "值"))
-                .child(div().flex().items_center().gap(px(6.))
-                    .child(button(cx, "query-add", "+ 新增参数", || Intent::AddRow("query".into(), "row".into())))
-                    .child(button(cx, "query-bulk", "批量粘贴", || Intent::OpenModal("bulk-query".into())))
-                    .child(label("支持 a=1&b=2、完整 URL 或每行一组，粘贴后自动拆分", 10., p.ink_faint)));
+            let mut hint = String::new();
+            hint.push_str(&cx.t("request.editor.params.hint.1"));
+            hint.push_str(" {{ ");
+            hint.push_str(&cx.t("request.editor.params.hint.2"));
+            hint.push_str(" {{VAR}} ");
+            hint.push_str(&cx.t("request.editor.params.hint.3"));
+            hint.push_str(" {{$uuid}} ");
+            hint.push_str(&cx.t("request.editor.params.hint.4"));
+            col = col.child(kv_table(cx, "query", &rows, Some("bulk-query")))
+                .child(hint_card(hint, &p));
         }
         EditorTab::Headers => {
             let rows = draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
-            col = col.child(section_title(format!("请求头 · {} 项", rows.len()), &p))
-                .child(row_table(cx, "headers", &rows, "Header", "Value"))
-                .child(div().flex().items_center().gap(px(6.)).flex_wrap()
-                    .child(button(cx, "headers-add", "+ 新增请求头", || Intent::AddRow("headers".into(), "row".into())))
-                    .child(button(cx, "hdr-json", "Content-Type: application/json", || {
-                        Intent::AddRowWithValues("headers".into(), "Content-Type".into(), "application/json".into())
-                    }))
-                    .child(button(cx, "hdr-accept", "Accept: application/json", || {
-                        Intent::AddRowWithValues("headers".into(), "Accept".into(), "application/json".into())
-                    }))
-                    .child(button(cx, "hdr-auth", "Authorization: Bearer", || {
-                        Intent::AddRowWithValues("headers".into(), "Authorization".into(), "Bearer {{token}}".into())
-                    })));
+            col = col.child(kv_table(cx, "headers", &rows, None));
             let vars = env_vars(cx);
             if !vars.is_empty() {
                 let mut chips = div().flex().items_center().gap(px(5.)).flex_wrap()
@@ -433,6 +586,17 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 }
                 col = col.child(chips);
             }
+            col = col.child(div().flex().items_center().gap(px(5.)).flex_wrap()
+                .child(text("常用 Header:", 10., p.ink_faint, FontWeight::NORMAL))
+                .child(chip(cx, "Content-Type: application/json", false, || {
+                    Intent::AddRowWithValues("headers".into(), "Content-Type".into(), "application/json".into())
+                }))
+                .child(chip(cx, "Accept: application/json", false, || {
+                    Intent::AddRowWithValues("headers".into(), "Accept".into(), "application/json".into())
+                }))
+                .child(chip(cx, "Authorization: Bearer", false, || {
+                    Intent::AddRowWithValues("headers".into(), "Authorization".into(), "Bearer {{token}}".into())
+                })));
         }
         EditorTab::Body => {
             let kind = body_type(draft);
@@ -552,14 +716,31 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 .child(label("快速模板:", 10., p.ink_faint))
                 .child(chip(cx, "Bearer 鉴权", false, || Intent::ApplyTemplate("auth-bearer".into()))));
         }
-        EditorTab::Scripts => {
-            col = col.child(div().flex().items_center().gap(px(6.))
-                    .child(label("前置脚本（发送前执行）", 11., p.ink_soft))
+        EditorTab::PreScript => {
+            let mut hint = String::new();
+            hint.push_str(&cx.t("request.editor.pre.hint.1"));
+            hint.push_str(" {{变量}} ");
+            hint.push_str(&cx.t("request.editor.pre.hint.2"));
+            hint.push_str(" {{...}} ");
+            hint.push_str(&cx.t("request.editor.pre.hint.3"));
+            col = col.child(div().flex().items_center().gap(px(8.))
+                    .child(text("前置脚本（发送前执行）", 11.5, p.ink_soft, FontWeight::SEMIBOLD))
                     .child(div().ml_auto().child(chip(cx, "插入脚本模板", false, || Intent::OpenModal("code-template".into())))))
-                .child(area_box(cx, "draft.preScript", 130.))
-                .child(label("后置脚本（收到响应后执行）", 11., p.ink_soft))
-                .child(area_box(cx, "draft.postScript", 130.))
-                .child(label("脚本在 reqora-core 受限运行时执行；敏感变量不会进入运行日志", 10., p.ink_faint));
+                .child(area_box(cx, "draft.preScript", 150.))
+                .child(hint_card(hint, &p));
+        }
+        EditorTab::PostScript => {
+            let mut hint = String::new();
+            hint.push_str(&cx.t("request.editor.post.hint.1"));
+            hint.push_str(" test() ");
+            hint.push_str(&cx.t("request.editor.post.hint.2"));
+            hint.push_str(" assert() ");
+            hint.push_str(&cx.t("request.editor.post.hint.4"));
+            col = col.child(div().flex().items_center().gap(px(8.))
+                    .child(text("后置脚本（收到响应后执行）", 11.5, p.ink_soft, FontWeight::SEMIBOLD))
+                    .child(div().ml_auto().child(chip(cx, "插入脚本模板", false, || Intent::OpenModal("code-template".into())))))
+                .child(area_box(cx, "draft.postScript", 150.))
+                .child(hint_card(hint, &p));
         }
         EditorTab::Assertions => {
             let rows = draft.get("assertions").and_then(Value::as_array).cloned().unwrap_or_default();

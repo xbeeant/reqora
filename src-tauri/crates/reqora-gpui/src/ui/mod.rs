@@ -10,7 +10,7 @@ use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_pane
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable;
 use gpui_kit::assets::IconName;
-use gpui_kit::{Context, Div, MouseButton, Window, actions, div, px};
+use gpui_kit::{Context, Div, FontWeight, MouseButton, Window, actions, div, px};
 use serde_json::{Value, json};
 
 use crate::i18n::{Lang, localize_text};
@@ -255,6 +255,7 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("env.newName", ""), ("env.renameName", ""), ("env.var.key", ""), ("env.var.value", ""),
     ("env.import.text", ""), ("import.text", ""), ("curl.text", ""), ("bulk.text", ""),
     ("collection.create.name", ""), ("collection.rename.id", ""), ("collection.rename.name", ""),
+    ("collection.folder.id", ""), ("collection.folder.name", ""), ("settings.search", ""),
     ("collection.delete.id", ""), ("collection.delete.name", ""),
     ("collection.ctx.id", ""), ("collection.ctx.name", ""),
     ("collection.auth.id", ""), ("collection.auth.type", ""), ("collection.auth.token", ""),
@@ -465,32 +466,51 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
 // Topbar / tabs / detail tabs / split / console / status
 // ---------------------------------------------------------------------------
 
-fn top_icon_button(cx: &Cx<'_>, id: &'static str, name: IconName, tip: &'static str, make: impl Fn() -> Intent + Send + Sync + 'static) -> impl gpui_kit::IntoElement {
-    let p = palette(cx.mode);
-    let handler = widgets::on_intent(cx, make);
-    let tip: gpui_kit::SharedString = localize_text(tip).into();
-    div().id(id).h(px(28.)).w(px(28.)).flex().items_center().justify_center().rounded(px(7.))
-        .hover(|s| s.bg(p.hover))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-        .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
-            if let Some(h) = &handler { h(); }
-        })
-        .child(widgets::icon(name, 14., p.ink_faint))
+fn top_icon_button(
+    cx: &Cx<'_>,
+    id: &'static str,
+    name: IconName,
+    active: bool,
+    tip: gpui_kit::SharedString,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> gpui_kit::AnyElement {
+    widgets::icon_button(cx, id, name, 28., 14., active, Some(tip), make)
 }
 
-fn top_chip(cx: &Cx<'_>, id: &'static str, name: Option<IconName>, text: impl Into<gpui_kit::SharedString>, tip: &'static str, make: impl Fn() -> Intent + Send + Sync + 'static) -> impl gpui_kit::IntoElement {
+fn top_chip(
+    cx: &Cx<'_>,
+    id: &'static str,
+    name: Option<IconName>,
+    text: impl Into<gpui_kit::SharedString>,
+    tip: gpui_kit::SharedString,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> impl gpui_kit::IntoElement {
     let p = palette(cx.mode);
     let handler = widgets::on_intent(cx, make);
-    let tip: gpui_kit::SharedString = localize_text(tip).into();
     let raw: gpui_kit::SharedString = text.into();
-    div().id(id).h(px(28.)).px(px(9.)).flex().items_center().gap(px(5.)).rounded(px(7.))
+    let hover = p.hover;
+    div().id(id).h(px(28.)).px(px(9.)).flex().items_center().gap(px(6.)).rounded(px(7.))
         .border_1().border_color(p.border).bg(p.surface)
+        .hover(move |style| style.bg(hover))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
             if let Some(h) = &handler { h(); }
         })
-        .when_some(name, |el, icon_name| el.child(widgets::icon(icon_name, 13., p.ink_soft)))
-        .child(widgets::label(raw, 10.5, p.ink_soft))
+        .when_some(name, |el, icon_name| el.child(widgets::icon(icon_name, 14., p.ink_soft)))
+        .child(widgets::label(raw, 11., p.ink_soft))
+}
+
+/// Web topbar view labels (`VIEW_LABELS` + `core.view.*`).
+pub fn view_display_label(cx: &Cx<'_>) -> String {
+    match cx.view {
+        SideView::Apis => cx.t("core.view.apis"),
+        SideView::Cases => cx.t("core.view.cases"),
+        SideView::Scenarios => cx.t("core.view.scenarios"),
+        SideView::Suites => cx.t("shell.suites"),
+        SideView::Models => cx.t("core.view.models"),
+        SideView::Docs => cx.t("core.view.docs"),
+        SideView::History => cx.t("core.view.history"),
+    }
 }
 
 pub fn topbar(cx: &Cx<'_>) -> Div {
@@ -504,49 +524,55 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
                 .and_then(|envs| envs.iter().find(|e| e.get("id").and_then(Value::as_str) == Some(id)))
                 .and_then(|e| e.get("name")).and_then(Value::as_str).map(str::to_string)
         })
-        .unwrap_or_else(|| "无环境".into());
-    div().h(px(52.)).flex().items_center().gap(px(10.)).px(px(12.)).flex_shrink_0()
+        .unwrap_or_else(|| cx.t("shell.noEnv"));
+    let count: usize = cx.snap.snapshot.get("collections").and_then(Value::as_array)
+        .map(|cols| cols.iter().map(|c| c.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0)).sum())
+        .unwrap_or(0);
+    let count_text = cx.t("core.requestCount").replace("{count}", &count.to_string());
+    div().h(px(52.)).flex().items_center().gap(px(14.)).pl(px(14.)).pr(px(12.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface)
-        .child(div().flex().items_center().gap(px(8.))
+        .child(div().flex().items_center().gap(px(10.))
             .child(widgets::brand_mark(30.))
             .child(div().flex().flex_col()
-                .child(widgets::label("Reqora", 13., p.ink))
+                .child(widgets::text("Reqora", 13., p.ink, FontWeight::BOLD))
                 .child(widgets::label(cx.t("core.brand.tagline"), 10., p.ink_faint))))
         .child(div().pl(px(14.)).border_l_1().border_color(p.border).flex().items_center().gap(px(8.))
             .child(widgets::clickable(cx,
-                div().flex().items_center().gap(px(4.))
-                    .child(widgets::raw_label(project_name, 11.5, p.ink))
-                    .child(widgets::icon(IconName::ChevronDown, 11., p.ink_faint)),
+                div().flex().items_center().gap(px(4.)).rounded(px(5.)).px(px(4.)).py(px(2.))
+                    .child(widgets::raw_label(project_name, 11., p.ink_soft))
+                    .child(widgets::icon(IconName::ChevronDown, 12., p.ink_faint)),
                 || Intent::OpenModal("project-switcher".into())))
-            .child(widgets::label("/", 11., p.ink_faint))
-            .child(widgets::label(cx.view.label(), 11., p.ink_faint))
-            .child(div().h(px(18.)).px(px(6.)).flex().items_center().rounded(px(5.))
-                .bg(p.surface_muted).child(widgets::label(format!("{} 接口", cx.snap.snapshot.get("collections").and_then(Value::as_array).map(|cols| cols.iter().map(|c| c.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0)).sum::<usize>()).unwrap_or(0)), 9.5, p.ink_soft))))
+            .child(widgets::text("/", 11., p.ink_faint, FontWeight::NORMAL))
+            .child(widgets::text(view_display_label(cx), 11., p.ink_faint, FontWeight::NORMAL))
+            .child(widgets::mini_badge(count_text, &p)))
         .child(widgets::clickable_tip(cx,
             div().ml(px(8.)).h(px(28.)).px(px(9.)).flex().items_center().gap(px(6.)).rounded(px(7.))
                 .border_1().border_color(p.border).bg(p.surface)
-                .child(widgets::icon(IconName::Search, 13., p.ink_faint))
-                .child(widgets::label(cx.t("core.search"), 10.5, p.ink_soft))
+                .child(widgets::icon(IconName::Search, 14., p.ink_faint))
+                .child(widgets::label(cx.t("core.search"), 11., p.ink_soft))
                 .child(widgets::kbd("⌘K", &p)),
             "reqora-search",
             cx.t("core.search.title"),
             || Intent::OpenModal("search".into())))
-        .child(div().ml_auto().flex().items_center().gap(px(5.))
-            .child(top_chip(cx, "reqora-env", None, env_name, "core.environment", || Intent::OpenModal("environment".into())))
-            .child(div().mx(px(3.)).h(px(16.)).w(px(1.)).bg(p.border))
-            .child(top_chip(cx, "reqora-import", Some(IconName::Upload), cx.t("core.import"), "core.import.title", || Intent::OpenModal("import-export".into())))
-            .child(top_chip(cx, "reqora-export", Some(IconName::Download), cx.t("core.export"), "core.export.title", || Intent::OpenModal("import-export".into())))
-            .child(top_icon_button(cx, "reqora-console", IconName::Monitor, "core.console.open", || Intent::ToggleConsole))
-            .child(top_icon_button(cx, "reqora-theme-toggle", if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, if cx.mode == ThemeMode::Dark { "切换浅色模式" } else { "切换深色模式" }, || Intent::ToggleTheme))
-            .child(top_chip(cx, "reqora-lang", Some(IconName::Languages), cx.lang().code().to_uppercase(), "core.lang.title", {
+        .child(div().ml_auto().flex().items_center().gap(px(8.))
+            .child(widgets::label(cx.t("core.environment"), 10., p.ink_faint))
+            .child(top_chip(cx, "reqora-env", Some(IconName::Globe), env_name, cx.t("core.environment").into(), || Intent::OpenModal("environment".into())))
+            .child(div().mx(px(4.)).h(px(16.)).w(px(1.)).bg(p.border))
+            .child(top_chip(cx, "reqora-import", Some(IconName::Upload), cx.t("core.import"), cx.t("core.import.title").into(), || Intent::OpenModal("import-export".into())))
+            .child(top_chip(cx, "reqora-export", Some(IconName::Download), cx.t("core.export"), cx.t("core.export.title").into(), || Intent::OpenModal("import-export".into())))
+            .child(top_icon_button(cx, "reqora-console", IconName::Monitor, cx.show_console,
+                if cx.show_console { cx.t("core.console.close") } else { cx.t("core.console.open") }.into(), || Intent::ToggleConsole))
+            .child(top_icon_button(cx, "reqora-theme-toggle", if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, false,
+                localize_text(if cx.mode == ThemeMode::Dark { "切换到浅色主题" } else { "切换到深色主题" }).into(), || Intent::ToggleTheme))
+            .child(top_chip(cx, "reqora-lang", Some(IconName::Languages), cx.lang().code().to_uppercase(), cx.t("core.lang.title").into(), {
                 let next_lang = cx.lang().toggle().code().to_string();
                 move || Intent::UpdateSettings("lang".into(), next_lang.clone())
             }))
-            .child(top_chip(cx, "reqora-ai", Some(IconName::Sparkles), cx.t("core.aiGenerate"), "core.aiGenerate.title", || Intent::OpenModal("ai-generate".into())))
-            .child(top_icon_button(cx, "reqora-grpc", IconName::Network, "core.grpc.title", || Intent::OpenModal("grpc".into())))
-            .child(top_icon_button(cx, "reqora-mcp", IconName::Plug, "MCP", || Intent::OpenModal("mcp".into())))
-            .child(top_icon_button(cx, "reqora-trash", IconName::Trash, "core.trash.title", || Intent::OpenModal("trash".into())))
-            .child(top_icon_button(cx, "reqora-settings", IconName::Settings2, "core.settings", || Intent::OpenModal("settings".into()))))
+            .child(top_chip(cx, "reqora-ai", Some(IconName::Sparkles), cx.t("core.aiGenerate"), cx.t("core.aiGenerate.title").into(), || Intent::OpenModal("ai-generate".into())))
+            .child(top_icon_button(cx, "reqora-grpc", IconName::Network, false, cx.t("core.grpc.title").into(), || Intent::OpenModal("grpc".into())))
+            .child(top_icon_button(cx, "reqora-mcp", IconName::Plug, false, "MCP".into(), || Intent::OpenModal("mcp".into())))
+            .child(top_icon_button(cx, "reqora-trash", IconName::Trash, false, cx.t("core.trash.title").into(), || Intent::OpenModal("trash".into())))
+            .child(top_icon_button(cx, "reqora-settings", IconName::Settings2, false, cx.t("shell.settings").into(), || Intent::OpenModal("settings".into()))))
 }
 
 pub fn tab_is_dragging(snap: &WorkspaceSnapshot, tab_id: &str) -> bool {
@@ -582,17 +608,24 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
         let close_id = id.clone();
         let drag_id = id.clone();
         let drop_id = id.clone();
-        let mut cell = div().max_w(px(220.)).flex().items_center().gap(px(7.)).px(px(12.))
+        let group: gpui_kit::SharedString = format!("reqora-tab-{}", tab.id).into();
+        let hover_bg = p.hover;
+        let hover_faint = p.ink_faint;
+        let mut cell = div().relative().h_full().max_w(px(220.)).flex().items_center().gap(px(7.))
+            .pl(px(12.)).pr(px(9.))
             .border_r_1().border_color(p.border)
+            .group(group.clone())
             .bg(if active { p.surface } else { p.surface_muted })
-            .when(active, |el| el.border_t_2().border_color(p.brand[5]))
-            .when(dragging, |el| el.bg(p.brand[0]).opacity(0.72).border_b_2().border_color(p.brand[5]));
+            .when(!active, |el| el.hover(move |style| style.bg(hover_bg)))
+            .when(dragging, |el| el.bg(p.brand[0]).opacity(0.72))
+            .when(active, |el| el.child(div().absolute().top(px(0.)).left(px(0.)).right(px(0.)).h(px(2.)).bg(p.brand[5])));
         let title = if renaming {
             div().w(px(132.)).child(widgets::input_box(cx, "tab.rename", "接口名称", 24.))
         } else {
             div().flex().items_center().gap(px(6.))
-                .child(widgets::raw_label(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode)))
-                .child(widgets::raw_label(tab.name.clone(), 11.5, if active { p.ink } else { p.ink_faint }))
+                .child(widgets::raw_text(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode), FontWeight::EXTRA_BOLD))
+                .child(widgets::raw_text(tab.name.clone(), 11.5, if active { p.ink } else { hover_faint },
+                    if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }))
                 .when(tab.dirty, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(p.warn)))
                 .when(tab.frozen, |el| el.child(widgets::pill("只读", p.ink_faint, p.surface)))
         };
@@ -607,12 +640,21 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
                 if let Some(d) = &double_dispatch { d(Intent::BeginTabRename(double_id.clone())); }
             },
         ));
-        cell = cell.child(widgets::clickable_tip(cx,
-            div().w(px(18.)).h(px(18.)).rounded(px(4.)).flex().items_center().justify_center()
-                .child(widgets::icon(IconName::X, 11., p.ink_faint)),
-            format!("tab-close-{}", tab.id),
-            "关闭标签页 ⌘W",
-            move || Intent::CloseTab(close_id.clone())));
+        // Close stays hidden until the tab is hovered or active (`.wb-tab-close`).
+        let close_handler = widgets::on_intent(cx, move || Intent::CloseTab(close_id.clone()));
+        let close_tip: gpui_kit::SharedString = localize_text("关闭标签页 ⌘W").into();
+        let danger = p.danger;
+        let close = div().w(px(16.)).h(px(16.)).flex().flex_shrink_0().items_center().justify_center().rounded(px(4.))
+            .opacity(if active { 1. } else { 0. })
+            .when(!active, move |el| el.group_hover(group, |style| style.opacity(1.)))
+            .hover(move |style| style.bg(p.surface_sunken).border_color(danger))
+            .id(format!("tab-close-{}", tab.id))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(close_tip.clone()).build(window, cx))
+            .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
+                if let Some(h) = &close_handler { h(); }
+            })
+            .child(widgets::icon(IconName::X, 11., p.ink_faint));
+        cell = cell.child(close);
         let down = cx.dispatch.clone();
         let up = cx.dispatch.clone();
         cell = cell
@@ -625,31 +667,52 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
         row = row.child(cell);
     }
     row = row.child(widgets::clickable_tip(cx,
-        div().px(px(11.)).flex().items_center().child(widgets::icon(IconName::Plus, 13., p.ink_faint)),
+        div().h_full().px(px(11.)).flex().items_center().child(widgets::icon(IconName::Plus, 13., p.ink_faint)),
         "tab-new",
         "新建请求 ⌘T",
         || Intent::NewRequest));
     row.child(div().ml_auto().pr(px(12.)).flex().items_center().gap(px(8.))
-        .child(widgets::label("⌘/Ctrl + Enter 发送", 9.5, p.ink_faint))
-        .child(widgets::label("·", 9.5, p.ink_faint))
-        .child(widgets::label("⌘/Ctrl + S 保存", 9.5, p.ink_faint)))
+        .child(widgets::text("⌘/Ctrl + Enter 发送", 10., p.ink_faint, FontWeight::NORMAL))
+        .child(widgets::text("·", 10., p.ink_faint, FontWeight::NORMAL))
+        .child(widgets::text("⌘/Ctrl + S 保存", 10., p.ink_faint, FontWeight::NORMAL)))
+}
+
+pub fn detail_tab_icon(tab: DetailTab) -> IconName {
+    match tab {
+        DetailTab::Docs => IconName::FileText,
+        DetailTab::Edit => IconName::Pencil,
+        DetailTab::Debug => IconName::Play,
+        DetailTab::History => IconName::Clock,
+        DetailTab::Revisions => IconName::Layers,
+        DetailTab::Benchmark => IconName::Gauge,
+        DetailTab::Cases => IconName::FlaskConical,
+        DetailTab::Mock => IconName::WandSparkles,
+    }
 }
 
 pub fn detail_tabs(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let mut row = div().h(px(36.)).flex().items_center().gap(px(2.)).flex_shrink_0()
+    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let case_count = cx.snap.snapshot.get("cases").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let mut row = div().min_h(px(38.)).flex().items_center().gap(px(2.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface);
     for tab in DetailTab::ALL {
         let active = cx.detail_tab == tab;
-        let cell = div().h_full().flex().items_center().gap(px(5.)).px(px(12.))
-            .border_b_2().border_color(if active { p.brand[5] } else { gpui_kit::rgba(0x00000000) })
-            .child(widgets::label(tab.label(), 11.5, if active { p.brand[6] } else { p.ink_faint }));
+        let fg = if active { active_fg } else { p.ink_faint };
+        let mut cell = div().h(px(38.)).flex().items_center().gap(px(6.)).px(px(12.))
+            .border_b_2().border_color(if active { p.brand[5] } else { p.surface.alpha(0.) })
+            .child(widgets::icon(detail_tab_icon(tab), 14., fg))
+            .child(widgets::text(tab.label(), 12., fg, FontWeight::MEDIUM));
+        if tab == DetailTab::Cases && case_count > 0 {
+            cell = cell.child(widgets::mini_badge(case_count.to_string(), &p));
+        }
         row = row.child(widgets::clickable(cx, cell, move || Intent::SetDetailTab(tab)));
     }
-    row.child(div().ml_auto().pr(px(8.)).child(widgets::clickable(cx,
-        div().px(px(6.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border)
-            .child(widgets::label(if cx.stacked { "上下分栏" } else { "左右分栏" }, 9.5, p.ink_faint)),
-        || Intent::ToggleSplitLayout)))
+    let split_tip: gpui_kit::SharedString = localize_text("左右分栏").into();
+    let stacked_tip: gpui_kit::SharedString = localize_text("上下分栏").into();
+    row.child(div().ml_auto().pr(px(8.)).flex().items_center().gap(px(4.))
+        .child(widgets::icon_button(cx, "detail-layout-split", IconName::SquareSplitHorizontal, 28., 14., !cx.stacked, Some(split_tip), || Intent::SetSplitLayout(false)))
+        .child(widgets::icon_button(cx, "detail-layout-stacked", IconName::SquareSplitVertical, 28., 14., cx.stacked, Some(stacked_tip), || Intent::SetSplitLayout(true))))
 }
 
 /// Split panel geometry: first pane size for a ratio and available extent,
@@ -836,7 +899,7 @@ pub fn status_sync_label(snap: &WorkspaceSnapshot) -> String {
 }
 
 pub fn status_state_text(snap: &WorkspaceSnapshot) -> &'static str {
-    if snap.is_sending { "发送中…" } else if snap.error.is_some() { "存在错误" } else { "本机就绪" }
+    if snap.is_sending { "发送中…" } else if snap.error.is_some() { "存在错误" } else { "已就绪" }
 }
 
 pub fn status_protocol_method(snap: &WorkspaceSnapshot) -> (String, String) {
@@ -845,33 +908,47 @@ pub fn status_protocol_method(snap: &WorkspaceSnapshot) -> (String, String) {
     (protocol, method)
 }
 
-/// Status-bar view/type label: current side view plus the active tab kind.
+/// Web status-bar view label: `{VIEW_LABEL} · {kind}视图`.
 pub fn status_view_kind_label(snap: &WorkspaceSnapshot, view: SideView) -> String {
     let kind = snap.active_tab.as_deref()
         .and_then(|id| snap.tabs.iter().find(|tab| tab.id == id))
         .map(|tab| if tab.kind == "case" { "用例" } else { "接口" })
         .unwrap_or("接口");
-    format!("{}视图 · {kind}", view.label())
+    let view_label = match view {
+        SideView::Apis => "接口管理",
+        SideView::Cases => "用例",
+        SideView::Scenarios => "测试场景",
+        SideView::Suites => "测试套件",
+        SideView::Models => "数据模型",
+        SideView::Docs => "接口文档",
+        SideView::History => "执行历史",
+    };
+    format!("{view_label} · {kind}视图")
 }
 
 pub fn statusbar(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let version = cx.snap.runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"));
-    let project = cx.snap.project.get("title").and_then(Value::as_str)
-        .or_else(|| cx.snap.project.get("name").and_then(Value::as_str))
-        .unwrap_or("默认项目");
     let status_text = status_state_text(cx.snap);
     let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[6] } else { p.ok };
-    let (_protocol, _method) = status_protocol_method(cx.snap);
-    let shortcuts = "⌘/Ctrl + Enter 发送  ·  ⌘/Ctrl + K 搜索  ·  ⌘/Ctrl + S 保存接口";
-    div().h(px(26.)).flex_shrink_0().flex().items_center().gap(px(12.)).px(px(12.))
+    let kind = cx.snap.active_tab.as_deref()
+        .and_then(|id| cx.snap.tabs.iter().find(|tab| tab.id == id))
+        .map(|tab| if tab.kind == "case" { cx.t("shell.kindCase") } else { cx.t("shell.kindApi") })
+        .unwrap_or_else(|| cx.t("shell.kindApi"));
+    let view_label = format!("{} · {}", view_display_label(cx), cx.t("shell.viewSuffix").replace("{kind}", &kind));
+    let save_hint = cx.t("shell.shortcutSave").replace("{kind}", &kind);
+    let halo: gpui_kit::Hsla = state_color.into();
+    div().h(px(26.)).flex_shrink_0().flex().items_center().gap(px(14.)).px(px(12.))
         .border_t_1().border_color(p.border).bg(p.surface)
-        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color))
-        .child(widgets::label(format!("Reqora v{version} · {status_text}"), 9.5, p.ink_soft))
+        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color)
+            .shadow(vec![gpui_kit::BoxShadow::new(px(0.), px(0.), halo.alpha(0.13)).spread_radius(px(3.))]))
+        .child(widgets::raw_text(format!("Reqora {version} · {status_text}"), 10., p.ink_faint, FontWeight::NORMAL))
         .when(cx.snap.is_sending, |el| el.child(widgets::send_pulse(&p)))
-        .child(widgets::label(status_view_kind_label(cx.snap, cx.view), 9.5, p.ink_faint))
-        .child(widgets::raw_label(project, 9.5, p.ink_faint))
-        .child(div().ml_auto().child(widgets::label(shortcuts, 9.5, p.ink_faint)))
+        .child(widgets::label(view_label, 10., p.ink_faint))
+        .child(div().ml_auto().flex().items_center().gap(px(12.))
+            .child(widgets::label(cx.t("shell.shortcutSend"), 10., p.ink_faint))
+            .child(widgets::label(cx.t("shell.shortcutSearch"), 10., p.ink_faint))
+            .child(widgets::label(save_hint, 10., p.ink_faint)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1642,7 +1719,7 @@ mod visual_view_tests {
     #[test]
     fn status_helpers_reflect_sending_error_protocol_and_tab_kind() {
         let mut snap = WorkspaceSnapshot::default();
-        assert_eq!(status_state_text(&snap), "本机就绪");
+        assert_eq!(status_state_text(&snap), "已就绪");
         snap.is_sending = true;
         assert_eq!(status_state_text(&snap), "发送中…");
         snap.is_sending = false;
@@ -1658,11 +1735,11 @@ mod visual_view_tests {
         assert_eq!(status_protocol_method(&no_proto), ("HTTP".into(), "DELETE".into()));
 
         let mut with_tabs = rich_snapshot();
-        assert_eq!(status_view_kind_label(&with_tabs, SideView::Apis), "接口视图 · 接口");
+        assert_eq!(status_view_kind_label(&with_tabs, SideView::Apis), "接口管理 · 接口视图");
         with_tabs.active_tab = Some("case-1".into());
-        assert_eq!(status_view_kind_label(&with_tabs, SideView::Cases), "用例视图 · 用例");
+        assert_eq!(status_view_kind_label(&with_tabs, SideView::Cases), "用例 · 用例视图");
         with_tabs.active_tab = Some("missing".into());
-        assert_eq!(status_view_kind_label(&with_tabs, SideView::Docs), "文档视图 · 接口");
+        assert_eq!(status_view_kind_label(&with_tabs, SideView::Docs), "接口文档 · 接口视图");
         assert_eq!(STATUS_SYNC_LABEL, "同步 本机模式");
         let mut git_snap = WorkspaceSnapshot {
             sync_mode: "git".into(),
@@ -1860,8 +1937,8 @@ mod visual_view_tests {
         });
         assert_eq!(
             detail_ids,
-            DetailTab::ALL.len() as u64 + 1,
-            "every detail tab plus the split toggle needs an element id or GPUI drops its click handler"
+            DetailTab::ALL.len() as u64,
+            "every detail tab needs an element id or GPUI drops its click handler (split toggles use explicit stateful ids)"
         );
 
         for tab in EditorTab::ALL {

@@ -345,6 +345,18 @@ fn confirm_delete_collection_body(cx: &Cx<'_>) -> Div {
         }))))
 }
 
+fn collection_folder_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let id = m(cx, "collection.folder.id");
+    let name = m(cx, "collection.folder.name");
+    div().flex().flex_col().gap(px(8.))
+        .child(field(cx, "modal:collection.folder.name", "文件夹名称（支持 父/子 路径）"))
+        .child(label("文件夹按路径组织集合内的接口；新建接口后可在接口右键菜单中调整。", 10., p.ink_faint))
+        .child(row_actions(cx, div().child(primary_button(cx, "collection-folder-submit", "创建文件夹", move || {
+            Intent::CollectionOp(json!({ "op": "create-folder", "collectionId": id.clone(), "name": name.clone() }))
+        }))))
+}
+
 fn collection_actions_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let id = m(cx, "collection.ctx.id");
@@ -1433,6 +1445,9 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     if key.is_empty() {
         return div().into_any_element();
     }
+    if key == "settings" {
+        return settings::settings_center(cx);
+    }
     let p = palette(cx.mode);
     let (title, hint, width, body): (&str, &str, f32, Div) = match key.as_str() {
         "search" => ("全局搜索", "搜索集合、接口、用例、场景与文档", 620., search_body(cx)),
@@ -1480,6 +1495,8 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "confirm-danger-purge-trash" => ("危险操作", "永久清空回收站", 520., confirm_danger_body(cx, "purge-trash")),
         "collection-create" => ("新建集合", "集合用于组织接口与集合级鉴权", 520., collection_create_body(cx)),
         "collection-rename" => ("重命名集合", "修改集合显示名称", 520., collection_rename_body(cx)),
+        "collection-folder-create" => ("新建子文件夹", "在集合内按路径创建文件夹", 520., collection_folder_body(cx)),
+
         "confirm-delete-collection" => ("删除集合", "集合及接口移入回收站", 520., confirm_delete_collection_body(cx)),
         "collection-actions" => ("集合操作", "右键集合的快捷操作", 560., collection_actions_body(cx)),
         "collection-auth" => ("集合鉴权", "集合下的请求可选择继承此鉴权配置", 620., collection_auth_body(cx)),
@@ -1507,9 +1524,13 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         "project-switcher" => ("项目切换", "本机项目目录隔离，切换会重新加载工作区", 600., project_switcher_body(cx)),
         other => ("操作", "请确认", 520., generic_confirm_body(cx, other, "该对话框当前没有可用操作。")),
     };
-    let close = clickable(cx, div().px(px(7.)).py(px(2.)).rounded(px(5.)).child(super::widgets::icon(gpui_kit::assets::IconName::X, 15., p.ink_faint)), || Intent::CloseModal);
+    let close_tip: gpui_kit::SharedString = crate::i18n::localize_text("关闭").into();
+    let close = super::widgets::icon_button(
+        cx, "modal-close", gpui_kit::assets::IconName::X, 28., 16., false, Some(close_tip),
+        || Intent::CloseModal,
+    );
     let backdrop_dispatch = cx.dispatch.clone();
-    let backdrop = div().absolute().inset_0().bg(gpui_kit::rgb(0x0b1220)).opacity(0.42)
+    let backdrop = div().absolute().inset_0().bg(gpui_kit::rgb(0x000000)).opacity(0.45)
         .on_mouse_down(MouseButton::Left, move |_, _, _| {
             if let Some(dispatch) = &backdrop_dispatch { dispatch(Intent::CloseModal); }
         });
@@ -1520,15 +1541,15 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
                 // Block mouse hit-testing from falling through the dialog to
                 // the backdrops behind it: otherwise every click on content
                 // inside the dialog also triggers the backdrop's CloseModal.
-                div().occlude().w(px(width)).max_h(px(560.)).rounded(px(12.))
+                div().occlude().w(px(width)).max_h(px(620.)).rounded(px(12.))
                     .border_1().border_color(p.border).bg(p.surface)
-                    .p(px(16.)).flex().flex_col().gap(px(8.)),
+                    .p(px(20.)).flex().flex_col().gap(px(10.)),
                 cx.mode,
             )
             .child(div().flex().items_center().gap(px(8.))
-                .child(label(title, 14., p.ink))
+                .child(super::widgets::text(title, 14., p.ink, gpui_kit::FontWeight::SEMIBOLD))
                 .child(div().ml_auto().child(close)))
-            .child(label(hint.to_string(), 10., p.ink_faint))
+            .child(label(hint.to_string(), 10.5, p.ink_faint))
             .child(div().h(px(1.)).bg(p.border))
             .child(div().flex_1().min_h(px(0.)).child(body))
         ),

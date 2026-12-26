@@ -2,7 +2,7 @@
 //! Values persist through `UpdateSettings` into the workspace snapshot; the
 //! runtime/project/danger tabs read real local state and call real intents.
 
-use gpui_kit::Div;
+use gpui_kit::{AnyElement, Div, FontWeight, MouseButton, SharedString};
 use gpui_kit::div;
 use gpui_kit::prelude::*;
 use gpui_kit::px;
@@ -16,8 +16,9 @@ use super::widgets::ScrollExt;
 use super::Cx;
 use gpui_kit::assets::IconName;
 use super::widgets::{
-    icon,
+    apply_click, icon, icon_button, on_intent, raw_text, styled_input,
     button, chip, clickable, clickable_many, danger_button, field, label, mono, pill, raw_label, raw_mono, section_title,
+    wb_button, BtnKind,
 };
 
 pub const SETTINGS_TABS: [(&str, &str); 11] = [
@@ -76,27 +77,33 @@ fn setting_row(cx: &Cx<'_>, title: &str, key: &str, hint: &str, placeholder: &st
         .child(div().w(px(240.)).child(field(cx, &id, placeholder)))
 }
 
-fn tab_bar(cx: &Cx<'_>) -> Div {
-    let mut row = div().flex().items_center().gap(px(4.)).flex_wrap().px(px(14.)).pt(px(8.)).pb(px(6.))
-        .border_b_1().border_color(palette(cx.mode).border);
-    for (key, text) in SETTINGS_TABS {
-        let active = cx.snap.settings_tab == key;
-        let p = palette(cx.mode);
-        let key_owned = key.to_string();
-        row = row.child(clickable(cx,
-            div().px(px(9.)).py(px(5.)).rounded(px(6.))
-                .border_1().border_color(if active { p.brand[3] } else { p.border })
-                .bg(if active { p.brand[0] } else { p.surface_muted })
-                .child(label(text, 10.5, if active { p.brand[6] } else { p.ink_soft })),
-            move || Intent::SetSettingsTab(key_owned.clone())));
-    }
-    row
-}
+/// Web `SettingsCenter.tsx` grouped navigation (collaboration first/default).
+const SETTINGS_GROUPS: [(&str, &[(&str, IconName)]); 3] = [
+    ("shell.group.collab", &[
+        ("collab", IconName::Cloud),
+        ("org", IconName::Users),
+        ("admin", IconName::Shield),
+    ]),
+    ("shell.group.request", &[
+        ("request", IconName::Send),
+        ("limits", IconName::Gauge),
+        ("ai", IconName::Sparkles),
+        ("scripts", IconName::Code),
+        ("database", IconName::Database),
+    ]),
+    ("shell.group.system", &[
+        ("projects", IconName::Folder),
+        ("runtime", IconName::Activity),
+        ("danger", IconName::RotateCcw),
+    ]),
+];
 
 pub fn settings_body(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let tab = cx.snap.settings_tab.clone();
-    let content = match tab.as_str() {
+    div().flex().flex_col().gap(px(14.)).child(settings_panel(cx, &cx.snap.settings_tab))
+}
+
+fn settings_panel(cx: &Cx<'_>, tab: &str) -> Div {
+    match tab {
         "limits" => request_limits(cx),
         "ai" => ai_tab(cx),
         "scripts" => scripts_tab(cx),
@@ -108,12 +115,132 @@ pub fn settings_body(cx: &Cx<'_>) -> Div {
         "admin" => admin_tab(cx),
         "danger" => danger_tab(cx),
         _ => request_tab(cx),
-    };
-    let _ = p;
-    div().flex().flex_col().gap(px(8.))
-        .child(tab_bar(cx))
-        .child(div().h(px(360.)).scroll_y().px(px(14.)).py(px(8.))
-            .child(div().flex().flex_col().gap(px(8.)).child(content)))
+    }
+}
+
+/// Web `SettingsCenter` shell: 940×680 card, 56px header with brand tile,
+/// 218px grouped nav with search, content header + scroll, 56px footer.
+pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
+    let p = palette(cx.mode);
+    let active = cx.snap.settings_tab.clone();
+    let query = cx.snap.modal_fields.get("settings.search").cloned().unwrap_or_default().trim().to_lowercase();
+    let active_id = SETTINGS_GROUPS.iter()
+        .flat_map(|(_, tabs)| tabs.iter())
+        .find(|(id, _)| *id == active.as_str())
+        .map(|(id, _)| *id)
+        .unwrap_or("request");
+    let (group_key, active_icon) = SETTINGS_GROUPS.iter()
+        .find_map(|(group, tabs)| tabs.iter().find(|(id, _)| *id == active_id).map(|(_, icon)| (*group, *icon)))
+        .unwrap_or(("shell.group.request", IconName::Send));
+    let active_label = cx.t(&format!("shell.tab.{active_id}"));
+    let active_hint = cx.t(&format!("shell.tabHint.{active_id}"));
+    let white = gpui_kit::rgb(0xFFFFFF);
+
+    // Header: brand tile, title/subtitle, close.
+    let close_tip: SharedString = cx.t("shell.closeSettings").into();
+    let header = div().h(px(56.)).flex_shrink_0().flex().items_center().justify_between()
+        .px(px(20.)).border_b_1().border_color(p.border)
+        .child(div().flex().items_center().gap(px(10.))
+            .child(div().w(px(28.)).h(px(28.)).rounded(px(8.)).bg(p.brand[6])
+                .flex().items_center().justify_center().child(icon(IconName::Settings, 15., white)))
+            .child(div().flex().flex_col()
+                .child(raw_text(cx.t("shell.settingsTitle"), 13., p.ink, FontWeight::SEMIBOLD))
+                .child(raw_text(cx.t("shell.settingsSubtitle"), 10., p.ink_faint, FontWeight::NORMAL))))
+        .child(icon_button(cx, "settings-close", IconName::X, 28., 16., false, Some(close_tip), || Intent::CloseModal));
+
+    // Left nav: search + grouped tabs.
+    let search_placeholder = cx.t("shell.searchSettings");
+    let search = div().relative().px(px(12.)).pt(px(12.))
+        .child(styled_input(cx, "modal:settings.search", &search_placeholder, 32., 11.5, false, 6., 28.))
+        .child(div().absolute().left(px(22.)).top(px(21.)).child(icon(IconName::Search, 13., p.ink_faint)));
+    let mut nav_list = div().flex_1().min_h(px(0.)).scroll_y().px(px(8.)).pb(px(12.));
+    let mut any_visible = false;
+    for (group_key, tabs) in SETTINGS_GROUPS {
+        let visible: Vec<(&str, IconName, String, String)> = tabs.iter().filter_map(|(id, symbol)| {
+            let label = cx.t(&format!("shell.tab.{id}"));
+            let hint = cx.t(&format!("shell.tabHint.{id}"));
+            if query.is_empty() || label.to_lowercase().contains(&query) || hint.to_lowercase().contains(&query) {
+                Some((*id, *symbol, label, hint))
+            } else {
+                None
+            }
+        }).collect();
+        if visible.is_empty() { continue; }
+        any_visible = true;
+        nav_list = nav_list.child(raw_text(format!("  {}", cx.t(group_key).to_uppercase()), 10., p.ink_faint, FontWeight::BOLD));
+        for (id, symbol, label, _hint) in visible {
+            let is_active = id == active_id;
+            let hover_bg = p.surface_sunken;
+            let hover_fg = p.ink;
+            let mut cell = div().relative().w_full().flex().items_center().gap(px(8.))
+                .py(px(7.)).pl(px(10.)).pr(px(8.)).rounded(px(6.))
+                .text_size(px(12.)).text_color(if is_active { p.brand[7] } else { p.ink_soft })
+                .font_weight(if is_active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .when(is_active, |el| el.bg(p.brand[0]))
+                .when(!is_active, move |el| el.hover(move |style| style.bg(hover_bg).text_color(hover_fg)))
+                .when(is_active, |el| el.child(div().absolute().top(px(6.)).bottom(px(6.)).left(px(0.))
+                    .w(px(2.)).rounded_full().bg(p.brand[5])))
+                .child(icon(symbol, 14., if is_active { p.brand[6] } else { p.ink_faint }))
+                .child(div().flex_1().min_w(px(0.)).overflow_hidden()
+                    .child(raw_text(label, 12., if is_active { p.brand[7] } else { p.ink_soft },
+                        if is_active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })));
+            if id == "collab" {
+                cell = cell.child(div().ml_auto().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(p.brand[1])
+                    .child(raw_text(cx.t("shell.defaultBadge"), 9., p.brand[7], FontWeight::BOLD)));
+            }
+            let tab = id.to_string();
+            nav_list = nav_list.child(apply_click(
+                cell.tab_index(0),
+                on_intent(cx, move || Intent::SetSettingsTab(tab.clone())),
+            ));
+        }
+    }
+    if !any_visible {
+        nav_list = nav_list.child(div().pt(px(24.)).flex().justify_center()
+            .child(raw_text(cx.t("shell.noSettingsMatch"), 11., p.ink_faint, FontWeight::NORMAL)));
+    }
+    let nav = div().w(px(218.)).flex_shrink_0().flex().flex_col()
+        .border_r_1().border_color(p.border).bg(p.surface_muted)
+        .child(search).child(nav_list);
+
+    // Right column: content header, scroll panel, footer.
+    let content_header = div().flex_shrink_0().border_b_1().border_color(p.border).px(px(24.)).py(px(16.))
+        .child(div().flex().items_center().gap(px(6.))
+            .child(raw_text(cx.t(group_key), 10.5, p.ink_faint, FontWeight::NORMAL))
+            .child(icon(IconName::ChevronRight, 11., p.ink_faint))
+            .child(raw_text(active_label.clone(), 10.5, p.ink_soft, FontWeight::NORMAL)))
+        .child(div().mt(px(6.)).flex().items_center().gap(px(8.))
+            .child(icon(active_icon, 16., p.brand[6]))
+            .child(raw_text(active_label, 15., p.ink, FontWeight::SEMIBOLD)))
+        .child(div().mt(px(4.)).child(raw_text(active_hint, 11., p.ink_faint, FontWeight::NORMAL)));
+    let content = div().flex_1().min_h(px(0.)).scroll_y().px(px(24.)).py(px(20.))
+        .child(settings_panel(cx, active_id));
+    let footer = div().h(px(56.)).flex_shrink_0().flex().items_center().justify_between()
+        .px(px(20.)).border_t_1().border_color(p.border)
+        .child(div().flex().items_center().gap(px(6.))
+            .child(icon(IconName::Check, 12., p.ink_faint))
+            .child(raw_text(cx.t("shell.allSaved"), 11., p.ink_faint, FontWeight::NORMAL)))
+        .child(div().flex().items_center().gap(px(8.))
+            .child(button(cx, "settings-cancel", "取消", || Intent::CloseModal))
+            .child(wb_button(cx, "settings-done", BtnKind::Primary, Some(IconName::Save), "完成", || Intent::CloseModal)));
+    let right = div().flex_1().min_w(px(0.)).flex().flex_col()
+        .child(content_header).child(content).child(footer);
+
+    let backdrop_dispatch = cx.dispatch.clone();
+    let backdrop = div().absolute().inset_0().bg(gpui_kit::rgb(0x000000)).opacity(0.45)
+        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+            if let Some(dispatch) = &backdrop_dispatch { dispatch(Intent::CloseModal); }
+        });
+    let shell = div().occlude().w(px(940.)).h(px(680.)).flex().flex_col().overflow_hidden()
+        .rounded(px(12.)).border_1().border_color(p.border).bg(p.surface)
+        .child(header)
+        .child(div().flex_1().min_h(px(0.)).flex().child(nav).child(right));
+    super::widgets::entrance_animation(
+        div().absolute().inset_0().flex().items_center().justify_center()
+            .child(backdrop)
+            .child(super::widgets::modal_shadow(shell, cx.mode)),
+        "reqora-settings-modal",
+    )
 }
 
 fn request_tab(cx: &Cx<'_>) -> Div {

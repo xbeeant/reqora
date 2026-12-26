@@ -87,7 +87,8 @@ pub enum EditorTab {
     Headers,
     Body,
     Auth,
-    Scripts,
+    PreScript,
+    PostScript,
     Assertions,
     Settings,
 }
@@ -95,14 +96,14 @@ pub enum EditorTab {
 impl EditorTab {    pub fn as_str(self) -> &'static str {
         match self {
             Self::Params => "params", Self::Headers => "headers", Self::Body => "body",
-            Self::Auth => "auth", Self::Scripts => "scripts", Self::Assertions => "assertions",
-            Self::Settings => "settings",
+            Self::Auth => "auth", Self::PreScript => "pre", Self::PostScript => "post",
+            Self::Assertions => "assertions", Self::Settings => "settings",
         }
     }
 
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Params, Self::Headers, Self::Body, Self::Auth,
-        Self::Scripts, Self::Assertions, Self::Settings,
+        Self::PreScript, Self::PostScript, Self::Assertions, Self::Settings,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -110,8 +111,9 @@ impl EditorTab {    pub fn as_str(self) -> &'static str {
             Self::Headers => "Headers",
             Self::Body => "Body",
             Self::Auth => "Auth",
-            Self::Scripts => "Pre-request Script",
-            Self::Assertions => "Tests / 后置脚本",
+            Self::PreScript => "Pre-request Script",
+            Self::PostScript => "Tests / 后置脚本",
+            Self::Assertions => "Assertions",
             Self::Settings => "Settings",
         }
     }
@@ -155,10 +157,10 @@ impl ResponseTab {
             Self::Headers => "Headers",
             Self::Cookies => "Cookies",
             Self::Tests => "Tests",
-            Self::Logs => "Logs",
-            Self::Assertions => "断言",
+            Self::Logs => "Script Logs",
+            Self::Assertions => "Assertions",
             Self::Validate => "校验",
-            Self::Curl => "cURL",
+            Self::Curl => "代码",
         }
     }
 }
@@ -312,6 +314,9 @@ pub enum Intent {
     NewTab,
     CloseActiveTab,
     ToggleSplitLayout,
+    SetSplitLayout(bool),
+    ToggleSendMenu,
+    CloseSendMenu,
 
     SetDetailTab(DetailTab),
     SetEditorTab(EditorTab),
@@ -331,6 +336,7 @@ pub enum Intent {
     SetDraftName(String),
     SetRowField(String, String, String, String),
     ToggleRowEnabled(String, String, String),
+    ToggleRowSecret(String, String),
     AddRow(String, String),
     DeleteRow(String, String),
     ImportText(String, String),
@@ -465,7 +471,8 @@ impl From<&str> for EditorTab {
     fn from(value: &str) -> Self {
         match value {
             "headers" => Self::Headers, "body" => Self::Body, "auth" => Self::Auth,
-            "scripts" => Self::Scripts, "assertions" => Self::Assertions,
+            "pre" => Self::PreScript, "post" => Self::PostScript,
+            "scripts" => Self::PreScript, "assertions" => Self::Assertions,
             "settings" => Self::Settings, _ => Self::Params,
         }
     }

@@ -72,6 +72,8 @@ pub struct WorkspaceSnapshot {
     pub response_tab: String,
     pub show_console: bool,
     pub stacked: bool,
+    /// Request-editor send split menu (发送 / 发送并下载) open state.
+    pub send_menu_open: bool,
     pub modal: String,
     pub search_query: String,
     pub logs: Vec<String>,
@@ -173,7 +175,7 @@ impl Default for WorkspaceSnapshot {
             theme: "light".into(),
             view: "apis".into(), detail_tab: "debug".into(),
             editor_tab: "params".into(), response_tab: "body".into(),
-            show_console: false, stacked: false, modal: String::new(),
+            show_console: false, stacked: false, send_menu_open: false, modal: String::new(),
             search_query: String::new(), logs: Vec::new(),
             modal_fields: HashMap::new(), export_text: String::new(),
             protocol_result: None, grpc_schema: None, grpc_stream: None,
@@ -205,7 +207,7 @@ impl Default for WorkspaceSnapshot {
             revision_diff: None,
             history_diff: None,
             ai_result: None,
-            settings_tab: "request".into(),
+            settings_tab: "collab".into(),
             find_query: String::new(),
             console_filter: "all".into(),
             console_autoscroll: true,
@@ -3101,6 +3103,29 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             state.modal.clear();
             state_toast_and_log(state, "ok", format!("已创建集合：{name}"));
         }
+        "create-folder" => {
+            let collection_id = str_at("collectionId");
+            let name = str_at("name");
+            let parts: Vec<&str> = name.split('/').map(str::trim).filter(|part| !part.is_empty()).collect();
+            if !parts.is_empty()
+                && let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                    && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
+                        let folders = field_mut(col, "folders", || json!([]));
+                        if let Some(list) = folders.as_array_mut() {
+                            let mut prefix = String::new();
+                            for part in parts {
+                                if !prefix.is_empty() { prefix.push('/'); }
+                                prefix.push_str(part);
+                                if !list.iter().any(|entry| entry.as_str() == Some(prefix.as_str())) {
+                                    list.push(json!(prefix));
+                                }
+                            }
+                        }
+                        state.modal.clear();
+                        state.modal_fields.remove("collection.folder.id");
+                        state.modal_fields.remove("collection.folder.name");
+                    }
+        }
         "rename-collection" => {
             let id = str_at("id");
             let name = str_at("name");
@@ -5851,9 +5876,11 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             );
         }
         Intent::SendCurrent => {
+            state.send_menu_open = false;
             handle_send_current(&mut state).await;
         }
         Intent::SendCurrentDownload => {
+            state.send_menu_open = false;
             handle_send_current(&mut state).await;
             let body = state.response.as_ref().and_then(|r| r.get("body")).and_then(Value::as_str)
                 .unwrap_or_default().to_string();
@@ -5911,6 +5938,18 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.stacked = !state.stacked;
             let stacked = state.stacked;
             persist_ui_setting(&mut state, "splitStacked", json!(stacked));
+        }
+        Intent::SetSplitLayout(stacked) => {
+            if state.stacked != stacked {
+                state.stacked = stacked;
+                persist_ui_setting(&mut state, "splitStacked", json!(stacked));
+            }
+        }
+        Intent::ToggleSendMenu => {
+            state.send_menu_open = !state.send_menu_open;
+        }
+        Intent::CloseSendMenu => {
+            state.send_menu_open = false;
         }
         Intent::SetSplitRatio(ratio) => {
             let clamped = clamp_split_ratio(ratio);
@@ -6005,6 +6044,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 if name == "sync-mode" {
                     state.modal_fields.insert("gitSyncDir".into(), state.git_dir.clone());
                     refresh_git_status(&mut state);
+                }
+                if name == "settings" {
+                    state.settings_tab = "collab".into();
+                    state.modal_fields.remove("settings.search");
                 }
                 state.modal = name;
             }
@@ -6194,6 +6237,21 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             if let Some(rows) = arr.and_then(Value::as_array_mut)
                 && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                     row["enabled"] = Value::Bool(enabled == "true");
+                }
+            commit_draft(&mut state, draft);
+        }
+        Intent::ToggleRowSecret(target, row_id) => {
+            if active_tab_frozen(&state) {
+                return state;
+            }
+            let arr_name = match target.as_str() {
+                "headers" => "headers", "query" => "query", _ => return state,
+            };
+            let mut draft = state.draft.clone();
+            if let Some(rows) = draft.get_mut(arr_name).and_then(Value::as_array_mut)
+                && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+                    let next = !row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+                    row["secret"] = Value::Bool(next);
                 }
             commit_draft(&mut state, draft);
         }
@@ -8541,5 +8599,28 @@ mod scenario_p1_tests {
         assert!(item["error"].as_str().is_some_and(|error| error.contains("循环遍历失败")));
         apply_suite_op(&mut state, &json!({"op": "clear-run", "id": "suite1"}));
         assert!(state.snapshot["suites"][0].get("lastRun").is_none());
+    }
+
+    #[test]
+    fn create_folder_registers_path_prefixes_and_settings_opens_on_collab() {
+        let mut state = WorkspaceSnapshot::default();
+        state.snapshot["collections"] = json!([{ "id": "c-folder", "name": "集合", "items": [] }]);
+        state = smol::block_on(apply(1, state, Intent::CollectionOp(json!({
+            "op": "create-folder", "collectionId": "c-folder", "name": " 用户 / 管理 "
+        }))));
+        let folders = |state: &WorkspaceSnapshot| -> Value {
+            state.snapshot["collections"].as_array().unwrap().iter()
+                .find(|col| col["id"] == "c-folder").unwrap()["folders"].clone()
+        };
+        assert_eq!(folders(&state), json!(["用户", "用户/管理"]));
+        state = smol::block_on(apply(2, state, Intent::CollectionOp(json!({
+            "op": "create-folder", "collectionId": "c-folder", "name": "用户"
+        }))));
+        assert_eq!(folders(&state), json!(["用户", "用户/管理"]));
+        state.settings_tab = "ai".into();
+        state.modal_fields.insert("settings.search".into(), "x".into());
+        state = smol::block_on(apply(3, state, Intent::OpenModal("settings".into())));
+        assert_eq!(state.settings_tab, "collab");
+        assert!(!state.modal_fields.contains_key("settings.search"));
     }
 }

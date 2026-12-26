@@ -1,12 +1,11 @@
 //! Shared GPUI primitives built from the Web design tokens. All controls emit
 //! intents through the `Cx` dispatcher; none of them do IO directly.
 
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::{ScrollbarAxis, ScrollableElement};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Div, ElementId, SharedString,
+    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Div, ElementId, FontWeight, SharedString,
     Window, div, hsla, px,
 };
 use serde_json::Value;
@@ -16,6 +15,10 @@ use crate::i18n::{data_text, localize_text};
 use crate::theme::{Palette, ThemeMode, palette};
 
 use super::Cx;
+
+fn darken(color: gpui_kit::Rgba, factor: f32) -> gpui_kit::Rgba {
+    gpui_kit::Rgba { r: color.r * factor, g: color.g * factor, b: color.b * factor, a: color.a }
+}
 
 use std::cell::Cell;
 
@@ -130,9 +133,11 @@ pub fn elevation(mode: ThemeMode) -> Vec<BoxShadow> {
     } else {
         hsla(0.64, 0.40, 0.11, near)
     };
+    let spread_y = if mode == ThemeMode::Dark { 10. } else { 8. };
+    let spread_blur = if mode == ThemeMode::Dark { 16. } else { 14. };
     vec![
         BoxShadow::new(px(0.), px(1.), tint).blur_radius(px(1.)),
-        BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., ink)).blur_radius(px(14.)),
+        BoxShadow::new(px(0.), px(spread_y), hsla(0., 0., 0., ink)).blur_radius(px(spread_blur)),
     ]
 }
 
@@ -185,19 +190,21 @@ pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
     let scroll: gpui_kit::Hsla = p.scroll.into();
     let hover: gpui_kit::Hsla = p.brand[4].into();
     let primary: gpui_kit::Hsla = p.brand[6].into();
-    // Web `--wb-brand-600` with white hover/active overlays (alpha 0.25 / 0.55).
-    // Keeping derived hover shades lighter preserves white button text contrast.
-    let white_overlay = gpui_kit::hsla(0., 0., 1., 0.25);
-    let primary_hover = primary.blend(white_overlay);
-    let primary_active = primary.blend(gpui_kit::hsla(0., 0., 1., 0.55));
+    // Web `--wb-brand-600` (light 0 108 230) with `--wb-brand-700` hover
+    // (0 87 197) from `.wb-btn-primary:hover`.
+    let primary_hover: gpui_kit::Hsla = p.brand[7].into();
     let danger: gpui_kit::Hsla = p.danger.into();
+    let danger_hover: gpui_kit::Hsla = darken(p.danger, 0.88).into();
     let secondary: gpui_kit::Hsla = p.surface.into();
     let secondary_hover: gpui_kit::Hsla = p.hover.into();
     let secondary_foreground: gpui_kit::Hsla = p.ink_soft.into();
     let foreground: gpui_kit::Hsla = p.ink.into();
+    let muted_foreground: gpui_kit::Hsla = p.ink_faint.into();
     let white: gpui_kit::Hsla = gpui_kit::rgb(0xFFFFFF).into();
     let border: gpui_kit::Hsla = p.border.into();
-    let input: gpui_kit::Hsla = p.surface_muted.into();
+    let ring: gpui_kit::Hsla = p.brand[4].into();
+    let background: gpui_kit::Hsla = p.surface.into();
+    let muted: gpui_kit::Hsla = p.surface_muted.into();
     let component_mode = match mode {
         ThemeMode::Light => ComponentMode::Light,
         ThemeMode::Dark => ComponentMode::Dark,
@@ -209,21 +216,32 @@ pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
         theme.colors.scrollbar_thumb = scroll;
         theme.colors.scrollbar_thumb_hover = hover;
         theme.scrollbar_mode = gpui_kit::base::ScrollbarMode::Hover;
+        theme.colors.background = background;
+        theme.colors.primary = primary;
+        theme.colors.primary_hover = primary_hover;
+        theme.colors.primary_active = primary_hover;
+        theme.colors.primary_foreground = white;
         theme.colors.button_primary = primary;
         theme.colors.button_primary_hover = primary_hover;
-        theme.colors.button_primary_active = primary_active;
+        theme.colors.button_primary_active = primary_hover;
         theme.colors.button_primary_foreground = white;
+        theme.colors.danger = danger;
+        theme.colors.danger_hover = danger_hover;
+        theme.colors.danger_active = danger_hover;
         theme.colors.button_danger = danger;
-        theme.colors.button_danger_hover = danger;
-        theme.colors.button_danger_active = danger;
+        theme.colors.button_danger_hover = danger_hover;
+        theme.colors.button_danger_active = danger_hover;
         theme.colors.button_danger_foreground = white;
         theme.colors.button_secondary = secondary;
         theme.colors.button_secondary_hover = secondary_hover;
         theme.colors.button_secondary_active = secondary_hover;
         theme.colors.button_secondary_foreground = secondary_foreground;
         theme.colors.foreground = foreground;
+        theme.colors.muted = muted;
+        theme.colors.muted_foreground = muted_foreground;
         theme.colors.border = border;
-        theme.colors.input = input;
+        theme.colors.input = border;
+        theme.colors.ring = ring;
     });
 }
 
@@ -283,6 +301,19 @@ pub fn mono(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> 
 pub fn wrap(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba) -> Div {
     let raw: SharedString = text.into();
     raw_wrap(localize_text(&raw), size, color)
+}
+
+/// Styled static text node (localized) with explicit weight/size/color.
+pub fn text(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba, weight: FontWeight) -> Div {
+    let raw: SharedString = text.into();
+    let localized: SharedString = localize_text(&raw).into();
+    div().text_size(px(size)).text_color(color).font_weight(weight).child(localized)
+}
+
+/// Styled user-data text node (never dictionary-translated).
+pub fn raw_text(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba, weight: FontWeight) -> Div {
+    let raw: SharedString = data_text(&text.into()).into();
+    div().text_size(px(size)).text_color(color).font_weight(weight).child(raw)
 }
 
 pub fn hoverable(element: Div, p: &Palette) -> Div {
@@ -391,6 +422,36 @@ pub fn clickable_tip(
         })
 }
 
+/// Stateful clickable with a native tooltip that dispatches several intents.
+pub fn clickable_tip_many(
+    cx: &Cx<'_>,
+    element: Div,
+    id: impl Into<ElementId>,
+    tip: impl Into<SharedString>,
+    make: impl Fn() -> Vec<Intent> + Send + Sync + 'static,
+) -> impl gpui_kit::IntoElement {
+    let p = palette(cx.mode);
+    let handler = on_intents(cx, make);
+    let raw_tip: SharedString = tip.into();
+    let tip: SharedString = localize_text(&raw_tip).into();
+    let hover = p.hover;
+    let ring = p.brand[4];
+    element
+        .id(id)
+        .tab_index(0)
+        .hover(move |style| gpui_kit::StyleRefinement {
+            background: Some(gpui_kit::Fill::Color(hover.into())),
+            ..style
+        })
+        .focus(move |style| style.border_color(ring).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
+        ]))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
+            if let Some(handler) = &handler { handler(); }
+        })
+}
+
 /// Stateful clickable that also handles double clicks (tab title rename).
 pub fn clickable_double(
     cx: &Cx<'_>,
@@ -434,13 +495,200 @@ pub fn save_clickable(file: String, content: String, element: Div, p: &Palette, 
     apply_click(hoverable(element, p), handler)
 }
 
-pub fn button(cx: &Cx<'_>, id: impl Into<ElementId>, text: impl Into<SharedString>, make: impl Fn() -> Intent + Send + Sync + 'static) -> Button {
-    let raw: SharedString = text.into();
-    let mut b = Button::new(id).label(localize_text(&raw)).secondary();
-    if let Some(h) = on_intent(cx, make) {
-        b = b.on_click(move |_, _, _| h());
+/// Web `.wb-btn` / `ui.tsx` Button variants. All Reqora buttons go through
+/// these wrappers so native controls never inherit gpui-component's default
+/// Medium (14px) sizing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtnKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+struct BtnPalette {
+    bg: gpui_kit::Rgba,
+    bg_hover: gpui_kit::Rgba,
+    fg: gpui_kit::Rgba,
+    fg_hover: gpui_kit::Rgba,
+    border: Option<gpui_kit::Rgba>,
+    shadow: Option<gpui_kit::Rgba>,
+}
+
+fn btn_palette(kind: BtnKind, p: &Palette) -> BtnPalette {
+    let white = gpui_kit::rgb(0xFFFFFF);
+    match kind {
+        BtnKind::Primary => BtnPalette {
+            bg: p.brand[6],
+            bg_hover: p.brand[7],
+            fg: white,
+            fg_hover: white,
+            border: None,
+            shadow: Some(p.brand[6].alpha(0.22)),
+        },
+        BtnKind::Secondary => BtnPalette {
+            bg: p.surface,
+            bg_hover: p.surface_muted,
+            fg: p.ink,
+            fg_hover: p.ink,
+            border: Some(p.border),
+            shadow: None,
+        },
+        BtnKind::Ghost => BtnPalette {
+            bg: p.surface,
+            bg_hover: p.hover,
+            fg: p.ink_soft,
+            fg_hover: p.ink,
+            border: Some(p.border),
+            shadow: None,
+        },
+        BtnKind::Danger => {
+            let hover = darken(p.danger, 0.88);
+            BtnPalette {
+                bg: p.danger,
+                bg_hover: hover,
+                fg: white,
+                fg_hover: white,
+                border: None,
+                shadow: Some(p.danger.alpha(0.22)),
+            }
+        }
     }
-    b
+}
+
+/// `.wb-btn`: h34, radius 7, px 14, gap 6, 12px/600.
+pub fn wb_button(
+    cx: &Cx<'_>,
+    id: impl Into<ElementId>,
+    kind: BtnKind,
+    icon_name: Option<IconName>,
+    text: impl Into<SharedString>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> Div {
+    wb_button_shape(cx, id, kind, icon_name, text, None, false, false, None, make)
+}
+
+/// `.wb-btn` with optional fixed width, half-radius split corners and a
+/// divider on the left edge (Web `.wb-send-group` / `.wb-send-toggle`).
+#[allow(clippy::too_many_arguments)]
+pub fn wb_button_shape(
+    cx: &Cx<'_>,
+    id: impl Into<ElementId>,
+    kind: BtnKind,
+    icon_name: Option<IconName>,
+    text: impl Into<SharedString>,
+    width: Option<f32>,
+    only_left_radius: bool,
+    only_right_radius: bool,
+    border_left: Option<gpui_kit::Rgba>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> Div {
+    let p = palette(cx.mode);
+    let c = btn_palette(kind, &p);
+    let raw: SharedString = text.into();
+    let text: SharedString = localize_text(&raw).into();
+    let _ = id.into();
+    let (tl, tr, bl, br) = if only_left_radius {
+        (7., 0., 7., 0.)
+    } else if only_right_radius {
+        (0., 7., 0., 7.)
+    } else {
+        (7., 7., 7., 7.)
+    };
+    let mut el = div()
+        .h(px(34.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .when_some(width, |el, w| el.w(px(w)).px(px(0.)))
+        .when(width.is_none(), |el| el.px(px(14.)))
+        .rounded_tl(px(tl))
+        .rounded_tr(px(tr))
+        .rounded_bl(px(bl))
+        .rounded_br(px(br))
+        .bg(c.bg)
+        .text_color(c.fg)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(px(16.));
+    if let Some(border) = c.border {
+        el = el.border_1().border_color(border);
+    }
+    if let Some(border) = border_left {
+        el = el.border_l_1().border_color(border);
+    }
+    if let Some(shadow) = c.shadow {
+        el = el.shadow(vec![BoxShadow::new(px(0.), px(2.), shadow.into()).blur_radius(px(4.))]);
+    }
+    if let Some(name) = icon_name {
+        el = el.child(icon(name, 14., c.fg));
+    }
+    el = el.child(text);
+    let (hover_bg, hover_fg) = (c.bg_hover, c.fg_hover);
+    apply_click(
+        focus_visible(
+            el.tab_index(0).hover(move |style| style.bg(hover_bg).text_color(hover_fg)),
+            &p,
+        ),
+        on_intent(cx, make),
+    )
+}
+
+/// Ghost button with an icon that copies `content` (redacted) to the
+/// clipboard on click. Mirrors `.wb-btn.wb-btn-ghost` + clipboard action.
+pub fn wb_copy_button(
+    cx: &Cx<'_>,
+    id: impl Into<ElementId>,
+    icon_name: IconName,
+    text: impl Into<SharedString>,
+    content: String,
+) -> Div {
+    let p = palette(cx.mode);
+    let raw: SharedString = text.into();
+    let text: SharedString = localize_text(&raw).into();
+    let _ = id.into();
+    let safe = crate::redact::redact_free_text(&content);
+    let el = div()
+        .h(px(34.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .px(px(14.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.surface)
+        .text_color(p.ink_soft)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(px(16.))
+        .child(icon(icon_name, 14., p.ink_soft))
+        .child(text);
+    let hover_bg = p.hover;
+    let hover_fg = p.ink;
+    apply_click_app(
+        focus_visible(
+            el.tab_index(0).hover(move |style| style.bg(hover_bg).text_color(hover_fg)),
+            &p,
+        ),
+        move |app| {
+            app.write_to_clipboard(ClipboardItem::new_string(safe.clone()));
+        },
+    )
+}
+
+/// `.wb-btn-ghost`: bordered surface button, ink-soft label → ink on hover.
+pub fn button(
+    cx: &Cx<'_>,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> Div {
+    wb_button(cx, id, BtnKind::Ghost, None, text, make)
 }
 
 pub fn primary_button(
@@ -448,13 +696,8 @@ pub fn primary_button(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Button {
-    let raw: SharedString = text.into();
-    let mut b = Button::new(id).label(localize_text(&raw)).primary();
-    if let Some(h) = on_intent(cx, make) {
-        b = b.on_click(move |_, _, _| h());
-    }
-    b
+) -> Div {
+    wb_button(cx, id, BtnKind::Primary, None, text, make)
 }
 
 pub fn danger_button(
@@ -462,22 +705,99 @@ pub fn danger_button(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Button {
-    let raw: SharedString = text.into();
-    let mut b = Button::new(id).label(localize_text(&raw)).danger();
-    if let Some(h) = on_intent(cx, make) {
-        b = b.on_click(move |_, _, _| h());
-    }
-    b
+) -> Div {
+    wb_button(cx, id, BtnKind::Danger, None, text, make)
 }
 
-/// Compact chip/toggle rendered as a Div so it can be used in dense toolbars.
+/// `.wb-icon-btn`: 28×28 (or `dim`), radius 7, ink-faint → hover bg hover +
+/// ink; active bg brand-50 + brand-600 (dark brand-300).
+#[allow(clippy::too_many_arguments)]
+pub fn icon_button(
+    cx: &Cx<'_>,
+    id: impl Into<ElementId>,
+    name: IconName,
+    dim: f32,
+    icon_size: f32,
+    active: bool,
+    tip: Option<SharedString>,
+    make: impl Fn() -> Intent + Send + Sync + 'static,
+) -> AnyElement {
+    let p = palette(cx.mode);
+    let active_bg = p.brand[0];
+    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let fg = if active { active_fg } else { p.ink_faint };
+    let hover_bg = p.hover;
+    let hover_fg = p.ink;
+    let ring = p.brand[4];
+    let base = div()
+        .w(px(dim))
+        .h(px(dim))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .bg(if active { active_bg } else { p.surface.alpha(0.) })
+        .tab_index(0)
+        .hover(move |style| {
+            let bg = if active { active_bg } else { hover_bg };
+            let fg = if active { active_fg } else { hover_fg };
+            style.bg(bg).text_color(fg)
+        })
+        .child(icon(name, icon_size, fg));
+    if let Some(tip) = tip {
+        let handler = on_intent(cx, make);
+        base.id(id.into())
+            .focus(move |style| style.border_color(ring).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
+            ]))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
+                if let Some(handler) = &handler { handler(); }
+            })
+            .into_any_element()
+    } else {
+        apply_click(focus_visible(base, &p), on_intent(cx, make)).into_any_element()
+    }
+}
+
+/// `.wb-mini-badge`: 15px high, 9px/700, radius 4, surface-sunken.
+pub fn mini_badge(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(3.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(p.surface_sunken)
+        .text_size(px(9.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.ink_faint)
+        .child(SharedString::from(localize_text(&text.into())))
+}
+
+/// `.wb-chip`: h28, px 9, gap 6, radius 7, 11px ink-soft; hover bg hover.
 pub fn chip(cx: &Cx<'_>, text: impl Into<SharedString>, active: bool, make: impl Fn() -> Intent + Send + Sync + 'static) -> Div {
     let p = palette(cx.mode);
-    let cell = div().px(px(8.)).py(px(4.)).rounded(px(5.))
-        .border_1().border_color(if active { p.brand[3] } else { p.border })
-        .bg(if active { p.brand[0] } else { p.surface_muted })
-        .child(label(text, 10.5, if active { p.brand[6] } else { p.ink_soft }));
+    let raw: SharedString = text.into();
+    let label_text: SharedString = localize_text(&raw).into();
+    let fg = if active { p.brand[6] } else { p.ink_soft };
+    let cell = div()
+        .h(px(28.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if active { p.brand[3] } else { p.border })
+        .bg(if active { p.brand[0] } else { p.surface })
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .text_color(fg)
+        .child(label_text);
     clickable(cx, cell, make)
 }
 
@@ -498,42 +818,93 @@ pub fn status_pill(status: u64, mode: ThemeMode) -> Div {
 }
 
 pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
-    div().h(px(30.)).flex().items_center().justify_between().px(px(10.))
-        .child(label(title, 10., p.ink_faint))
+    // `.wb-section-head`: 10px/700 ink-faint, uppercase, 0.08em tracking.
+    div().min_h(px(24.)).flex().items_center().justify_between().gap(px(4.))
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.ink_faint)
+        .child(localize_text(&title.into()))
 }
 
 pub fn empty_state(title: &str, hint: &str, mode: ThemeMode) -> Div {
     let p = palette(mode);
-    div().flex_1().min_h(px(96.)).m(px(12.)).flex().flex_col().items_center().justify_center().gap(px(7.))
-        .p(px(18.)).rounded(px(10.)).border_1().border_color(p.border).bg(p.surface_muted)
-        .child(icon(IconName::Inbox, 22., p.ink_faint))
-        .child(div().text_size(px(13.)).child(label(title, 13., p.ink_soft)))
-        .child(div().max_w(px(420.)).text_center().child(label(hint, 10.5, p.ink_faint)))
+    // `.wb-empty`: no card, full-height centered, padding 24, gap 8,
+    // min-height 150; Inbox 32px at 50% opacity, title 12.5/600 ink-soft,
+    // hint 12px ink-faint.
+    div().flex_1().min_h(px(150.)).flex().flex_col().items_center().justify_center().gap(px(8.))
+        .p(px(24.)).text_center()
+        .child(div().opacity(0.5).child(icon(IconName::Inbox, 32., p.ink_faint)))
+        .child(label(title, 12.5, p.ink_soft).font_weight(FontWeight::SEMIBOLD))
+        .child(div().max_w(px(384.)).text_center()
+            .child(label(hint, 12., p.ink_faint)))
 }
 
 pub fn card(p: &Palette) -> Div {
     div().p(px(10.)).rounded(px(8.)).border_1().border_color(p.border).bg(p.surface)
 }
 
-pub fn input_box(cx: &Cx<'_>, id: &str, placeholder: &str, height: f32) -> Div {
+/// Styled text input. Web form controls: 11px text on surface-muted, 1px
+/// border, radius 6–7; URL inputs use 12px Menlo (`.wb-url-input`).
+#[allow(clippy::too_many_arguments)]
+pub fn styled_input(
+    cx: &Cx<'_>,
+    id: &str,
+    placeholder: &str,
+    height: f32,
+    size: f32,
+    mono_font: bool,
+    radius: f32,
+    pad_x: f32,
+) -> Div {
     let p = palette(cx.mode);
     cx.inputs.get(id).map(|state| {
-        div().h(px(height)).px(px(7.)).flex().items_center().rounded(px(6.))
-            .border_1().border_color(p.border).bg(p.surface_muted)
-            .child(Input::new(state).id(format!("in-{id}")).h(px(height - 4.)).flex_1())
+        let mut input = Input::new(state)
+            .id(format!("in-{id}"))
+            .h(px(height))
+            .px(px(pad_x))
+            .text_size(px(size))
+            .text_color(p.ink)
+            .bg(p.surface_muted)
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(radius));
+        if mono_font {
+            input = input.font_family("Menlo");
+        }
+        div().h(px(height)).flex().items_center().flex_1().min_w(px(0.)).child(input)
     }).unwrap_or_else(|| {
-        div().h(px(height)).px(px(7.)).flex().items_center().rounded(px(6.))
-            .border_1().border_color(p.border).bg(p.surface_muted)
-            .child(label(placeholder, 11., p.ink_faint))
+        div()
+            .h(px(height))
+            .px(px(pad_x))
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w(px(0.))
+            .rounded(px(radius))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.surface_muted)
+            .text_size(px(size))
+            .text_color(p.ink_faint)
+            .child(label(placeholder, size, p.ink_faint))
     })
+}
+
+pub fn input_box(cx: &Cx<'_>, id: &str, placeholder: &str, height: f32) -> Div {
+    styled_input(cx, id, placeholder, height, 11., false, 6., 8.)
+}
+
+/// `.wb-url-input`: h34, radius 7, px 11, 12px Menlo mono on surface-muted.
+pub fn url_input(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
+    styled_input(cx, id, placeholder, 34., 12., true, 7., 11.)
 }
 
 pub fn area_box(cx: &Cx<'_>, id: &str, height: f32) -> Div {
     let p = palette(cx.mode);
     cx.textareas.get(id).map(|state| {
-        div().h(px(height)).px(px(7.)).py(px(4.)).rounded(px(6.))
+        div().h(px(height)).px(px(8.)).py(px(4.)).rounded(px(6.))
             .border_1().border_color(p.border).bg(p.code_bg)
-            .child(Textarea::new(state).h(px(height - 10.)).w_full())
+            .child(Textarea::new(state).h(px(height - 10.)).w_full().text_size(px(11.)))
     }).unwrap_or_else(|| {
         div().h(px(height)).p(px(8.)).rounded(px(6.))
             .border_1().border_color(p.border).bg(p.code_bg)
@@ -543,6 +914,39 @@ pub fn area_box(cx: &Cx<'_>, id: &str, height: f32) -> Div {
 
 pub fn field(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
     input_box(cx, id, placeholder, 30.)
+}
+
+/// Borderless mono input used inside Web `.wb-table` / KeyValueTable cells
+/// (12px Menlo, h36, transparent cell background, 8px horizontal padding).
+pub fn table_cell_input(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
+    let p = palette(cx.mode);
+    cx.inputs.get(id).map(|state| {
+        let input = Input::new(state)
+            .id(format!("in-{id}"))
+            .h(px(36.))
+            .px(px(8.))
+            .text_size(px(12.))
+            .font_family("Menlo")
+            .text_color(p.ink)
+            .bg(p.surface.alpha(0.))
+            .border_1()
+            .border_color(p.surface.alpha(0.))
+            .rounded(px(0.));
+        div().flex().items_center().flex_1().min_w(px(0.)).child(input)
+    }).unwrap_or_else(|| {
+        div().h(px(36.)).px(px(8.)).flex().flex_1().min_w(px(0.)).items_center()
+            .font_family("Menlo").text_size(px(12.)).text_color(p.ink_faint)
+            .child(label(placeholder, 12., p.ink_faint))
+    })
+}
+
+/// `.wb-hint`: radius 7, surface-muted, padding 9×11, 10.5px/1.7 ink-faint.
+pub fn hint_card(text: impl Into<SharedString>, p: &Palette) -> Div {
+    let raw: SharedString = text.into();
+    let localized: SharedString = localize_text(&raw).into();
+    div().rounded(px(7.)).bg(p.surface_muted).px(px(11.)).py(px(9.))
+        .text_size(px(10.5)).line_height(px(18.)).text_color(p.ink_faint)
+        .child(localized)
 }
 
 pub fn field_row(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
@@ -635,8 +1039,8 @@ pub fn conflict_bar(cx: &Cx<'_>) -> AnyElement {
 }
 
 pub fn kbd(text: &str, p: &Palette) -> Div {
-    div().px(px(5.)).py(px(1.)).rounded(px(4.)).border_1().border_color(p.border).bg(p.surface_muted)
-        .child(label(text, 9.5, p.ink_faint))
+    div().px(px(5.)).py(px(1.)).rounded(px(4.)).border_1().border_b_2().border_color(p.border).bg(p.surface_muted)
+        .child(div().text_size(px(9.)).text_color(p.ink_faint).child(SharedString::from(localize_text(text))))
 }
 
 pub fn input_focus_ring(p: &Palette) -> gpui_kit::Rgba {

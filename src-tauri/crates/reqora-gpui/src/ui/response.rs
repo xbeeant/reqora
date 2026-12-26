@@ -3,9 +3,12 @@
 //! views, find highlighting, copy and download.
 
 use gpui_kit::prelude::*;
+use gpui_kit::FontWeight;
+use gpui_kit::SharedString;
 use gpui_kit::{Div, div, px};
 use serde_json::Value;
 
+use crate::i18n::localize_text;
 use crate::state::{Intent, ResponseTab};
 use crate::theme::{Palette, ThemeMode, palette};
 
@@ -13,7 +16,7 @@ use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    apply_click_app, button, chip, clickable, copy_clickable, empty_state, field, hoverable, label, mono,
+    apply_click_app, button, chip, copy_clickable, empty_state, field, hoverable, label, mini_badge, mono,
     pill, raw_label, raw_mono, section_title, status_pill,
 };
 use super::Cx;
@@ -54,38 +57,103 @@ fn view_mode(cx: &Cx<'_>) -> String {
 
 pub fn response_viewer(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let mut tabs = div().flex_1().min_w(px(0.)).flex().items_center().gap(px(1.));
+    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let resp = response(cx);
+    let headers: Vec<&Value> = resp.and_then(|r| r.get("headers")).and_then(Value::as_array)
+        .map(|rows| rows.iter().collect()).unwrap_or_default();
+    let headers_len = headers.len();
+    let cookies_len = headers.iter().filter(|h| {
+        h.get("name").and_then(Value::as_str).map(|n| n.eq_ignore_ascii_case("set-cookie")).unwrap_or(false)
+    }).count();
+    let tests_len = resp.and_then(|r| r.get("tests")).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let tests_passed = resp.and_then(|r| r.get("tests")).and_then(Value::as_array).map(|rows| {
+        rows.iter().filter(|t| t.get("ok").and_then(Value::as_bool).unwrap_or(false)).count()
+    }).unwrap_or(0);
+    let body = body_text(cx);
+    let sse_active = headers.iter().any(|h| {
+        h.get("name").and_then(Value::as_str).map(|n| n.eq_ignore_ascii_case("content-type")).unwrap_or(false)
+            && h.get("value").and_then(Value::as_str).map(|v| v.to_ascii_lowercase().contains("text/event-stream")).unwrap_or(false)
+    });
+    let sse_frames = if sse_active {
+        body.lines().filter(|line| line.starts_with("data:")).count()
+    } else { 0 };
+    let validate_issues = resp.map(|r| {
+        let status = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let body_kind = r.get("bodyKind").and_then(Value::as_str).unwrap_or("empty");
+        let mut n = 0usize;
+        if r.get("missingVariables").and_then(Value::as_array).map(|m| !m.is_empty()).unwrap_or(false) { n += 1; }
+        if status == 0 && r.get("errorCode").is_some() { n += 1; }
+        if body_kind == "json" && serde_json::from_str::<Value>(&body).is_err() { n += 1; }
+        if r.get("truncated").and_then(Value::as_bool).unwrap_or(false) { n += 1; }
+        n
+    }).unwrap_or(0);
+    let logs_badge = cx.snap.logs.len();
+    let tab_badge = |tab: ResponseTab| -> Option<usize> {
+        match tab {
+            ResponseTab::Body | ResponseTab::Timing | ResponseTab::Raw | ResponseTab::Curl => None,
+            ResponseTab::Sse => sse_active.then_some(sse_frames),
+            ResponseTab::Headers => (headers_len > 0).then_some(headers_len),
+            ResponseTab::Cookies => (cookies_len > 0).then_some(cookies_len),
+            ResponseTab::Tests | ResponseTab::Assertions => (tests_len > 0).then_some(tests_len),
+            ResponseTab::Logs => (logs_badge > 0).then_some(logs_badge),
+            ResponseTab::Validate => (validate_issues > 0).then_some(validate_issues),
+        }
+    };
+    let hover_ink = p.ink;
+    let mut tabs = div().flex_1().min_w(px(0.)).flex().items_stretch().gap(px(2.));
     for tab in ResponseTab::ALL {
         let active = cx.response_tab == tab;
-        let cell = div().h_full().flex().items_center().px(px(7.))
-            .border_b(if active { px(2.) } else { px(0.) })
-            .border_color(if active { p.brand[5] } else { p.border })
-            .child(label(tab.label(), 10.5, if active { p.brand[6] } else { p.ink_faint }));
-        tabs = tabs.child(clickable(cx, cell, move || Intent::SetResponseTab(tab)));
+        let mut cell = div().relative().h(px(33.)).flex().flex_shrink_0().items_center().gap(px(5.)).px(px(10.))
+            .text_size(px(11.)).line_height(px(15.))
+            .text_color(if active { active_fg } else { p.ink_faint })
+            .font_weight(if active { FontWeight::BOLD } else { FontWeight::MEDIUM })
+            .hover(move |style| style.text_color(hover_ink))
+            .child(SharedString::from(localize_text(tab.label())));
+        if let Some(count) = tab_badge(tab) {
+            cell = cell.child(mini_badge(count.to_string(), &p));
+        }
+        if active {
+            cell = cell.child(div().absolute().bottom(px(-1.)).left(px(8.)).right(px(8.)).h(px(2.))
+                .rounded_tl(px(2.)).rounded_tr(px(2.)).bg(p.brand[5]));
+        }
+        tabs = tabs.child(super::widgets::apply_click(
+            cell.tab_index(0),
+            super::widgets::on_intent(cx, move || Intent::SetResponseTab(tab)),
+        ));
     }
-    let mut header = div().h(px(38.)).flex().items_center().gap(px(8.)).px(px(8.))
+    let mut header = div().h(px(38.)).flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(10.))
         .border_b_1().border_color(p.border).bg(p.surface).child(tabs);
-    match response(cx) {
+    match resp {
         Some(resp) => {
             let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
             let time = resp.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
             let size = resp.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let mut info = div().flex_shrink_0().flex().items_center().gap(px(10.));
+            if tests_len > 0 {
+                let all_ok = tests_passed == tests_len;
+                info = info.child(pill(
+                    if all_ok { format!("PASS {tests_passed}") } else { format!("FAIL {}", tests_len - tests_passed) },
+                    if all_ok { p.ok } else { p.danger },
+                    if all_ok { p.ok_soft } else { p.danger_soft },
+                ));
+            }
             if status == 0 {
-                header = header.child(pill(
+                info = info.child(pill(
                     resp.get("errorCode").and_then(Value::as_str).unwrap_or("error"),
                     p.danger, p.danger_soft,
                 ));
                 if response_retry_visible(response(cx)) {
-                    header = header.child(button(cx, "response-retry", "重试", || Intent::SendCurrent));
+                    info = info.child(button(cx, "response-retry", "重试", || Intent::SendCurrent));
                 }
             } else {
-                header = header.child(status_pill(status, cx.mode));
+                info = info.child(status_pill(status, cx.mode));
             }
-            header = header.child(label(format!("{time} ms"), 10., p.ink_faint))
-                .child(label(format_bytes(size), 10., p.ink_faint));
+            info = info.child(label(format!("{time} ms"), 10.5, p.ink_soft))
+                .child(label(format_bytes(size), 10.5, p.ink_soft));
             if resp.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
-                header = header.child(pill("已截断", p.warn, p.warn_soft));
+                info = info.child(pill("已截断", p.warn, p.warn_soft));
             }
+            header = header.child(info);
         }
         None => {
             header = header.child(label("未发送", 10., p.ink_faint));
