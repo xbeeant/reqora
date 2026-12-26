@@ -1834,4 +1834,63 @@ mod visual_view_tests {
             }
         }
     }
+
+    #[test]
+    fn every_tab_group_and_menu_entry_registers_clickable_element_ids() {
+        let snap = rich_snapshot();
+        crate::i18n::set_lang(Lang::from_code(&snap.lang));
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let dispatch: Option<Arc<dyn Fn(Intent) + Send + Sync>> = Some(Arc::new(|_| {}));
+        let render_with = |detail_tab: DetailTab, editor_tab: EditorTab, response_tab: ResponseTab,
+                           render: &dyn Fn(&Cx<'_>)| -> u64 {
+            widgets::reset_label_ids();
+            let cx = Cx {
+                snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab, editor_tab,
+                response_tab, show_console: false, stacked: false, dispatch: dispatch.clone(),
+                inputs: &inputs, textareas: &textareas, var_menu: None,
+                window_width: 1280., window_height: 820., split_h: None, split_v: None,
+            };
+            render(&cx);
+            widgets::widget_id_count()
+        };
+
+        let detail_ids = render_with(DetailTab::Debug, EditorTab::Params, ResponseTab::Body, &|cx| {
+            let _ = detail_tabs(cx);
+        });
+        assert_eq!(
+            detail_ids,
+            DetailTab::ALL.len() as u64 + 1,
+            "every detail tab plus the split toggle needs an element id or GPUI drops its click handler"
+        );
+
+        for tab in EditorTab::ALL {
+            let count = render_with(DetailTab::Debug, tab, ResponseTab::Body, &|cx| {
+                let _ = editor::request_editor(cx);
+            });
+            assert!(
+                count >= EditorTab::ALL.len() as u64,
+                "every editor sub-tab needs an element id (tab {})",
+                tab.as_str()
+            );
+        }
+        for tab in ResponseTab::ALL {
+            let count = render_with(DetailTab::Debug, EditorTab::Params, tab, &|cx| {
+                let _ = response::response_viewer(cx);
+            });
+            assert!(
+                count >= ResponseTab::ALL.len() as u64,
+                "every response sub-tab needs an element id (tab {})",
+                tab.as_str()
+            );
+        }
+        let topbar_ids = render_with(DetailTab::Debug, EditorTab::Params, ResponseTab::Body, &|cx| {
+            let _ = topbar(cx);
+        });
+        assert!(topbar_ids >= 1, "the project menu trigger needs an element id");
+        let sidebar_ids = render_with(DetailTab::Debug, EditorTab::Params, ResponseTab::Body, &|cx| {
+            let _ = sidebar::sidebar(cx);
+        });
+        assert!(sidebar_ids >= 2, "sidebar action menus need element ids");
+    }
 }

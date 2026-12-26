@@ -1517,7 +1517,10 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         div().absolute().inset_0().flex().items_center().justify_center()
             .child(backdrop)
             .child(super::widgets::modal_shadow(
-                div().w(px(width)).max_h(px(560.)).rounded(px(12.))
+                // Block mouse hit-testing from falling through the dialog to
+                // the backdrops behind it: otherwise every click on content
+                // inside the dialog also triggers the backdrop's CloseModal.
+                div().occlude().w(px(width)).max_h(px(560.)).rounded(px(12.))
                     .border_1().border_color(p.border).bg(p.surface)
                     .p(px(16.)).flex().flex_col().gap(px(8.)),
                 cx.mode,
@@ -1569,7 +1572,9 @@ pub fn load_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
                 .child(button(cx, "load-error-log", "错误日志", || Intent::OpenModal("error-log".into()))))
     };
     super::widgets::entrance_animation(
-        div().absolute().inset_0().flex().items_center().justify_center()
+        // The loading mask covers the whole window; block mouse hit-testing
+        // from reaching the workbench behind it.
+        div().occlude().absolute().inset_0().flex().items_center().justify_center()
             .child(div().absolute().inset_0().bg(gpui_kit::rgb(0x0b1220)).opacity(0.55))
             .child(super::widgets::modal_shadow(
                 div().p(px(18.)).rounded(px(12.)).border_1().border_color(p.border).bg(p.surface)

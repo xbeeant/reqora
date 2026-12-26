@@ -21,11 +21,36 @@ use std::cell::Cell;
 
 thread_local! {
     static LABEL_SEQ: Cell<u64> = const { Cell::new(0) };
+    static WIDGET_SEQ: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Reset the per-frame label id sequence at the start of each render pass.
+/// Reset the per-frame label and widget id sequences at the start of each
+/// render pass.
 pub fn reset_label_ids() {
     LABEL_SEQ.with(|seq| seq.set(0));
+    WIDGET_SEQ.with(|seq| seq.set(0));
+}
+
+/// GPUI only registers `.on_click` listeners for elements that have an
+/// `ElementId`: the pending mouse-down state lives in the element's global
+/// state, keyed by that id. `widgets::clickable*` are built on plain `div()`s,
+/// so each clickable needs its own stable-per-frame id or the click handlers
+/// are silently dropped. A render-order sequence keeps ids unique and stable.
+fn next_widget_id() -> ElementId {
+    let seq = WIDGET_SEQ.with(|seq| {
+        let value = seq.get();
+        seq.set(value + 1);
+        value
+    });
+    ElementId::NamedInteger("reqora-widget".into(), seq)
+}
+
+/// Number of clickable widget ids consumed in the current frame. Tests use
+/// this to prove each interactive surface got the element ids GPUI needs to
+/// register its click listeners.
+#[cfg(test)]
+pub fn widget_id_count() -> u64 {
+    WIDGET_SEQ.with(|seq| seq.get())
 }
 
 /// GPUI identifies a11y nodes by their element-id path. `Label::new` defaults
@@ -271,6 +296,7 @@ pub fn hoverable(element: Div, p: &Palette) -> Div {
 
 pub fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
     if let Some(handler) = handler {
+        element.interactivity().element_id = Some(next_widget_id());
         element.interactivity().on_click(
             move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| handler(),
         );
@@ -280,6 +306,7 @@ pub fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
 
 /// Click handler that can inspect the `App` (clipboard, focus, ...).
 pub fn apply_click_app(mut element: Div, handler: impl Fn(&mut gpui_kit::App) + 'static) -> Div {
+    element.interactivity().element_id = Some(next_widget_id());
     element.interactivity().on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, app: &mut gpui_kit::App| {
         handler(app);
     });
@@ -291,6 +318,7 @@ pub fn apply_click_event(
     mut element: Div,
     handler: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::App) + 'static,
 ) -> Div {
+    element.interactivity().element_id = Some(next_widget_id());
     element.interactivity().on_click(move |event: &gpui_kit::ClickEvent, _: &mut Window, app: &mut gpui_kit::App| {
         handler(event, app);
     });
@@ -658,5 +686,57 @@ mod visual_widget_tests {
             let _ = styled_scroll(div(), ScrollbarAxis::Both);
         }
         assert_eq!(input_focus_ring(&palette(ThemeMode::Dark)), palette(ThemeMode::Dark).brand[4]);
+    }
+
+    fn element_id(element: &Div) -> Option<ElementId> {
+        <Div as gpui_kit::Element>::id(element)
+    }
+
+    fn noop_click() -> ClickFn {
+        std::sync::Arc::new(|| {})
+    }
+
+    #[test]
+    fn click_handlers_attach_unique_element_ids() {
+        reset_label_ids();
+        let a = apply_click(div(), Some(noop_click()));
+        let b = apply_click(div(), Some(noop_click()));
+        let app = apply_click_app(div(), |_| {});
+        let ev = apply_click_event(div(), |_, _| {});
+        let none = apply_click(div(), None);
+        for (name, element) in [
+            ("apply_click a", &a),
+            ("apply_click b", &b),
+            ("apply_click_app", &app),
+            ("apply_click_event", &ev),
+        ] {
+            assert!(
+                element_id(element).is_some(),
+                "{name} must carry an ElementId: GPUI only registers click listeners \
+                 for elements with a global id"
+            );
+        }
+        assert_ne!(element_id(&a), element_id(&b));
+        assert_ne!(element_id(&app), element_id(&ev));
+        assert!(
+            element_id(&none).is_none(),
+            "an element without a click handler allocates no click state"
+        );
+    }
+
+    #[test]
+    fn clickable_ids_are_unique_within_a_frame_and_repeat_after_reset() {
+        reset_label_ids();
+        let first = element_id(&apply_click(div(), Some(noop_click())));
+        let ids: Vec<String> = (0..128)
+            .map(|_| format!("{:?}", element_id(&apply_click(div(), Some(noop_click()))).expect("id")))
+            .collect();
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), 128, "every clickable in a frame gets its own id");
+
+        reset_label_ids();
+        let again = element_id(&apply_click(div(), Some(noop_click())));
+        assert_eq!(again, first, "ids restart with the frame so element state survives re-renders");
+        assert_eq!(widget_id_count(), 1);
     }
 }
