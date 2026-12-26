@@ -87,7 +87,7 @@ GPUI：`theme::method_color()`。
 | 侧栏地脚 | border-top，padding 9 10 10，bg surface-muted | `.wb-sidebar-foot` 442–446 | `sidebar_footer` |
 | 请求头 2 行 | `.wb-req-bar` padding 10 12 gap 8；`.wb-resolved` padding 5 12 gap 8 h≈30 | 791–799 | `editor::request_editor` |
 | 发送组 | 主按钮 + 30px 下拉段，白 30% 分隔线；菜单 248px radius 8 阴影 | `.wb-send-group` 870+ | `editor` `send_wrap` |
-| Params 表 | 圆角卡片 border + rounded-md；列 34/1fr/1fr/92/34；行高 36 | 1374–1403 | `editor::kv_table` |
+| Params 表 | 圆角卡片 border + rounded-md；列 34/1fr/1fr/92/34；行高 36；末尾始终一行占位行（query「参数名 / 参数值（支持 {{变量}}）」，headers「Header 名 / Header 值（支持 {{变量}}）」，首次编辑原位转正，`placeholderRow.ts`） | 1374–1403 | `editor::kv_table` + `workspace::placeholder_row_id`（`__add_row__N`） |
 | 响应空态 | 无卡片，min-h 150，padding 24，gap 8，Inbox 32 @50%，标题 12.5/600，说明 12 | `.wb-empty` 1638–1656 | `widgets::empty_state` |
 | 响应头 | 高 38，gap 10，padding 0 10 0 8 | `.wb-resp-head` 1230–1239 | `response_viewer` |
 | 状态栏 | 高 26，gap 14，px 12 | 1922–1931 | `statusbar` |
@@ -112,9 +112,26 @@ GPUI：`theme::method_color()`。
 | `.wb-detail-tab` | hover ink-soft；active brand-600 + border-b 2 brand-500 | detail tabs | `detail_tabs` |
 | 模态/菜单 | 160ms 淡入；菜单阴影 0 14 34 /.18 | — | `entrance_animation` / `modal_shadow` |
 
+## 4.1 启动默认值（与 Web 对齐）
+
+- Web 语言默认（`src/i18n/index.ts` `detectLang()`）：localStorage `reqora.lang` 为 `zh`/`en` 时用之，否则 `navigator.language` 以 `zh` 开头取 `zh`，其余 `en`。本机 `AppleLanguages = zh-Hans-CN` → **默认中文**。
+- Web 主题默认（`src/App.tsx:146`）：`theme` 未设置（`undefined`）时不加 `.dark` → **默认 light**；只有显式 `theme === "dark"` 才暗色。
+- GPUI 默认（`workspace.rs` `WorkspaceSnapshot::default()` / `i18n.rs`）：`theme: "light"`、`lang: "zh"`；加载已持久化设置时 `settings.language == "en"` 才切英文。两边冷启动默认一致（light + zh）；此前截图出现英文只是本机旧 workspace meta 被手动切过。
+- 首屏选中：Web `core.ts` 加载/切换项目后默认选中第一个集合的首条请求（无 open tabs 时）；GPUI 新增 `select_first_request` 在 `LoadWorkspace` 与项目切换后执行同规则。
+- 分栏比例：Web `DebugSplit` 默认 `0.52`（pane `calc(52% - 3px)`）；GPUI `SPLIT_DEFAULT_RATIO = 0.52`（NaN/缺失/损坏回退同值）。
+- 协议段：Web `ProtocolBar.tsx` 为 HTTP / WS / TCP / MQTT / SOAP（标签 `WS`，无 gRPC）；GPUI `PROTOCOLS` 已同步，gRPC 走顶栏 gRPC 调试入口。
+
 ## 5. 已知偏差（保持诚实边界）
 
 - Web rail 为 6 个视图；GPUI 保留 `Suites` 作为第 7 个视图（GPUI 现有测试套件入口，Web 放在场景视图内）。
+- 分栏拖拽条：Web `.wb-splitter` 宽 6px（surface-muted + 两侧 border）；GPUI 用 `gpui-kit` `h_resizable` 自带 1px 分隔线，库未暴露分隔条宽度/样式定制。
+- 响应子标签在 1536 宽：Web 字体度量使 11 项溢出并裁在「Assertio」；GPUI 同 padding/gap 但文字略窄，同宽下完整显示到「Assertions」（可横向滚动，行为一致）。
+- 窗口标题栏：Web（Tauri）原生标题栏显示「Reqora」彩色交通灯；GPUI 窗口标题区空白/灰交通灯（GPUI 窗口装饰，非应用内容）。两者内容区起点均为 y=33。
+- 详情子标签行（文档/编辑/调试/…）与若干文字基线存在 2–8px 级累积字宽差异（字体度量），无结构性错位。
+- 设置中心内面板：外框（940×680、218 左导航、搜索、分组、当前项、footer「所有更改已保存 / 取消 / 完成」）与 Web 对齐；内部面板仍是 GPUI 既有简化表单（协作配置为「本机同步与协作」间隔/模式行），未逐面板复刻 Web 的 `Section/InfoRow` 卡片、同步方式三卡片、带数据转换、告警条与背景模糊遮罩。
+- 用例视图：Web 点「用例」后仅侧栏切到用例列表空态，中间保留已打开请求的编辑/响应；GPUI 中间为主区「接口用例」页面（从当前请求建用例/批量运行/新建用例）。
+- 响应空态/空 body 现全高居中（`.wb-empty` 语义）；发送下拉菜单改为 deferred 覆盖层，避免被后续兄弟节点（resolved bar / 子标签 / body）覆盖。
+- 发送菜单右对齐以发送组右缘为基准，实测较 Web 偏移约 10px。
 - 文件夹：Web 用 `collection.folders` 路径 + `item.folder`；GPUI 现支持新建（路径自动补全前缀）、渲染与折叠，但新建接口尚不能直接指定目标文件夹（接口右键移动逻辑未改）。
 - 设置中心协作/组织/管理端标签只展示本机可达状态，不伪造远端操作。
 - Web 响应头含“保存当前响应/耗时跳转”快捷键；GPUI 保留保存/下载于 body 工具条。

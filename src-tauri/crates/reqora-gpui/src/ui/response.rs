@@ -100,7 +100,8 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
         }
     };
     let hover_ink = p.ink;
-    let mut tabs = div().flex_1().min_w(px(0.)).flex().items_stretch().gap(px(2.));
+    let mut tabs = div().flex_1().min_w(px(0.)).h(px(38.)).flex().items_center().gap(px(2.))
+        .scroll_x();
     for tab in ResponseTab::ALL {
         let active = cx.response_tab == tab;
         let mut cell = div().relative().h(px(33.)).flex().flex_shrink_0().items_center().gap(px(5.)).px(px(10.))
@@ -123,41 +124,36 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
     }
     let mut header = div().h(px(38.)).flex().items_center().gap(px(10.)).pl(px(8.)).pr(px(10.))
         .border_b_1().border_color(p.border).bg(p.surface).child(tabs);
-    match resp {
-        Some(resp) => {
-            let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
-            let time = resp.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
-            let size = resp.get("size").and_then(Value::as_u64).unwrap_or(0);
-            let mut info = div().flex_shrink_0().flex().items_center().gap(px(10.));
-            if tests_len > 0 {
-                let all_ok = tests_passed == tests_len;
-                info = info.child(pill(
-                    if all_ok { format!("PASS {tests_passed}") } else { format!("FAIL {}", tests_len - tests_passed) },
-                    if all_ok { p.ok } else { p.danger },
-                    if all_ok { p.ok_soft } else { p.danger_soft },
-                ));
-            }
-            if status == 0 {
-                info = info.child(pill(
-                    resp.get("errorCode").and_then(Value::as_str).unwrap_or("error"),
-                    p.danger, p.danger_soft,
-                ));
-                if response_retry_visible(response(cx)) {
-                    info = info.child(button(cx, "response-retry", "重试", || Intent::SendCurrent));
-                }
-            } else {
-                info = info.child(status_pill(status, cx.mode));
-            }
-            info = info.child(label(format!("{time} ms"), 10.5, p.ink_soft))
-                .child(label(format_bytes(size), 10.5, p.ink_soft));
-            if resp.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
-                info = info.child(pill("已截断", p.warn, p.warn_soft));
-            }
-            header = header.child(info);
+    if let Some(resp) = resp {
+        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
+        let time = resp.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
+        let size = resp.get("size").and_then(Value::as_u64).unwrap_or(0);
+        let mut info = div().flex_shrink_0().flex().items_center().gap(px(10.));
+        if tests_len > 0 {
+            let all_ok = tests_passed == tests_len;
+            info = info.child(pill(
+                if all_ok { format!("PASS {tests_passed}") } else { format!("FAIL {}", tests_len - tests_passed) },
+                if all_ok { p.ok } else { p.danger },
+                if all_ok { p.ok_soft } else { p.danger_soft },
+            ));
         }
-        None => {
-            header = header.child(label("未发送", 10., p.ink_faint));
+        if status == 0 {
+            info = info.child(pill(
+                resp.get("errorCode").and_then(Value::as_str).unwrap_or("error"),
+                p.danger, p.danger_soft,
+            ));
+            if response_retry_visible(response(cx)) {
+                info = info.child(button(cx, "response-retry", "重试", || Intent::SendCurrent));
+            }
+        } else {
+            info = info.child(status_pill(status, cx.mode));
         }
+        info = info.child(label(format!("{time} ms"), 10.5, p.ink_soft))
+            .child(label(format_bytes(size), 10.5, p.ink_soft));
+        if resp.get("truncated").and_then(Value::as_bool).unwrap_or(false) {
+            info = info.child(pill("已截断", p.warn, p.warn_soft));
+        }
+        header = header.child(info);
     }
     let mut body = div().relative().flex_1().min_h(px(0.)).flex().child(response_tab_body(cx));
     if response_loading(cx.snap) {
@@ -180,7 +176,7 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
 pub fn response_tab_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let Some(resp) = response(cx) else {
-        return div().flex_1().min_h(px(0.)).bg(p.surface)
+        return div().flex_1().min_h(px(0.)).flex().flex_col().bg(p.surface)
             .child(empty_state("还没有响应", "填写 URL 点击「发送」，响应体、状态码、脚本日志与断言结果会出现在这里。", cx.mode));
     };
     match cx.response_tab {
@@ -241,7 +237,7 @@ fn body_tab(cx: &Cx<'_>, resp: &Value) -> Div {
     }
     col = col.child(body_toolbar(cx, &text, "body"));
     let pane = if text.is_empty() {
-        div().flex_1().min_h(px(0.)).bg(p.code_bg)
+        div().flex_1().min_h(px(0.)).flex().flex_col().bg(p.code_bg)
             .child(empty_state("响应体为空", match resp.get("bodyKind").and_then(Value::as_str) {
                 Some("empty") => "服务器返回空响应体",
                 _ => "没有可显示的内容",

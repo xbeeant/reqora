@@ -30,8 +30,10 @@ const AUTH_TYPES: [(&str, &str); 6] = [
     ("none", "无"), ("inherit", "继承集合"), ("bearer", "Bearer"), ("basic", "Basic"),
     ("apiKey", "API Key"), ("oauth2", "OAuth 2"),
 ];
+// Web `ProtocolBar.tsx`: HTTP / WS / TCP / MQTT / SOAP (gRPC lives in the
+// topbar gRPC debug entry, not the inline protocol segment).
 const PROTOCOLS: [(&str, &str); 5] = [
-    ("http", "HTTP"), ("ws", "WebSocket"), ("mqtt", "MQTT"), ("soap", "SOAP"), ("grpc", "gRPC"),
+    ("http", "HTTP"), ("ws", "WS"), ("tcp", "TCP"), ("mqtt", "MQTT"), ("soap", "SOAP"),
 ];
 const HTTP_VERSIONS: [(&str, &str); 4] = [("auto", "自动"), ("http1", "HTTP/1.1"), ("http2", "HTTP/2"), ("http3", "HTTP/3")];
 
@@ -142,7 +144,8 @@ fn toggle_row(
 
 /// KeyValueTable card (`.wb-table`): rounded bordered card on surface, muted
 /// header (启用 / Key / Value / 私密), h36 rows with mono cells, hover row,
-/// trailing add-row and optional bulk-edit toolbar.
+/// trailing placeholder row (Web `placeholderRow.ts`) and optional bulk-edit
+/// toolbar.
 fn kv_table(
     cx: &Cx<'_>,
     target: &str,
@@ -151,6 +154,11 @@ fn kv_table(
 ) -> Div {
     let p = palette(cx.mode);
     let target_owned = target.to_string();
+    let (key_ph, value_ph) = if target == "query" {
+        ("参数名", "参数值（支持 {{变量}}）")
+    } else {
+        ("Header 名", "Header 值（支持 {{变量}}）")
+    };
     let enabled_count = rows.iter().filter(|row| {
         row.get("enabled").and_then(Value::as_bool).unwrap_or(true)
             && !row.get("key").and_then(Value::as_str).unwrap_or("").trim().is_empty()
@@ -229,20 +237,34 @@ fn kv_table(
                 .child(toggle)
                 .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
                     .border_l_1().border_color(border_soft)
-                    .child(table_cell_input(cx, &key_id, "Key")))
+                    .child(table_cell_input(cx, &key_id, key_ph)))
                 .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
                     .border_l_1().border_color(border_soft)
-                    .child(table_cell_input(cx, &value_id, "Value")))
+                    .child(table_cell_input(cx, &value_id, value_ph)))
                 .child(secret_cell)
                 .child(delete),
         );
     }
-    let add_label = if target == "query" { "＋ 新增参数" } else { "＋ 新增请求头" };
-    let add_target = target_owned;
-    card = card.child(clickable(cx,
-        div().h(px(34.)).px(px(10.)).flex().items_center()
-            .child(text(add_label, 11., p.ink_faint, FontWeight::NORMAL)),
-        move || Intent::AddRow(add_target.clone(), "row".into())));
+    let placeholder_id = crate::workspace::placeholder_row_id(rows);
+    let ph_key_id = super::row_input_id(target, &placeholder_id, "key");
+    let ph_value_id = super::row_input_id(target, &placeholder_id, "value");
+    let ph_toggle_target = target_owned;
+    let ph_toggle_id = placeholder_id;
+    card = card.child(
+        div().flex().items_center()
+            .child(clickable(cx,
+                div().w(px(34.)).h(px(36.)).flex().items_center().justify_center()
+                    .child(icon(IconName::SquareCheck, 14., p.brand[5])),
+                move || Intent::ToggleRowEnabled(ph_toggle_target.clone(), ph_toggle_id.clone(), "false".into())))
+            .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+                .border_l_1().border_color(border_soft)
+                .child(table_cell_input(cx, &ph_key_id, key_ph)))
+            .child(div().flex_1().min_w(px(0.)).h(px(36.)).flex().items_center()
+                .border_l_1().border_color(border_soft)
+                .child(table_cell_input(cx, &ph_value_id, value_ph)))
+            .child(div().w(px(92.)).h(px(36.)).border_l_1().border_color(border_soft))
+            .child(div().w(px(34.))),
+    );
     card
 }
 
@@ -305,7 +327,10 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
                     .border_1().border_color(p.border).bg(p.surface).p(px(4.))
                     .child(menu_item(IconName::Play, "发送", "响应写入执行历史，并在响应区查看", || Intent::SendCurrent))
                     .child(menu_item(IconName::Download, "发送并下载", "把完整响应保存为文件，不写入执行历史", || Intent::SendCurrentDownload));
-                wrap = wrap.child(super::widgets::modal_shadow(menu, cx.mode));
+                // Deferred overlay layer: later siblings (resolved bar, cfg tabs,
+                // body) would otherwise paint over the dropdown. Same mechanism
+                // as the URL variable menu.
+                wrap = wrap.child(gpui_kit::deferred(super::widgets::modal_shadow(menu, cx.mode)));
             }
             wrap = wrap.child(group);
         }
@@ -457,7 +482,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         ));
     }
 
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().bg(p.surface);
+    let mut col = div().flex_1().min_w(px(0.)).min_h(px(0.)).flex().flex_col().bg(p.surface);
     col = col.child(bar);
     if frozen {
         let tab_id = cx.snap.active_tab.clone().unwrap_or_default();
@@ -557,7 +582,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let draft = &cx.snap.draft;
     let settings = cx.snap.snapshot.get("settings").cloned().unwrap_or(serde_json::json!({}));
-    let mut col = div().flex_1().min_h(px(0.)).scroll_y()
+    let mut col = div().flex_1().min_w(px(0.)).min_h(px(0.)).scroll_y()
         .flex().flex_col().p(px(12.)).gap(px(8.));
     match cx.editor_tab {
         EditorTab::Params => {
@@ -719,9 +744,9 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
         EditorTab::PreScript => {
             let mut hint = String::new();
             hint.push_str(&cx.t("request.editor.pre.hint.1"));
-            hint.push_str(" {{变量}} ");
+            hint.push_str(" setVar() ");
             hint.push_str(&cx.t("request.editor.pre.hint.2"));
-            hint.push_str(" {{...}} ");
+            hint.push_str(" {{VAR}} ");
             hint.push_str(&cx.t("request.editor.pre.hint.3"));
             col = col.child(div().flex().items_center().gap(px(8.))
                     .child(text("前置脚本（发送前执行）", 11.5, p.ink_soft, FontWeight::SEMIBOLD))

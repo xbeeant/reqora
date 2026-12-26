@@ -1059,6 +1059,11 @@ pub trait ScrollExt: gpui_kit::Styled + Sized {
         self.style().overflow.y = Some(gpui_kit::Overflow::Scroll);
         self
     }
+
+    fn scroll_x(mut self) -> Self {
+        self.style().overflow.x = Some(gpui_kit::Overflow::Scroll);
+        self
+    }
 }
 
 impl<T: gpui_kit::Styled> ScrollExt for T {}

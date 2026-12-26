@@ -1316,6 +1316,13 @@
     "参数:": "Parameters:",
     "未解析变量：": "Unresolved variables: ",
     "Cookie 罐:": "Cookie jar: ",
-    "缺少变量:": "Missing variables: "
+    "缺少变量:": "Missing variables: ",
+    "关闭": "Close",
+    "已就绪": "Ready",
+    "参数名": "Parameter name",
+    "常用 Header:": "Common headers:",
+    "创建文件夹": "Create folder",
+    "在集合内按路径创建文件夹": "Create folders by path inside the collection",
+    "文件夹按路径组织集合内的接口；新建接口后可在接口右键菜单中调整。": "Folders organize endpoints in the collection by path; after creating an endpoint, adjust its folder from the endpoint context menu."
   }
 }

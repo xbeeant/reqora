@@ -181,8 +181,16 @@ fn string_at(root: &Value, path: &str) -> String {
 }
 
 fn placeholder_for(id: &str) -> String {
-    if id == "url" { return "输入请求 URL（支持 {{变量}} 补全）".into(); }
-    if id == "draft.name" { return "请求名称".into(); }
+    if id == "url" { return "https://api.example.com/users/:id 或 {{baseUrl}}/users/{id} · 输入 {{ 选择变量".into(); }
+    if id == "draft.name" { return "接口名称".into(); }
+    if let Some(rest) = id.strip_prefix("query:") {
+        if rest.ends_with(":key") { return "参数名".into(); }
+        if rest.ends_with(":value") { return "参数值（支持 {{变量}}）".into(); }
+    }
+    if let Some(rest) = id.strip_prefix("headers:") {
+        if rest.ends_with(":key") { return "Header 名".into(); }
+        if rest.ends_with(":value") { return "Header 值（支持 {{变量}}）".into(); }
+    }
     if id == "draft.timeoutSecs" { return "30".into(); }
     if id == "draft.proxyUrl" { return "代理地址（留空不使用代理）".into(); }
     if id == "search.input" { return "搜索接口 / 用例 / 场景 / 文档…".into(); }
@@ -377,7 +385,7 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
     }
     for (target, arr_path, row_target) in ROW_INPUT_TARGETS {
         let rows = value_at(draft, arr_path).as_array().cloned().unwrap_or_default();
-        for row in rows {
+        for row in &rows {
             let row_id = row.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             if row_id.is_empty() { continue; }
             for field in ["key", "value", "expression"] {
@@ -385,9 +393,20 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
                     || (!matches!(*target, "assertions") && field != "expression");
                 if !expected { continue; }
                 let id = row_input_id(target, &row_id, field);
-                let value = string_at(&row, field);
+                let value = string_at(row, field);
                 push(id, value, false, true, InputBinding::RowField {
                     target: row_target.to_string(), row_id: row_id.clone(), field: field.to_string(),
+                });
+            }
+        }
+        // Web KeyValueTable always renders one trailing placeholder row; its
+        // inputs exist up front and promote the row on first edit.
+        if matches!(*target, "query" | "headers") {
+            let placeholder_id = crate::workspace::placeholder_row_id(&rows);
+            for field in ["key", "value"] {
+                let id = row_input_id(target, &placeholder_id, field);
+                push(id, String::new(), false, true, InputBinding::RowField {
+                    target: row_target.to_string(), row_id: placeholder_id.clone(), field: field.to_string(),
                 });
             }
         }
@@ -929,7 +948,7 @@ pub fn status_view_kind_label(snap: &WorkspaceSnapshot, view: SideView) -> Strin
 pub fn statusbar(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let version = cx.snap.runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"));
-    let status_text = status_state_text(cx.snap);
+    let status_text = localize_text(status_state_text(cx.snap));
     let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[6] } else { p.ok };
     let kind = cx.snap.active_tab.as_deref()
         .and_then(|id| cx.snap.tabs.iter().find(|tab| tab.id == id))
@@ -1534,6 +1553,17 @@ mod tests {
                     if t == target && r == row && f == field && v == "new"
             ), "{id}");
         }
+        // Web KeyValueTable renders one trailing placeholder row whose inputs
+        // exist up front and promote the row on the first edit.
+        let ph = spec(&specs, "query:__add_row__0:key");
+        assert_eq!(ph.value, "");
+        assert_eq!(ph.placeholder, "参数名");
+        assert!(matches!(&ph.binding, InputBinding::RowField { target, row_id, field }
+            if target == "query" && row_id == "__add_row__0" && field == "key"));
+        let ph = spec(&specs, "headers:__add_row__0:value");
+        assert_eq!(ph.placeholder, "Header 值（支持 {{变量}}）");
+        assert_eq!(spec(&specs, "headers:h1:key").placeholder, "Header 名");
+        assert_eq!(spec(&specs, "query:q1:value").placeholder, "参数值（支持 {{变量}}）");
         assert!(matches!(&spec(&specs, "body.content").binding, InputBinding::BodyContent));
         assert_eq!(spec(&specs, "body.content").value, "raw-content");
         assert_eq!(spec(&specs, "body.query").value, "query { me { id } }");
@@ -1763,7 +1793,7 @@ mod visual_view_tests {
         assert!((split_first_extent(-2., 1000.) - 200.).abs() < 0.01);
         assert!((split_first_extent(9., 1000.) - 800.).abs() < 0.01);
         assert_eq!(split_first_extent(0.5, 0.), 0.);
-        assert_eq!(split_first_extent(f32::NAN, 1000.), 500.);
+        assert!((split_first_extent(f32::NAN, 1000.) - 520.).abs() < 0.01);
         assert_eq!(split_drag_range(1000.), (200., 800.));
         let (min, max) = split_drag_range(100.);
         assert!(min >= 160. && max > min, "tiny extent stays usable: {min}..{max}");
@@ -1969,5 +1999,66 @@ mod visual_view_tests {
             let _ = sidebar::sidebar(cx);
         });
         assert!(sidebar_ids >= 2, "sidebar action menus need element ids");
+    }
+
+    #[test]
+    fn editor_action_group_and_chrome_are_identical_in_zh_and_en() {
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let dispatch: Option<Arc<dyn Fn(Intent) + Send + Sync>> = Some(Arc::new(|_| {}));
+        let mut counts = Vec::new();
+        for lang in [Lang::Zh, Lang::En] {
+            crate::i18n::set_lang(lang);
+            let mut snap = rich_snapshot();
+            snap.lang = lang.code().into();
+            let cx = Cx {
+                snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab: DetailTab::Debug,
+                editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+                show_console: false, stacked: false, dispatch: dispatch.clone(),
+                inputs: &inputs, textareas: &textareas, var_menu: None,
+                window_width: 1536., window_height: 975., split_h: None, split_v: None,
+            };
+            widgets::reset_label_ids();
+            let _ = editor::request_editor(&cx);
+            let editor_ids = widgets::widget_id_count();
+            widgets::reset_label_ids();
+            let _ = topbar(&cx);
+            let topbar_ids = widgets::widget_id_count();
+            widgets::reset_label_ids();
+            let _ = sidebar::sidebar(&cx);
+            let sidebar_ids = widgets::widget_id_count();
+            widgets::reset_label_ids();
+            let _ = response::response_viewer(&cx);
+            let response_ids = widgets::widget_id_count();
+            counts.push((editor_ids, topbar_ids, sidebar_ids, response_ids));
+        }
+        crate::i18n::set_lang(Lang::Zh);
+        assert_eq!(counts[0], counts[1], "en and zh must expose the same clickable controls (editor, topbar, sidebar, response)");
+        assert!(counts[0].0 >= 12, "editor action group (method, send, send menu, save, copy link, protocol, SSE, dock) must be present: {}", counts[0].0);
+        assert!(counts[0].1 >= 1, "the project menu trigger must be present: {}", counts[0].1);
+        assert!(counts[0].2 >= 4, "sidebar actions must be present: {}", counts[0].2);
+        assert!(counts[0].3 >= 10, "response tabs must be present: {}", counts[0].3);
+
+        crate::i18n::set_lang(Lang::En);
+        for (zh, en) in [
+            ("发送", "Send"),
+            ("发送并下载", "Send and Download"),
+            ("保存", "Save"),
+            ("复制链接", "Copy link"),
+            ("取消发送", "Cancel send"),
+            ("只读冻结", "Read-only frozen"),
+            ("已就绪", "Ready"),
+            ("关闭", "Close"),
+            ("参数名", "Parameter name"),
+            ("参数值（支持 {{变量}}）", "Parameter value (supports {{var}})"),
+            ("Header 名", "Header name"),
+            ("Header 值（支持 {{变量}}）", "Header value (supports {{var}})"),
+            ("创建文件夹", "Create folder"),
+        ] {
+            let localized = crate::i18n::localize_text(zh);
+            assert_eq!(localized, en, "English label for {zh}");
+            assert!(!localized.is_empty() && !localized.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)));
+        }
+        crate::i18n::set_lang(Lang::Zh);
     }
 }

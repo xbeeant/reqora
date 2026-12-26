@@ -28,6 +28,18 @@ loads its workspace through Tauri IPC.
 | --- | --- |
 | Dark main editor + response panel | `gpui-dark-main.png` |
 
+## Round 2 paired captures (1536×975, light, Chinese, same workspace)
+
+| State | Web | GPUI | Side-by-side | Pixel diff |
+| --- | --- | --- | --- | --- |
+| Main editor (`接口管理`) | `web-main-light.png` (1536×974) | `gpui-main-light.png` (1536×975) | `web-vs-gpui-main-light.png` | `diff-main-light.png` (6.01% of content pixels differ at threshold 8) |
+| Settings modal | `web-settings-light.png` | `gpui-settings-light.png` | `web-vs-gpui-settings-light.png` | `diff-settings-light.png` (61.98%: modal frame/nav/footer match, inner panels differ) |
+| Side page (`用例`) | `web-cases-light.png` | `gpui-cases-light.png` | `web-vs-gpui-cases-light.png` | `diff-cases-light.png` (14.46%: Web keeps request pane, GPUI has a dedicated cases page) |
+
+Diff images crop both windows to the app content area (y=33, 1536×941) before comparing.
+Web window height is 974 vs GPUI 975 because macOS caps the Web window at the visible frame.
+See `PARITY.md` → 轮次 3 for the residual-difference list and `tokens.md` §4.1 for startup defaults.
+
 ## Root cause of the cyan/pink screenshot
 
 The old `theme/mod.rs::c(r, g, b)` built RGB as

@@ -213,7 +213,7 @@ impl Default for WorkspaceSnapshot {
             console_autoscroll: true,
             console_collapsed: false,
             renaming_tab: None,
-            split_ratio: 0.5,
+            split_ratio: SPLIT_DEFAULT_RATIO,
             loading: true,
             load_error: None,
             disk_base: None,
@@ -736,9 +736,12 @@ fn merge_json_three_way(current: &mut Value, base: &Value, result: &Value) {
 /// same range via panel `size_range` while dragging.
 pub const SPLIT_MIN_RATIO: f32 = 0.2;
 pub const SPLIT_MAX_RATIO: f32 = 0.8;
+/// Web `DebugSplit` starts at 0.52 (`useState(0.52)`), so the first pane is
+/// 52% of the split container before the user drags the divider.
+pub const SPLIT_DEFAULT_RATIO: f32 = 0.52;
 
 pub fn clamp_split_ratio(ratio: f32) -> f32 {
-    if ratio.is_finite() { ratio.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO) } else { 0.5 }
+    if ratio.is_finite() { ratio.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO) } else { SPLIT_DEFAULT_RATIO }
 }
 
 /// External write detection for autosave: the disk moved away from our last
@@ -1118,7 +1121,7 @@ fn check_external_changes(state: &mut WorkspaceSnapshot) {
 }
 
 pub fn split_ratio_of(first: f32, total: f32) -> f32 {
-    if total <= 0. { 0.5 } else { clamp_split_ratio(first / total) }
+    if total <= 0. { SPLIT_DEFAULT_RATIO } else { clamp_split_ratio(first / total) }
 }
 
 fn persist_ui_setting(state: &mut WorkspaceSnapshot, key: &str, value: Value) {
@@ -1461,6 +1464,38 @@ fn unique_request_name(state: &WorkspaceSnapshot) -> String {
         }
     }
     format!("未命名请求 {}", now_ms())
+}
+
+/// Web `initialize` opens the first request of the first collection as the
+/// initial tab/draft (`core.ts`: `firstCollection?.items[0]`). GPUI starts
+/// with the same selection so a fresh launch shows real request data instead
+/// of an empty synthetic tab.
+fn select_first_request(state: &mut WorkspaceSnapshot) -> bool {
+    if !state.tabs.is_empty() || state.active_tab.is_some() {
+        return false;
+    }
+    let Some(request) = state.snapshot.get("collections").and_then(Value::as_array)
+        .and_then(|cols| cols.iter().find_map(|col| {
+            col.get("items").and_then(Value::as_array).and_then(|items| items.first()).cloned()
+        }))
+    else {
+        return false;
+    };
+    let id = request.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    if id.is_empty() {
+        return false;
+    }
+    let name = request.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
+    let method = request.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+    let draft = draft_from_request(&request);
+    state.tabs.push(OpenTab {
+        id: id.clone(), kind: "request".into(), name, method, dirty: false, frozen: false,
+    });
+    state.active_tab = Some(id.clone());
+    state.draft = draft.clone();
+    state.tab_drafts.insert(id, draft);
+    recompute_preview(state);
+    true
 }
 
 fn activate_tab(state: &mut WorkspaceSnapshot, id: &str, fallback: Value) {
@@ -4687,6 +4722,7 @@ async fn apply_project_op(state: &mut WorkspaceSnapshot, payload: &Value) -> boo
                         state.selected_scenario = None;
                         state.selected_suite = None;
                         recompute_preview(state);
+                        select_first_request(state);
                         state.modal.clear();
                         if state.view == "history" || !state.history_items.is_empty() {
                             let _ = refresh_history(state).await;
@@ -5805,7 +5841,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     state.theme = state.snapshot.get("theme").and_then(Value::as_str).unwrap_or("light").to_string();
                     let settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
                     state.split_ratio = clamp_split_ratio(
-                        settings.get("splitRatio").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+                        settings.get("splitRatio").and_then(Value::as_f64).unwrap_or(SPLIT_DEFAULT_RATIO as f64) as f32,
                     );
                     state.stacked = settings.get("splitStacked").and_then(Value::as_bool).unwrap_or(false);
                     reset_sync_fields_from_snapshot(&mut state);
@@ -5815,7 +5851,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                     let message = crate::redact::redact_free_text(&error);
                     state.error = Some(message.clone());
                     state.load_error = Some(message);
-                    state.split_ratio = 0.5;
+                    state.split_ratio = SPLIT_DEFAULT_RATIO;
                     state.loaded = false;
                     state.disk_base = None;
                     state.external_epoch = 0;
@@ -5837,6 +5873,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             } else {
                 "zh".into()
             };
+            select_first_request(&mut state);
         }
         Intent::SaveSnapshot(snapshot) => {
             if !state.loaded {
@@ -6209,15 +6246,26 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 "headers" => "headers", "query" => "query", "body" => "body.items",
                 "assertions" => "assertions", _ => return state,
             };
+            // Web `placeholderRow.ts`: editing the trailing add-row promotes it
+            // in place and keeps its id, so the focused input stays mounted.
+            let placeholder = matches!(target.as_str(), "headers" | "query")
+                && row_id.starts_with(ADD_ROW_ID_PREFIX);
             let arr = if arr_name == "body.items" {
                 draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else if placeholder && draft.get(arr_name).and_then(Value::as_array).is_none() {
+                Some(field_mut(&mut draft, arr_name, || json!([])))
             } else {
                 draft.get_mut(arr_name)
             };
-            if let Some(rows) = arr.and_then(Value::as_array_mut)
-                && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+            if let Some(rows) = arr.and_then(Value::as_array_mut) {
+                if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                     row[field] = Value::String(value);
+                } else if placeholder {
+                    let mut row = json!({ "id": row_id, "key": "", "value": "", "enabled": true });
+                    row[field] = Value::String(value);
+                    rows.push(row);
                 }
+            }
             commit_draft(&mut state, draft);
         }
         Intent::ToggleRowEnabled(target, row_id, enabled) => {
@@ -6229,15 +6277,22 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 "headers" => "headers", "query" => "query", "body" => "body.items",
                 "assertions" => "assertions", _ => return state,
             };
+            let placeholder = matches!(target.as_str(), "headers" | "query")
+                && row_id.starts_with(ADD_ROW_ID_PREFIX);
             let arr = if arr_name == "body.items" {
                 draft.get_mut("body").and_then(|b| b.get_mut("items"))
+            } else if placeholder && draft.get(arr_name).and_then(Value::as_array).is_none() {
+                Some(field_mut(&mut draft, arr_name, || json!([])))
             } else {
                 draft.get_mut(arr_name)
             };
-            if let Some(rows) = arr.and_then(Value::as_array_mut)
-                && let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
+            if let Some(rows) = arr.and_then(Value::as_array_mut) {
+                if let Some(row) = rows.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(row_id.as_str())) {
                     row["enabled"] = Value::Bool(enabled == "true");
+                } else if placeholder {
+                    rows.push(json!({ "id": row_id, "key": "", "value": "", "enabled": enabled == "true" }));
                 }
+            }
             commit_draft(&mut state, draft);
         }
         Intent::ToggleRowSecret(target, row_id) => {
@@ -6848,6 +6903,21 @@ fn confirm_modal(state: &mut WorkspaceSnapshot) {
     }
 }
 
+/// Prefix of the trailing KeyValueTable "add" row id (Web `placeholderRow.ts`).
+pub const ADD_ROW_ID_PREFIX: &str = "__add_row__";
+
+/// Id of the trailing "add" row Web's KeyValueTable always renders. Derived
+/// from the draft: the lowest `__add_row__N` not used by a persisted row, so a
+/// promoted row keeps its id (and the focused input) while the placeholder
+/// rotates to a fresh id for the next entry.
+pub fn placeholder_row_id(rows: &[Value]) -> String {
+    let used: Vec<&str> = rows.iter().filter_map(|r| r.get("id").and_then(Value::as_str)).collect();
+    (0usize..)
+        .map(|n| format!("{ADD_ROW_ID_PREFIX}{n}"))
+        .find(|id| !used.contains(&id.as_str()))
+        .expect("unused placeholder id exists")
+}
+
 fn set_draft_array_item(draft: &mut Value, path: &str, item: Value) {
     let parts: Vec<&str> = path.split('.').collect();
     let mut current = draft;
@@ -7136,6 +7206,38 @@ mod phase3_tests {
         state = smol::block_on(apply(5, state, Intent::SetBodyContent("{\"a\":1}".into())));
         assert_eq!(state.draft["body"]["type"], "raw");
         assert_eq!(state.draft["body"]["content"], "{\"a\":1}");
+    }
+
+    #[test]
+    fn editing_the_kv_placeholder_row_promotes_it_in_place() {
+        let mut state = base();
+        assert_eq!(placeholder_row_id(&[]), "__add_row__0");
+        // First edit on the placeholder promotes it with the same id.
+        state = smol::block_on(apply(1, state, Intent::SetRowField("query".into(), "__add_row__0".into(), "key".into(), "page".into())));
+        let rows = state.draft["query"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "__add_row__0");
+        assert_eq!(rows[0]["key"], "page");
+        assert_eq!(rows[0]["enabled"], true);
+        assert_eq!(placeholder_row_id(&rows), "__add_row__1");
+        // Further edits on the promoted row update it instead of adding rows.
+        state = smol::block_on(apply(2, state, Intent::SetRowField("query".into(), "__add_row__0".into(), "value".into(), "2".into())));
+        let rows = state.draft["query"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["value"], "2");
+        // The rotated placeholder promotes to a second row.
+        state = smol::block_on(apply(3, state, Intent::SetRowField("query".into(), "__add_row__1".into(), "key".into(), "size".into())));
+        let rows = state.draft["query"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["id"], "__add_row__1");
+        assert_eq!(rows[1]["key"], "size");
+        assert_eq!(placeholder_row_id(&rows), "__add_row__2");
+        // Toggling the placeholder off also promotes it (Web applyRowEdit).
+        state = smol::block_on(apply(4, state, Intent::ToggleRowEnabled("headers".into(), "__add_row__0".into(), "false".into())));
+        let headers = state.draft["headers"].as_array().cloned().unwrap_or_default();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0]["id"], "__add_row__0");
+        assert_eq!(headers[0]["enabled"], false);
     }
 
     #[test]
@@ -7909,9 +8011,9 @@ mod visual_p1_tests {
     fn split_ratio_clamps_persists_and_round_trips_geometry() {
         assert_eq!(clamp_split_ratio(0.05), 0.2);
         assert_eq!(clamp_split_ratio(0.95), 0.8);
-        assert_eq!(clamp_split_ratio(f32::NAN), 0.5);
+        assert_eq!(clamp_split_ratio(f32::NAN), 0.52);
         assert_eq!(split_ratio_of(250., 1000.), 0.25);
-        assert_eq!(split_ratio_of(10., 0.), 0.5);
+        assert_eq!(split_ratio_of(10., 0.), 0.52);
 
         let mut state = base();
         state.conflict = Some("test-guard: skip autosave".into());
@@ -7921,7 +8023,7 @@ mod visual_p1_tests {
         let persisted = state.snapshot["settings"]["splitRatio"].as_f64().unwrap_or_default();
         assert!((persisted - 0.8).abs() < 1e-5, "settings.splitRatio = {persisted}");
         state = smol::block_on(apply(2, state, Intent::SetSplitRatio(f32::NAN)));
-        assert_eq!(state.split_ratio, 0.5);
+        assert_eq!(state.split_ratio, 0.52);
         state = smol::block_on(apply(3, state, Intent::ToggleSplitLayout));
         assert!(state.stacked);
         assert_eq!(state.snapshot["settings"]["splitStacked"], json!(true));
@@ -8622,5 +8724,26 @@ mod scenario_p1_tests {
         state = smol::block_on(apply(3, state, Intent::OpenModal("settings".into())));
         assert_eq!(state.settings_tab, "collab");
         assert!(!state.modal_fields.contains_key("settings.search"));
+    }
+
+    #[test]
+    fn first_request_is_selected_on_load_like_web_initialize() {
+        let mut state = WorkspaceSnapshot::default();
+        state.snapshot["collections"] = json!([
+            { "id": "c-empty", "name": "空集合", "items": [] },
+            { "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "未命名请求 1", "method": "POST", "url": "https://api.test/login" },
+                { "id": "r2", "name": "未命名请求 2", "method": "GET", "url": "" }
+            ]}
+        ]);
+        assert!(select_first_request(&mut state));
+        assert_eq!(state.active_tab.as_deref(), Some("r1"));
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.tabs[0].name, "未命名请求 1");
+        assert_eq!(state.tabs[0].method, "POST");
+        assert_eq!(state.draft["name"], "未命名请求 1");
+        assert_eq!(state.draft["url"], "https://api.test/login");
+        assert!(!select_first_request(&mut state), "existing tabs are never replaced");
+        assert_eq!(state.tabs.len(), 1);
     }
 }

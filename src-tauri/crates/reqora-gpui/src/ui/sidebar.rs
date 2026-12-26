@@ -95,7 +95,7 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
 fn sidebar_footer(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let version = cx.snap.runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"));
-    let status_text = super::status_state_text(cx.snap);
+    let status_text = crate::i18n::localize_text(super::status_state_text(cx.snap));
     let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[6] } else { p.ok };
     let halo: gpui_kit::Hsla = state_color.into();
     let case_count = cx.snap.snapshot.get("cases").and_then(Value::as_array).map(Vec::len).unwrap_or(0);

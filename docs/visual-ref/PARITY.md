@@ -77,3 +77,51 @@ Tokens（`theme/mod.rs`）
 3. `kv_table` 表头字号（Web 10px/700，GPUI 11px/500 以复用现有文字 helper）与列内 checkbox 视觉。
 4. 顶栏右侧按钮数量较多时在 1536 宽下的间距与是否溢出。
 5. 设置中心各内容面板（请求/上限/AI/脚本/数据库/项目/运行时/危险）仍是既有表单行样式，未逐一改成 Web `Section/InfoRow/MiniButton` 形态——属 P1 剩余项。
+
+## 轮次 3：解锁后补拍并排/diff、默认值与 en 缺件收尾（2026-12-26）
+
+环境：Web 为 Tauri 桌面构建（`src-tauri/target/debug/reqora`，窗口 1536×974 @192,30，内容起点 y=33）；
+GPUI 同数据（`~/.reqora`，项目 OpenAI，6 请求，GET 未命名请求 1），窗口 1536×975 @192,30，内容起点 y=33。
+截图 `screencapture -o -x -l<id>`；diff 先按内容区（y=33、h=941、w=1536）裁切对齐，再逐像素比较（阈值 8，放大 4×）。
+
+### 本轮截图与 diff
+
+| 状态 | 原图 | 并排 | 像素 diff |
+| --- | --- | --- | --- |
+| main-light（中文/light/接口管理） | `web-main-light.png`、`gpui-main-light.png` | `web-vs-gpui-main-light.png` | `diff-main-light.png`：changed 86,850/1,445,376 = **6.01%**，mean_abs 2.55 |
+| settings-light（设置弹窗打开） | `web-settings-light.png`、`gpui-settings-light.png` | `web-vs-gpui-settings-light.png` | `diff-settings-light.png`：changed 895,839/1,445,376 = **61.98%**，mean_abs 9.51 |
+| 侧页：用例视图 | `web-cases-light.png`、`gpui-cases-light.png` | `web-vs-gpui-cases-light.png` | `diff-cases-light.png`：changed 209,001/1,445,376 = **14.46%**，mean_abs 3.54 |
+
+- main 的 6.01% 主要是字体度量造成的文字像素差（中文/英文anti-aliasing、2–8px 累积字宽）+ 分栏线 6px vs 1px + 标题栏差异；结构（顶栏 52、标签条 39、详情标签 38、请求两行、编辑子标签 36、参数卡片、响应头 38、状态栏 26）逐行对齐，请求行/响应空态在同一基线。
+- settings 61.98% 来自内面板内容差异（Web 是卡片式同步方式/带数据转换等完整面板，GPUI 为简化表单行）；外框、左导航分组与选中态、footer「所有更改已保存/取消/完成」位置对齐；Web 遮罩带 backdrop blur，GPUI 仅 45% 暗化。
+- 用例侧页 14.46% 来自用例视图布局差异（见下）。
+
+### 本轮代码修正
+
+- **en 缺发送等按钮的根因（Owner 真机反馈）**：不是 i18n 词条缺失，而是编辑列根节点（`request_editor` 与 `editor_tab_body`）在 ResizablePanel（flex row）内缺 `min_w(0)`，英文长 URL 占位/文本把最小内容宽度撑出面板，`flex_shrink_0` 的发送/保存/复制链接被挤出可视区域。给两处根节点补 `min_w(px(0.))`；响应子标签行 `h(38)` + `scroll_x()` 避免与右侧信息重叠。新增 `editor_action_group_and_chrome_are_identical_in_zh_and_en`：zh/en 下分别渲染 editor/topbar/sidebar/response，断言 `widget_id_count()` 完全相等且各操作组下限（editor≥12、topbar≥1、sidebar≥4、response≥10），并断言关键英文文案（Send / Send and Download / Save / Copy link / Cancel send / Read-only frozen / Ready / Close / Parameter name / Parameter value / Create folder 等）已本地化且无中文残留。
+- 英文词条补齐（`gpui_i18n.json`）：`关闭→Close`（修掉此前误落 `off`）、`已就绪→Ready`、`参数名→Parameter name`、`常用 Header:→Common headers:`、`创建文件夹` 等；状态栏/侧栏地脚状态文案改走 `localize_text`。移除不再使用的「＋ 新增参数/请求头」GPUI 覆盖项（表中改为占位行）。
+- **启动默认值**：Web `detectLang()`（本机 zh-Hans-CN → zh）与主题默认（无 theme → light）核对；GPUI 默认 light + zh 一致（已记录 tokens.md §4.1）。新增 `select_first_request`：加载工作区/切项目后自动选中首个集合首条请求（同 Web `core.ts`）；`SPLIT_DEFAULT_RATIO = 0.52`（NaN/缺失回退同值）。
+- **kv_table（P0-9 收尾）**：去掉「＋ 新增参数/请求头」尾行，改为 Web `placeholderRow.ts` 的尾部占位行：始终存在 checkbox(checked) + key/value 输入（query「参数名 / 参数值（支持 {{变量}}）」，headers「Header 名 / Header 值（支持 {{变量}}）」）；首次编辑/取消勾选时原位转正并保留 id（`row_id` 以 `__add_row__` 前缀且不在行内时，`SetRowField`/`ToggleRowEnabled` 以同 id 追加行），占位 id 由 `placeholder_row_id` 取最小未占用 `__add_row__N`，焦点输入不丢。已有行空值也显示 Web 占位符。新增 `editing_the_kv_placeholder_row_promotes_it_in_place` 与输入 spec 断言。
+- **响应空态**：`response_tab_body` 无响应分支与 `body_tab` 空 body 分支父容器补 `flex().flex_col()`，使 `.wb-empty` 全高垂直居中（Web 同样居中，未发送时响应头右侧无额外文案）。
+- **协议段**：`PROTOCOLS` 改为 HTTP / WS / TCP / MQTT / SOAP（标签 `WS`，去掉 gRPC；gRPC 保留顶栏入口），与 Web `ProtocolBar.tsx` 一致；TLS 文本「TLS 开 · 30s」对齐。
+- **发送下拉菜单**：此前菜单被子节点覆盖只剩 2px 条；改为 `gpui_kit::deferred(modal_shadow(...))`（与 URL 变量菜单同机制）后完整显示（发送 / 发送并下载 + 说明）。
+
+### 复测（orca computer 真实点击 + 门禁）
+
+- GPUI 点击：设置图标打开设置 → 点「取消」关闭；rail 第 2 项进入用例页；rail 第 1 项回接口管理；编辑器子标签「Headers」切换成功（表头 Header 名/Header 值 + 常用 Header chips）；发送下拉 toggle 展开菜单并再次点击收起；顶栏项目菜单打开「项目切换」对话框并点 X 关闭；顶栏语言 chip zh→en→zh（en 下 Send / Save / Copy link 均可见，文案全英文；切回中文恢复）。Web 同坐标点击打开/关闭设置、切换用例视图并回接口管理均生效。
+- `cargo test -p reqora-gpui --offline -- --test-threads=1`：139 passed（3 suites）。
+- `cargo clippy -p reqora-gpui --offline -- -D warnings`：0 errors（仅 cargo 自身 `package.homepage` redundant 提示 1 条，非 lint）。
+- `npm run contract:check`：ok（`wireContract.gen.ts`、`reqora-contract.v1.json` 未变）。
+- `node --test test/dualImplementation.test.mjs`：2/2 pass。
+
+### 残余差异（没做到 / 为什么）
+
+1. **设置中心内面板内容**：Web 各面板为卡片式 Section/InfoRow（协作配置含同步方式三卡、带数据转换、告警条等），GPUI 仍是简化表单行；逐面板复刻属于功能补齐，不是本轮视觉收尾可安全完成的改动。遮罩 backdrop blur 在 GPUI 未实现。
+2. **用例视图布局**：Web「用例」仅切换侧栏（中间保留已打开请求的编辑/响应）；GPUI 中间是独立「接口用例」页面（含从当前请求建用例/批量运行/新建用例）。这是 GPUI 既有功能形态，未为像素一致而回退功能。
+3. **分栏条宽度**：Web 6px 带边框，GPUI `gpui-kit` resizable 固定 1px 分隔线，库未暴露样式。
+4. **rail 视图数**：Web 6 项，GPUI 7 项（多 Suites）；P1 已知项，未删功能。
+5. **响应子标签溢出行为**：Web 在 1536 裁在「Assertio」，GPUI 同 padding/gap 因文字略窄完整显示「Assertions」；两者都可横向滚动。
+6. **窗口标题栏**：Web 原生标题「Reqora」+ 彩色交通灯；GPUI 标题区空白/灰灯（窗口装饰差异）。
+7. **字体度量差**：中文/英文抗锯齿、Menlo vs 系统等宽、详情子标签 2–8px 累积字宽差、品牌图标/若干徽章 1–2px 位移；无结构性错位。
+8. **发送菜单右缘**：较 Web 偏右约 10px（以发送组右缘定位）。
+9. **范围说明**：本轮未改 Web 源码 / `reqora-core` / 契约 / 测试夹具；GPUI 改动集中在 `ui/editor.rs`、`ui/response.rs`、`ui/mod.rs`、`ui/sidebar.rs`、`ui/widgets.rs`、`workspace.rs`、`gpui_i18n.json`。
