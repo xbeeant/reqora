@@ -401,6 +401,25 @@ pub fn spec_from_draft(draft: &Value, settings: &Value) -> Result<RequestSpec, S
 
 /// Wire builder with an explicit variable map (active environment variables,
 /// matching the desktop store's `variablesFrom(environment.variables)`).
+/// SOAP selection matches Web `wireSpec.ts`: an explicit `soap` protocol, or
+/// a `soap` config carrying real values. Older GPUI drafts persisted an empty
+/// `soap` placeholder object on every HTTP request, so an all-empty placeholder
+/// must not be mistaken for SOAP (which would force every method to POST).
+fn draft_is_soap(draft: &Value) -> bool {
+    if draft.get("protocol").and_then(Value::as_str) == Some("soap") {
+        return true;
+    }
+    let Some(soap) = draft.get("soap").and_then(Value::as_object) else { return false; };
+    soap.values().any(|value| match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Number(_) => true,
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    })
+}
+
 pub fn spec_from_draft_with_variables(
     draft: &Value,
     settings: &Value,
@@ -413,7 +432,7 @@ pub fn spec_from_draft_with_variables(
     let draft_str = |key: &str| -> String { str_field(draft, key) };
     let settings_str = |key: &str| -> String { str_field(settings, key) };
 
-    let is_soap = draft_str("protocol") == "soap" || obj.get("soap").is_some_and(Value::is_object);
+    let is_soap = draft_is_soap(draft);
     let projected = if is_soap { Some(soap_projection(draft)) } else { None };
 
     // Path variables (`:id` / `{id}`) are resolved here like Web's
@@ -2405,6 +2424,38 @@ mod tests {
         let spec = spec_from_draft(&draft, &json!({})).unwrap();
         assert!(matches!(spec.body, reqora_core::models::BodySpec::None));
         assert!(matches!(spec.auth, reqora_core::models::AuthSpec::None));
+    }
+
+    #[test]
+    fn http_methods_survive_legacy_empty_soap_placeholder_but_real_soap_still_posts() {
+        // Drafts written by the current GPUI default carry an empty SOAP
+        // placeholder alongside HTTP requests; PUT must stay PUT.
+        let legacy_http = json!({
+            "id": "r1", "name": "update", "method": "PUT", "url": "https://example.test/item",
+            "protocol": "http", "soap": { "soapAction": "", "envelope": "" }
+        });
+        let spec = spec_from_draft(&legacy_http, &json!({})).unwrap();
+        assert_eq!(spec.method, "PUT");
+
+        let post = json!({
+            "id": "r2", "name": "create", "method": "POST", "url": "https://example.test/item",
+            "protocol": "http"
+        });
+        assert_eq!(spec_from_draft(&post, &json!({})).unwrap().method, "POST");
+
+        // Protocol `soap` always sends POST, even when the method field is GET.
+        let protocol_soap = json!({
+            "id": "r3", "name": "soap", "method": "GET", "url": "https://example.test/ws",
+            "protocol": "soap", "soap": { "soapAction": "", "envelope": "" }
+        });
+        assert_eq!(spec_from_draft(&protocol_soap, &json!({})).unwrap().method, "POST");
+
+        // A real SOAP config on an HTTP-protocol draft is still SOAP.
+        let soap_config = json!({
+            "id": "r4", "name": "soap", "method": "GET", "url": "https://example.test/ws",
+            "protocol": "http", "soap": { "version": "1.2", "operation": "Ping", "soapAction": "urn:ping" }
+        });
+        assert_eq!(spec_from_draft(&soap_config, &json!({})).unwrap().method, "POST");
     }
 
     #[test]

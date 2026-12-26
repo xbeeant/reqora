@@ -203,6 +203,21 @@ pub fn menu_item_intents(target: &ContextMenuTarget, item: &str) -> Vec<Intent> 
     }
 }
 
+/// Click handler for a menu row: dismiss the overlay in the same event turn
+/// as the row action so a mouse selection commits even though the panel is
+/// unmounted on the next render. Keyboard Enter already dispatches the same
+/// `CloseContextMenu` + action pair.
+fn close_then_intents(intents: &[Intent]) -> Vec<Intent> {
+    let mut all = Vec::with_capacity(intents.len() + 1);
+    all.push(Intent::CloseContextMenu);
+    all.extend(intents.iter().cloned());
+    all
+}
+
+fn item_click(cx: &Cx<'_>, intents: Vec<Intent>) -> Option<super::widgets::ClickFn> {
+    on_intents(cx, move || close_then_intents(&intents))
+}
+
 fn item(
     cx: &Cx<'_>,
     label: impl Into<String>,
@@ -228,7 +243,7 @@ fn item(
     }
     row = row.child(div().flex_1().min_w(px(0.)).child(label.into()));
     if enabled {
-        super::widgets::apply_click(row, on_intents(cx, move || intents.clone()))
+        super::widgets::apply_click(row, item_click(cx, intents))
     } else {
         row
     }
@@ -425,6 +440,15 @@ fn history_kind_picker_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight:
     }).collect()
 }
 
+/// Background paints for a picker row: the active/selected row stays tinted
+/// with `brand[0]`; any other row gets a hover highlight like Web's native
+/// `<select>` options.
+fn picker_row_paints(selected: bool, highlighted: bool, p: &crate::theme::Palette) -> (Option<gpui_kit::Rgba>, Option<gpui_kit::Rgba>) {
+    let base = (selected || highlighted).then_some(p.brand[0]);
+    let hover = (!selected).then_some(p.hover);
+    (base, hover)
+}
+
 fn picker_item(
     cx: &Cx<'_>,
     label: impl Into<String>,
@@ -434,12 +458,14 @@ fn picker_item(
     intents: Vec<Intent>,
 ) -> Div {
     let p = palette(cx.mode);
+    let (base_bg, hover_bg) = picker_row_paints(selected, highlighted, &p);
     let row = div()
         .w_full().flex().items_center().gap(px(8.))
         .px(px(8.)).py(px(6.)).rounded(px(6.))
         .text_size(px(11.))
         .text_color(if selected { p.brand[6] } else { p.ink })
-        .when(selected || highlighted, |el| el.bg(p.brand[0]));
+        .when_some(base_bg, |el, bg| el.bg(bg))
+        .when_some(hover_bg, |el, bg| el.hover(move |style| style.bg(bg)));
     let mut row = row;
     if let Some(name) = icon_name {
         row = row.child(super::widgets::icon(name, 12., p.ink_faint));
@@ -448,7 +474,7 @@ fn picker_item(
     if selected {
         row = row.child(super::widgets::icon(IconName::Check, 12., p.brand[6]));
     }
-    super::widgets::apply_click(row, on_intents(cx, move || intents.clone()))
+    super::widgets::apply_click(row, item_click(cx, intents))
 }
 
 fn option_picker_items(
@@ -540,7 +566,7 @@ pub fn picker_intents(snap: &crate::workspace::WorkspaceSnapshot, target: &Conte
 pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
     let menu = menu?;
     let p = palette(cx.mode);
-    let backdrop = div().absolute().inset_0()
+    let backdrop = div().occlude().absolute().inset_0()
         .on_mouse_down(MouseButton::Left, {
             let dispatch = cx.dispatch.clone();
             move |_, _, _| { if let Some(d) = &dispatch { d(Intent::CloseContextMenu); } }
@@ -577,7 +603,10 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
     } {
         items = items.child(row);
     }
-    let panel = div().absolute().left(px(menu.x)).top(px(menu.y)).w(px(width))
+    // `.occlude()` keeps the full-window backdrop from also receiving presses
+    // that land on a menu row; otherwise every row click would dismiss the
+    // overlay on mouse-down before the row's click (mouse-up) could commit.
+    let panel = div().occlude().absolute().left(px(menu.x)).top(px(menu.y)).w(px(width))
         .min_h(px(28.)).max_h(px(320.)).overflow_hidden()
         .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface)
         .py(px(4.))
@@ -677,6 +706,52 @@ mod tests {
         assert!(menu_item_intents(&target, "delete").iter().any(|i| matches!(i, Intent::OpenModal(m) if m == "confirm-delete-folder")));
         assert!(matches!(menu_item_intents(&target, "users").as_slice(), [Intent::CollectionOp(v)] if v["op"] == "move-folder"));
         assert!(menu_item_intents(&target, "auth/oauth").is_empty());
+    }
+
+    #[test]
+    fn mouse_rows_dismiss_the_overlay_before_dispatching_the_row_action() {
+        let intents = close_then_intents(&[Intent::SetDraftField("method".into(), "PUT".into())]);
+        assert!(matches!(intents.as_slice(), [Intent::CloseContextMenu, Intent::SetDraftField(key, value)] if key == "method" && value == "PUT"));
+        // Keyboard Enter uses the same close-then-action order in AppView.
+        assert!(matches!(close_then_intents(&[]).as_slice(), [Intent::CloseContextMenu]));
+    }
+
+    #[test]
+    fn picker_rows_have_hover_and_active_backgrounds_in_both_themes() {
+        for mode in [crate::theme::ThemeMode::Light, crate::theme::ThemeMode::Dark] {
+            let p = palette(mode);
+            let (base, hover) = picker_row_paints(false, false, &p);
+            assert!(base.is_none());
+            assert!(hover == Some(p.hover), "unselected picker rows must highlight on hover");
+            let (base, hover) = picker_row_paints(false, true, &p);
+            assert!(base == Some(p.brand[0]));
+            assert!(hover == Some(p.hover), "keyboard-highlighted rows also keep hover feedback");
+            let (base, hover) = picker_row_paints(true, false, &p);
+            assert!(base == Some(p.brand[0]));
+            assert!(hover.is_none(), "the current row keeps its selected tint");
+        }
+        let p = palette(crate::theme::ThemeMode::Light);
+        assert!(p.hover != p.brand[0], "hover tint must be visibly distinct from selected tint");
+    }
+
+    #[test]
+    fn method_picker_exposes_all_seven_http_methods_in_web_order() {
+        let snap = crate::workspace::WorkspaceSnapshot {
+            draft: json!({ "method": "GET", "protocol": "http" }),
+            ..Default::default()
+        };
+        let target = ContextMenuTarget::MethodPicker { current: "GET".into() };
+        assert_eq!(picker_action_count(&snap, &target), 7);
+        for (index, method) in HTTP_METHODS.iter().enumerate() {
+            let intents = picker_intents(&snap, &target, index);
+            assert!(
+                matches!(intents.as_slice(), [Intent::SetDraftField(key, value)] if key == "method" && value == method),
+                "row {index} must dispatch SetDraftField(method, {method})"
+            );
+            let click = close_then_intents(&intents);
+            assert!(matches!(click.as_slice(), [Intent::CloseContextMenu, Intent::SetDraftField(..)]));
+        }
+        assert_eq!(HTTP_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
     }
 
     #[test]

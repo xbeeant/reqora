@@ -25,6 +25,8 @@ use std::cell::Cell;
 thread_local! {
     static LABEL_SEQ: Cell<u64> = const { Cell::new(0) };
     static WIDGET_SEQ: Cell<u64> = const { Cell::new(0) };
+    #[cfg(test)]
+    static BUTTON_IDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Reset the per-frame label and widget id sequences at the start of each
@@ -32,6 +34,14 @@ thread_local! {
 pub fn reset_label_ids() {
     LABEL_SEQ.with(|seq| seq.set(0));
     WIDGET_SEQ.with(|seq| seq.set(0));
+    #[cfg(test)]
+    BUTTON_IDS.with(|ids| ids.borrow_mut().clear());
+}
+
+/// Button ids registered through `wb_button*` during the current test render.
+#[cfg(test)]
+pub fn button_ids() -> Vec<String> {
+    BUTTON_IDS.with(|ids| ids.borrow().clone())
 }
 
 /// GPUI only registers `.on_click` listeners for elements that have an
@@ -587,7 +597,11 @@ pub fn wb_button_shape(
     let c = btn_palette(kind, &p);
     let raw: SharedString = text.into();
     let text: SharedString = localize_text(&raw).into();
-    let _ = id.into();
+    let id: ElementId = id.into();
+    #[cfg(test)]
+    BUTTON_IDS.with(|ids| ids.borrow_mut().push(format!("{id:?}")));
+    #[cfg(not(test))]
+    let _ = id;
     let (tl, tr, bl, br) = if only_left_radius {
         (7., 0., 7., 0.)
     } else if only_right_radius {

@@ -291,7 +291,6 @@ fn default_draft(id: &str, name: &str, method: &str) -> Value {
         "mqtt": { "host": "", "port": 1883, "clientId": "", "username": "", "password": "",
                    "version": "3.1.1", "useTls": false, "verifyTls": true,
                    "topic": "", "qos": 0, "payload": "", "retain": false },
-        "soap": { "soapAction": "", "envelope": "" },
         "updatedAt": now_ms(),
     })
 }
@@ -9806,4 +9805,29 @@ mod scenario_p1_tests {
         assert_eq!(state.sync_mode, "local");
     }
 
+    #[test]
+    fn method_picker_click_sequence_updates_draft_tab_and_wire_method() {
+        let mut state = WorkspaceSnapshot::default();
+        state.loaded = true;
+        state.tabs = vec![crate::state::OpenTab {
+            id: "r1".into(), kind: "request".into(), name: "请求".into(),
+            method: "GET".into(), dirty: false, frozen: false,
+        }];
+        state.active_tab = Some("r1".into());
+        state.draft = default_draft("r1", "请求", "GET");
+        state.draft["url"] = json!("https://api.test/x");
+        // Legacy GPUI drafts carried an empty SOAP placeholder; it must not
+        // force the sent request to POST.
+        state.draft["soap"] = json!({ "soapAction": "", "envelope": "" });
+
+        for method in ["POST", "PUT"] {
+            state = smol::block_on(apply(1, state, Intent::CloseContextMenu));
+            state = smol::block_on(apply(2, state, Intent::SetDraftField("method".into(), method.into())));
+            assert!(!state.context_menu_open);
+            assert_eq!(state.draft["method"], method);
+            assert_eq!(state.tabs[0].method, method);
+            let spec = crate::engine::spec_from_draft(&state.draft, &state.snapshot["settings"]).unwrap();
+            assert_eq!(spec.method, method, "wire request must use the clicked method");
+        }
+    }
 }

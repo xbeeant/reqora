@@ -1728,10 +1728,15 @@ impl Render for AppView {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this: &mut AppView, _: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>| {
-                if this.context_menu.take().is_some() {
-                    this.workspace.dispatch(Intent::CloseContextMenu);
+                // Inputs (gpui-component Input / gpui-base) focus their inner
+                // text state and call `window.prevent_default()` on the same
+                // press so an outer frame cannot steal focus. Reclaiming focus
+                // here unconditionally would blur the URL field before the
+                // first keystroke, so only focus the workspace shell when no
+                // child consumed the press.
+                if !window.default_prevented() {
+                    window.focus(&this.focus_handle, cx);
                 }
-                window.focus(&this.focus_handle, cx);
             }))
             .child(topbar(&render_cx))
             .child(widgets::conflict_bar(&render_cx))
@@ -2369,6 +2374,90 @@ mod visual_view_tests {
             let localized = crate::i18n::localize_text(zh);
             assert_eq!(localized, en, "English label for {zh}");
             assert!(!localized.is_empty() && !localized.chars().any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch)));
+        }
+        crate::i18n::set_lang(Lang::Zh);
+    }
+
+    #[test]
+    fn send_action_group_renders_for_normal_unknown_and_empty_drafts_zh_en() {
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        let dispatch: Option<Arc<dyn Fn(Intent) + Send + Sync>> = Some(Arc::new(|_| {}));
+        for lang in [Lang::Zh, Lang::En] {
+            crate::i18n::set_lang(lang);
+            for detail_tab in [DetailTab::Debug, DetailTab::Edit] {
+                for (case, draft) in [
+                    ("normal http", json!({
+                        "id": "r1", "name": "normal", "method": "GET", "protocol": "http",
+                        "url": "https://api.test/x", "body": { "type": "none" }, "auth": { "type": "none" }
+                    })),
+                    ("unknown protocol", json!({
+                        "id": "r2", "name": "unknown", "method": "GET", "protocol": "unknown", "url": ""
+                    })),
+                    ("empty protocol", json!({
+                        "id": "r3", "name": "empty", "method": "GET", "protocol": "", "url": ""
+                    })),
+                    ("missing protocol", json!({
+                        "id": "r4", "name": "missing", "method": "GET", "url": ""
+                    })),
+                    ("empty draft", json!({})),
+                    ("null draft", Value::Null),
+                ] {
+                    let mut snap = rich_snapshot();
+                    snap.lang = lang.code().into();
+                    snap.draft = draft;
+                    snap.is_sending = false;
+                    snap.send_menu_open = false;
+                    snap.response = None;
+                    snap.error = None;
+                    let cx = Cx {
+                        snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab,
+                        editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+                        show_console: false, stacked: false, dispatch: dispatch.clone(),
+                        inputs: &inputs, textareas: &textareas, var_menu: None,
+                        context_menu: None,
+                        window_width: 1536., window_height: 975., split_h: None, split_v: None,
+                    };
+                    widgets::reset_label_ids();
+                    let _ = editor::request_editor(&cx);
+                    let ids = widgets::button_ids();
+                    assert!(
+                        ids.iter().any(|id| id.contains("editor-send")),
+                        "{lang:?}/{detail_tab:?}/{case}: send button missing; buttons={ids:?}"
+                    );
+                    assert!(
+                        ids.iter().any(|id| id.contains("editor-send-toggle")),
+                        "{lang:?}/{detail_tab:?}/{case}: send split-menu toggle missing; buttons={ids:?}"
+                    );
+                    assert!(
+                        ids.iter().any(|id| id.contains("editor-save")),
+                        "{lang:?}/{detail_tab:?}/{case}: save action missing; buttons={ids:?}"
+                    );
+                }
+                // Web `RequestEditor.tsx` hides the HTTP send group for ws/mqtt
+                // because those protocols are driven from dedicated panels.
+                for protocol in ["ws", "mqtt"] {
+                    let mut snap = rich_snapshot();
+                    snap.lang = lang.code().into();
+                    snap.draft = json!({ "id": "r5", "name": "p", "method": "GET", "protocol": protocol, "url": "" });
+                    snap.is_sending = false;
+                    let cx = Cx {
+                        snap: &snap, mode: ThemeMode::Light, view: SideView::Apis, detail_tab,
+                        editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+                        show_console: false, stacked: false, dispatch: dispatch.clone(),
+                        inputs: &inputs, textareas: &textareas, var_menu: None,
+                        context_menu: None,
+                        window_width: 1536., window_height: 975., split_h: None, split_v: None,
+                    };
+                    widgets::reset_label_ids();
+                    let _ = editor::request_editor(&cx);
+                    let ids = widgets::button_ids();
+                    assert!(
+                        !ids.iter().any(|id| id.contains("editor-send")),
+                        "{lang:?}/{detail_tab:?}/{protocol}: HTTP send must stay hidden like Web; buttons={ids:?}"
+                    );
+                }
+            }
         }
         crate::i18n::set_lang(Lang::Zh);
     }

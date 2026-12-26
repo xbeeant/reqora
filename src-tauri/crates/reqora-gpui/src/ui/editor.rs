@@ -411,7 +411,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         .child(div().w(px(144.)).flex_shrink_0()
             .child(styled_input(cx, "draft.name", &cx.t("request.editor.name.placeholder.request"), 24., 11., false, 4., 6.)))
         .child(text("→", 10.5, p.ink_faint, FontWeight::NORMAL))
-        .child(div().flex_1().min_w(px(0.)).overflow_hidden()
+        .child(div().flex_1().min_w(px(0.)).truncate()
             .child(if resolved.is_empty() {
                 text("—", 10.5, p.ink_faint, FontWeight::NORMAL)
             } else {
