@@ -111,6 +111,41 @@ cargo build -p reqora-gpui --release  # release：产物 src-tauri/target/releas
 src-tauri/target/debug/reqora-gpui    # 或在 src-tauri/ 下 ./target/debug/reqora-gpui
 ```
 
+常用门禁命令：
+
+```bash
+cd src-tauri
+cargo test -p reqora-gpui -- --test-threads=1                    # GPUI 单测
+cargo clippy -p reqora-gpui --all-targets -- -D warnings          # lint 零告警
+cd ..
+bun run contract:check                     # wire 契约生成物一致性
+node --test test/dualImplementation.test.mjs   # TS ↔ Rust 双实现 golden vectors
+```
+
+> 仓库根还有 `bun run cargo:test` / `bun run cargo:clippy`，分别等价于整个 workspace 的 `cargo test --lib` 与 `cargo clippy -- -D warnings`（CI 口径）。
+
+### 构建与运行 GPUI 版本
+
+GPUI 版是用 Rust + [GPUI](https://www.gpui.org) 实现的原生桌面窗口，位于 `src-tauri/crates/reqora-gpui`，与 Tauri 壳共享同一个 cargo workspace（根清单为 `src-tauri/Cargo.toml`，目标产物统一落在 `src-tauri/target/`）。
+
+前置依赖与上表一致：**Rust 1.91+（edition 2024）** 为必需；Node 22+ / Bun 1.3+ 仅在跑门禁脚本（`contract:check`、dualImplementation 测试）时需要；平台支持 macOS / Windows / Linux，与 Tauri 版相同。
+
+构建（`cargo` 需在 `src-tauri/` 目录内运行，HTTP/3 所需 rustflags 来自仓库根 `.cargo/config.toml`，从根目录用 `--manifest-path src-tauri/Cargo.toml` 调用同样生效）：
+
+```bash
+cd src-tauri
+cargo build -p reqora-gpui            # debug：产物 src-tauri/target/debug/reqora-gpui
+cargo build -p reqora-gpui --release  # release：产物 src-tauri/target/release/reqora-gpui
+```
+
+离线 / 内网场景：依赖已在本机 cargo 缓存（或已 vendor）时加 `--offline`，例如 `cargo build -p reqora-gpui --offline`；网络受限时也可像 QA 基线那样指定镜像源，如 `cargo build -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"'`。
+
+运行方式 —— 直接执行二进制即可，无需 Vite dev server 或 WebView（与 Web/Tauri 版的 `bun run tauri:dev` 不同，它是单一原生窗口进程）：
+
+```bash
+src-tauri/target/debug/reqora-gpui    # 或在 src-tauri/ 下 ./target/debug/reqora-gpui
+```
+
 Release 打包（`cargo build --release -p reqora-gpui` 后封装为可分发安装包，产物默认落在 `dist-gpui/`）：
 
 ```bash
