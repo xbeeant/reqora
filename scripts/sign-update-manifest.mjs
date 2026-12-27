@@ -34,7 +34,7 @@ const DEFAULT_KEY_FILE = join(homedir(), ".reqora", "update-signing.key");
 // Compiled into src-tauri/crates/reqora-core/src/trust.rs (DEFAULT_UPDATE_PUBLIC_KEY_HEX).
 // Keep in sync with that file — updateManifest.test.mjs 会校验两者一致。
 export const DEFAULT_PUBLIC_KEY_HEX =
-  "590cc2136bff7ae4a67d29be0179d8a5dbeecf0d27c383b091cbc328b75cd1f4";
+  "832e9e574a0a5736f1473aea1b41952e12a744d68f677ab8c3ab0c859980046d";
 // PKCS#8 wrapper for a raw 32-byte Ed25519 seed.
 const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 

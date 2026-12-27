@@ -1523,7 +1523,7 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
                 .child(div().ml_auto().child(close)))
             .child(label(hint, 10.5, p.ink_faint))
             .child(div().h(px(1.)).bg(p.border))
-            .child(div().flex_1().min_h(px(0.)).child(body))
+            .child(div().flex_1().min_h(px(0.)).min_w(px(0.)).scroll_y().child(body))
             .when_some(footer, |el, footer| el
                 .child(div().h(px(1.)).bg(p.border))
                 .child(footer))

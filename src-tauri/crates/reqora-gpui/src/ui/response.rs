@@ -12,6 +12,7 @@ use crate::i18n::localize_text;
 use crate::state::{Intent, ResponseTab};
 use crate::theme::{Palette, ThemeMode, palette};
 
+use gpui_kit::component::scroll::ScrollableElement;
 use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
 use super::widgets::{
@@ -233,12 +234,12 @@ fn body_tab(cx: &Cx<'_>, resp: &Value) -> Div {
                 .child(raw_label(missing.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "), 10., p.warn))));
     }
     col = col.child(body_toolbar(cx, &text, "body"));
-    let pane = if text.is_empty() {
+    let pane: gpui_kit::AnyElement = if text.is_empty() {
         div().flex_1().min_h(px(0.)).flex().flex_col().bg(p.code_bg)
             .child(empty_state("响应体为空", match resp.get("bodyKind").and_then(Value::as_str) {
                 Some("empty") => "服务器返回空响应体",
                 _ => "没有可显示的内容",
-            }, cx.mode))
+            }, cx.mode)).into_any_element()
     } else if mode == "raw" || body_kind(cx) != "json" {
         let lines = highlighted_lines(&text, &cx.snap.find_query, &p);
         scroll_pane(lines, &p)
@@ -257,13 +258,14 @@ fn body_tab(cx: &Cx<'_>, resp: &Value) -> Div {
     col.child(pane)
 }
 
-fn scroll_pane(content: Div, p: &Palette) -> Div {
-    div().flex_1().min_h(px(0.)).scroll_y()
+fn scroll_pane(content: Div, p: &Palette) -> gpui_kit::AnyElement {
+    div().flex_1().min_h(px(0.)).overflow_y_scrollbar()
         .bg(p.code_bg).p(px(12.)).child(content)
+        .into_any_element()
 }
 
 fn highlighted_lines(text: &str, query: &str, p: &Palette) -> Div {
-    let mut col = div().flex().flex_col().gap(px(1.));
+    let mut col = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(1.));
     let query_lower = query.trim().to_lowercase();
     let max_lines = 3000usize;
     for (index, line) in text.lines().take(max_lines).enumerate() {
@@ -278,13 +280,13 @@ fn highlighted_lines(text: &str, query: &str, p: &Palette) -> Div {
 
 fn line_spans(line: &str, query_lower: &str, base_color: gpui_kit::Rgba, match_bg: gpui_kit::Rgba) -> Div {
     if query_lower.is_empty() {
-        return div().child(raw_label(line.to_string(), 11., base_color));
+        return div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(line.to_string(), 11., base_color));
     }
     let lower = line.to_lowercase();
     if !lower.contains(query_lower) {
-        return div().child(raw_label(line.to_string(), 11., base_color));
+        return div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(line.to_string(), 11., base_color));
     }
-    let mut row = div().flex().flex_wrap();
+    let mut row = div().flex_1().min_w(px(0.)).flex().flex_wrap().items_start();
     let mut rest = line;
     let mut lower_rest = lower.as_str();
     let query_len = query_lower.len();
@@ -307,23 +309,23 @@ fn json_highlight_line(line: &str, p: &Palette, query_lower: &str, _line_no: u32
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
     let pad = " ".repeat(indent.min(40));
-    let mut row = div().flex().items_center();
+    let mut row = div().flex().items_start().flex_wrap().min_w(px(0.));
     if !pad.is_empty() {
-        row = row.child(raw_mono(pad, 11., p.code_ink));
+        row = row.child(raw_mono(pad, 11., p.code_ink).flex_shrink_0());
     }
     if let Some((key, rest_colon_and_value)) = trimmed.split_once(':') {
         let key_clean = key.trim().trim_matches('"');
         let looks_like_key = key.trim_start().starts_with('"') && key.trim_end().ends_with('"');
         if looks_like_key {
-            row = row.child(raw_mono(format!("\"{key_clean}\""), 11., p.json_key));
-            row = row.child(raw_mono(":", 11., p.code_ink));
+            row = row.child(raw_mono(format!("\"{key_clean}\""), 11., p.json_key).flex_shrink_0());
+            row = row.child(raw_mono(":", 11., p.code_ink).flex_shrink_0());
             let value = rest_colon_and_value.trim_end().trim_end_matches(',');
             row = row.child(line_spans(&format!(" {}", rest_colon_and_value.trim_start()), query_lower, value_color(value, p), p.brand[1]));
             return row;
         }
     }
     let color = value_color(trimmed, p);
-    row.child(line_spans(trimmed, query_lower, color, p.brand[1]))
+    div().w_full().min_w(px(0.)).whitespace_normal().child(line_spans(trimmed, query_lower, color, p.brand[1]))
 }
 
 fn value_color(value: &str, p: &Palette) -> gpui_kit::Rgba {
@@ -352,7 +354,7 @@ fn render_json_tree(value: &Value, query: &str, p: &Palette, depth: usize) -> Di
                     break;
                 }
                 let key_match = !query.trim().is_empty() && key.to_lowercase().contains(&query.trim().to_lowercase());
-                let header = div().flex().items_center().gap(px(6.))
+                let header = div().flex().items_start().flex_wrap().gap(px(6.)).min_w(px(0.))
                     .when(depth > 0, |el| el.pl(px((depth * 14) as f32)))
                     .child(icon(IconName::ChevronDown, 9., p.ink_faint))
                     .child(raw_mono(format!("\"{key}\""), 11., p.json_key))
@@ -375,7 +377,7 @@ fn render_json_tree(value: &Value, query: &str, p: &Palette, depth: usize) -> Di
                     col = col.child(label(format!("… 其余 {} 项已折叠", items.len() - 100), 10., p.ink_faint));
                     break;
                 }
-                let head = div().flex().items_center().gap(px(6.)).pl(px((depth * 14) as f32))
+                let head = div().flex().items_start().flex_wrap().gap(px(6.)).min_w(px(0.)).pl(px((depth * 14) as f32))
                     .child(icon(IconName::ChevronDown, 9., p.ink_faint))
                     .child(mono(format!("[{index}]"), 10., p.ink_faint));
                 col = col.child(head);
@@ -402,7 +404,7 @@ fn scalar_line(value: &Value, query: &str, p: &Palette) -> Div {
         _ => p.code_ink,
     };
     let query_lower = query.trim().to_lowercase();
-    let mut row = div().flex().items_center().gap(px(6.));
+    let mut row = div().flex().items_start().flex_wrap().gap(px(6.)).min_w(px(0.));
     if query_lower.is_empty() || !text.to_lowercase().contains(&query_lower) {
         return row.child(raw_mono(text, 11., color));
     }
@@ -465,7 +467,7 @@ fn timing_tab(cx: &Cx<'_>, resp: &Value) -> Div {
             .child(div().h(px(6.)).w_full().rounded(px(3.)).bg(p.surface_muted)
                 .child(div().h(px(6.)).w(px((ratio * 520.0).max(if ms > 0 { 3.0 } else { 0.0 }))).rounded(px(3.)).bg(color))));
     }
-    col.child(div().pt(px(6.)).border_t_1().border_color(p.border)
+    col.child(div().pt(px(6.)).border_t_1().border_color(p.border).min_w(px(0.)).whitespace_normal()
         .child(label("所有计时点均来自 reqora-core 真实测量；0 表示该阶段未发生（连接复用/字面 IP/非 TLS）", 10., p.ink_faint)))
 }
 
@@ -473,27 +475,28 @@ fn raw_tab(cx: &Cx<'_>, resp: &Value) -> Div {
     let p = palette(cx.mode);
     let raw_req = resp.get("rawRequest").and_then(Value::as_str).unwrap_or("").to_string();
     let raw_resp = resp.get("rawResponse").and_then(Value::as_str).unwrap_or("").to_string();
-    let mut col = div().flex_1().min_h(px(0.)).scroll_y().p(px(12.)).flex().flex_col().gap(px(10.));
+    let mut col = div().p(px(12.)).flex().flex_col().gap(px(10.));
     for (title, text) in [("原始请求（已脱敏）", raw_req), ("原始响应", raw_resp)] {
         let copy = copy_clickable(text.clone(),
             div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
                 .child(label("复制", 9.5, p.ink_soft)), &p, "复制");
-        let mut block = div().rounded(px(6.)).border_1().border_color(p.border).bg(p.code_bg).p(px(10.));
+        let mut block = div().min_w(px(0.)).rounded(px(6.)).border_1().border_color(p.border).bg(p.code_bg).p(px(10.));
         if text.is_empty() {
             block = block.child(label("无内容", 10.5, p.ink_faint));
         } else {
             for line in text.lines().take(200) {
-                block = block.child(raw_mono(line.to_string(), 10.5, p.code_ink));
+                block = block.child(div().min_w(px(0.)).whitespace_normal()
+                    .child(raw_mono(line.to_string(), 10.5, p.code_ink)));
             }
             if text.lines().count() > 200 {
                 block = block.child(label(format!("… 其余 {} 行已折叠", text.lines().count() - 200), 10., p.ink_faint));
             }
         }
-        col = col.child(div().flex().flex_col().gap(px(4.))
-            .child(div().flex().items_center().gap(px(8.)).child(label(title, 11., p.ink_soft)).child(div().ml_auto().child(copy)))
+        col = col.child(div().flex().flex_col().gap(px(4.)).min_w(px(0.))
+            .child(div().flex().items_center().gap(px(8.)).flex_wrap().child(label(title, 11., p.ink_soft)).child(div().ml_auto().child(copy)))
             .child(block));
     }
-    col
+    div().flex_1().min_h(px(0.)).min_w(px(0.)).child(col.overflow_y_scrollbar())
 }
 
 fn headers_tab(cx: &Cx<'_>, resp: &Value) -> Div {
@@ -510,8 +513,8 @@ fn headers_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         let copy = copy_clickable(format!("{name}: {value}"),
             div().px(px(6.)).py(px(2.)).rounded(px(4.)).child(label("复制", 9., p.ink_faint)), &p, "复制");
         col = col.child(div().flex().items_start().gap(px(10.)).px(px(8.)).py(px(5.)).rounded(px(5.)).bg(p.surface_muted)
-            .child(div().w(px(170.)).child(raw_mono(name.to_string(), 10.5, p.json_key)))
-            .child(div().flex_1().child(raw_mono(value.to_string(), 10.5, p.code_ink)))
+            .child(div().w(px(170.)).min_w(px(0.)).whitespace_normal().child(raw_mono(name.to_string(), 10.5, p.json_key)))
+            .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_mono(value.to_string(), 10.5, p.code_ink)))
             .child(copy));
     }
     col
@@ -539,9 +542,9 @@ fn cookies_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         let pair = parts.next().unwrap_or("");
         let attrs: Vec<&str> = parts.map(str::trim).filter(|s| !s.is_empty()).collect();
         col = col.child(div().rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted).p(px(8.))
-            .flex().flex_col().gap(px(3.))
-            .child(raw_mono(pair, 10.5, p.code_ink))
-            .when(!attrs.is_empty(), |el| el.child(raw_label(attrs.join(" · "), 9.5, p.ink_faint))));
+            .flex().flex_col().gap(px(3.)).min_w(px(0.))
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(pair, 10.5, p.code_ink)))
+            .when(!attrs.is_empty(), |el| el.child(div().min_w(px(0.)).whitespace_normal().child(raw_label(attrs.join(" · "), 9.5, p.ink_faint)))));
     }
     if let Some(cookies) = cx.snap.protocol_result.as_ref().and_then(|r| r.get("result")) {
         let text = serde_json::to_string_pretty(cookies).unwrap_or_default();
@@ -569,9 +572,9 @@ fn tests_tab(cx: &Cx<'_>, resp: &Value) -> Div {
             .border_1().border_color(if ok { p.ok } else { p.danger })
             .bg(if ok { p.ok_soft } else { p.danger_soft })
             .child(icon(if ok { IconName::CircleCheck } else { IconName::CircleX }, 12., if ok { p.ok } else { p.danger }))
-            .child(div().flex_1().flex().flex_col()
-                .child(raw_mono(name.to_string(), 10.5, p.ink))
-                .child(raw_label(message.to_string(), 9.5, p.ink_soft))));
+            .child(div().flex_1().min_w(px(0.)).flex().flex_col()
+                .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(name.to_string(), 10.5, p.ink)))
+                .child(div().min_w(px(0.)).whitespace_normal().child(raw_label(message.to_string(), 9.5, p.ink_soft)))));
     }
     col
 }
@@ -591,7 +594,7 @@ fn logs_tab(cx: &Cx<'_>) -> Div {
         col = col.child(label("暂无运行日志", 10.5, p.ink_faint));
     }
     for line in logs {
-        col = col.child(raw_mono(line.as_str(), 10., p.code_ink));
+        col = col.child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(line.as_str(), 10., p.code_ink)));
     }
     col
 }
@@ -628,7 +631,7 @@ fn assertions_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         col = col.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.surface_muted)
             .child(pill(text, fg, bg))
             .when(!enabled, |el| el.opacity(0.55))
-            .child(raw_mono(label, 10.5, p.code_ink)));
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(label, 10.5, p.code_ink))));
     }
     if draft_assertions.is_empty() {
         col = col.child(label("当前请求尚未配置断言", 10.5, p.ink_faint));
@@ -657,8 +660,8 @@ fn validate_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         col = col.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
             .border_1().border_color(if ok { p.border } else { p.danger }).bg(if ok { p.surface_muted } else { p.danger_soft })
             .child(icon(if ok { IconName::CircleCheck } else { IconName::CircleAlert }, 12., if ok { p.ok } else { p.danger }))
-            .child(div().w(px(150.)).child(label(title, 10.5, p.ink)))
-            .child(div().flex_1().child(raw_label(detail, 10., p.ink_soft))));
+            .child(div().w(px(150.)).flex_shrink_0().child(label(title, 10.5, p.ink)))
+            .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(detail, 10., p.ink_soft))));
     }
     col
 }

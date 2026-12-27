@@ -137,10 +137,10 @@ pub fn code_tab(cx: &Cx<'_>) -> Div {
 
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().child(toolbar);
     if !unknown_tokens.is_empty() {
-        col = col.child(div().flex().items_center().gap(px(6.)).px(px(12.)).py(px(5.))
-            .bg(p.warn_soft).border_b_1().border_color(p.border)
+        col = col.child(div().flex().items_start().flex_wrap().gap(px(6.)).px(px(12.)).py(px(5.))
+            .bg(p.warn_soft).border_b_1().border_color(p.border).min_w(px(0.))
             .child(label(cx.t("response.code.unknownVars"), 10.5, p.warn))
-            .child(raw_mono(unknown_tokens.join("、"), 10.5, p.warn)));
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(unknown_tokens.join("、"), 10.5, p.warn))));
     }
     if let Some(template) = &template {
         let mut banner = template_text(template, "name");
@@ -149,7 +149,7 @@ pub fn code_tab(cx: &Cx<'_>) -> Div {
             banner.push_str(&format!(" · {description}"));
         }
         col = col.child(div().px(px(12.)).py(px(5.)).bg(p.surface_muted)
-            .border_b_1().border_color(p.border)
+            .border_b_1().border_color(p.border).min_w(px(0.)).whitespace_normal()
             .child(label(banner, 10., p.ink_faint)));
     }
     let height = (cx.window_height * 0.42).max(180.);

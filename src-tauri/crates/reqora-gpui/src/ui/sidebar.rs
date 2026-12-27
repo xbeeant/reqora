@@ -6,7 +6,8 @@
 use gpui_kit::MouseButton;
 use gpui_kit::prelude::*;
 use gpui_kit::component::input::Input;
-use gpui_kit::{BoxShadow, Div, FontWeight, div, px};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::{Div, FontWeight, div, px};
 use serde_json::{Value, json};
 
 use crate::state::{Intent, SideView};
@@ -24,6 +25,47 @@ use super::widgets::{
 fn action_icon(p: &Palette, name: IconName) -> Div {
     div().w(px(24.)).h(px(24.)).flex().flex_shrink_0().items_center().justify_center().rounded(px(7.))
         .child(icon(name, 12., p.ink_faint))
+}
+
+/// Intents dispatched by a request row's hover buttons (Web `TreeRows.tsx`).
+pub fn request_row_action_intents(op: &str, request_id: &str) -> Vec<Intent> {
+    match op {
+        "duplicate" => vec![Intent::CollectionOp(json!({ "op": "duplicate-request", "id": request_id }))],
+        "delete" => vec![Intent::CollectionOp(json!({ "op": "delete-request", "id": request_id }))],
+        _ => Vec::new(),
+    }
+}
+
+/// Hover-only icon button on a tree row (Web `TreeRows.tsx` `.wb-icon-btn`).
+/// Stops mouse/click propagation so the row's select and drag handlers don't
+/// consume the action.
+fn row_action_icon(
+    cx: &Cx<'_>,
+    id: impl Into<gpui_kit::ElementId>,
+    name: IconName,
+    tip: String,
+    make: impl Fn() -> Vec<Intent> + Send + Sync + 'static,
+) -> impl IntoElement {
+    let p = palette(cx.mode);
+    let dispatch = cx.dispatch.clone();
+    let raw_tip: gpui_kit::SharedString = tip.into();
+    let tip: gpui_kit::SharedString = crate::i18n::localize_text(&raw_tip).into();
+    let hover = p.hover;
+    div().w(px(18.)).h(px(18.)).flex_shrink_0().flex().items_center().justify_center()
+        .rounded(px(4.))
+        .id(id).tab_index(0)
+        .hover(move |style| style.bg(hover))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_: &gpui_kit::ClickEvent, _, cx| {
+            if let Some(d) = &dispatch {
+                for intent in make() { d(intent); }
+            }
+            cx.stop_propagation();
+        })
+        .child(icon(name, 11., p.ink_faint))
 }
 
 pub fn rail(cx: &Cx<'_>) -> Div {
@@ -98,7 +140,7 @@ fn search_input(cx: &Cx<'_>) -> Div {
 
 pub fn sidebar(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let mut col = div().w(px(272.)).flex_shrink_0().flex().flex_col()
+    let mut col = div().w(px(super::sidebar_width(cx.snap))).flex_shrink_0().min_h(px(0.)).flex().flex_col()
         .border_r_1().border_color(p.border).bg(p.surface);
     col = col.child(search_input(cx));
     let body = match cx.view {
@@ -124,22 +166,16 @@ fn matches_needle(needle: &str, parts: &[&str]) -> bool {
 fn sidebar_footer(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let version = cx.snap.runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"));
-    let status_text = crate::i18n::localize_text(super::status_state_text(cx.snap));
-    let state_color = if cx.snap.error.is_some() { p.warn } else if cx.snap.is_sending { p.brand[6] } else { p.ok };
-    let halo: gpui_kit::Hsla = state_color.into();
     let case_count = cx.snap.snapshot.get("cases").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-    let mut text = div().min_w(px(0.)).flex_1().overflow_hidden()
-        .child(raw_text(format!("Reqora {version} · {status_text}"), 10., p.ink_faint, FontWeight::NORMAL));
+    let mut text = div().min_w(px(0.)).flex_1().whitespace_normal().line_clamp(2)
+        .child(raw_text(format!("Reqora {version}"), 10., p.ink_faint, FontWeight::NORMAL));
     if case_count > 0 {
         let badge = cx.t("shell.caseBadge").replace("{count}", &case_count.to_string());
         text = text.child(raw_text(badge, 10., p.ink_faint, FontWeight::NORMAL));
     }
     div().flex_shrink_0().border_t_1().border_color(p.border).bg(p.surface_muted)
-        .px(px(10.)).pt(px(9.)).pb(px(10.))
-        .child(div().flex().items_center().gap(px(8.))
-            .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color)
-                .shadow(vec![BoxShadow::new(px(0.), px(0.), halo.alpha(0.13)).spread_radius(px(3.))]))
-            .child(text))
+        .px(px(8.)).pt(px(9.)).pb(px(10.))
+        .child(div().flex().items_center().gap(px(6.)).child(text))
 }
 
 fn section_label(label_text: String, p: &Palette) -> Div {
@@ -150,12 +186,14 @@ fn section_label(label_text: String, p: &Palette) -> Div {
 fn action_row(cx: &Cx<'_>, name: &str, sub: &str, active: bool, make: impl Fn() -> Intent + Send + Sync + 'static) -> Div {
     let p = palette(cx.mode);
     let hover_bg = p.hover;
-    let row = div().flex().flex_col().gap(px(2.)).px(px(8.)).py(px(6.)).rounded(px(6.))
+    let row = div().flex().flex_col().items_start().gap(px(2.)).px(px(8.)).py(px(6.)).rounded(px(6.))
         .when(active, |el| el.bg(p.brand[0]))
         .hover(move |style| style.bg(hover_bg))
-        .child(raw_text(name.to_string(), 11.5, if active { p.brand[7] } else { p.ink_soft },
-            if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }))
-        .child(raw_text(sub.to_string(), 9.5, p.ink_faint, FontWeight::NORMAL));
+        .child(div().w_full().whitespace_normal().line_clamp(2)
+            .child(raw_text(name.to_string(), 11.5, if active { p.brand[7] } else { p.ink_soft },
+                if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })))
+        .child(div().w_full().whitespace_normal().line_clamp(2)
+            .child(raw_text(sub.to_string(), 9.5, p.ink_faint, FontWeight::NORMAL)));
     apply_click(focus_visible(row.tab_index(0), &p), on_intent(cx, make))
 }
 
@@ -178,7 +216,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         .map(|col| col.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0))
         .sum();
     let count_label = cx.t("shell.countApis").replace("{count}", &total_items.to_string());
-    let head = div().flex().items_center().gap(px(4.)).pt(px(10.)).pl(px(12.)).pr(px(12.)).pb(px(5.))
+    let head = div().flex().items_center().gap(px(4.)).pt(px(10.)).pl(px(8.)).pr(px(8.)).pb(px(5.))
         .child(section_label(count_label, &p))
         .child(icon_button(cx, "collection-new", IconName::FolderPlus, 24., 14., false,
             Some(cx.t("shell.newCollection").into()), || Intent::OpenModal("collection-create".into())))
@@ -202,7 +240,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                     move || Intent::OpenModal("bulk-edit".into())))),
         );
     }
-    let mut tree = div().flex_1().min_h(px(0.)).scroll_y().px(px(6.));
+    let mut tree = div().flex_1().min_h(px(0.)).px(px(6.)).flex_col();
     let needle = search_needle(cx);
     if collections.is_empty() {
         tree = tree.child(empty_state(
@@ -230,12 +268,13 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let auth_type = auth.get("type").and_then(Value::as_str).unwrap_or("none").to_string();
         let collapsed = cx.snap.modal_fields.get(&format!("collection.collapsed.{col_id}")).map(String::as_str) == Some("1");
         let group_id: gpui_kit::SharedString = format!("reqora-collection-{col_id}").into();
-        let mut head_cell = div().flex_1().min_w(px(0.)).flex().items_center().gap(px(5.))
+        let mut head_cell = div().flex_1().min_w(px(0.)).flex().items_start().gap(px(5.))
             .px(px(6.)).py(px(6.)).rounded(px(6.))
             .text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink_soft)
             .child(icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }, 14., p.ink_faint))
             .child(icon(IconName::Folder, 14., p.brand[5]))
-            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(raw_text(name.clone(), 11., p.ink_soft, FontWeight::SEMIBOLD)))
+            .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2)
+                .child(raw_text(name.clone(), 11., p.ink_soft, FontWeight::SEMIBOLD)))
             .child(mini_badge(items.len().to_string(), &p));
         if auth_type != "none" {
             head_cell = head_cell.child(icon(IconName::Lock, 10.5, p.ink_faint));
@@ -384,13 +423,32 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             let ctx_col = col_id.clone();
             let ctx_path = path.clone();
             let ctx_folders = crate::ui::context_menu::folder_paths(collection);
-            let mut folder_row = div().flex().items_center().gap(px(7.))
-                .pl(px(22. + (depth as f32 - 1.) * 12.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
+            let folder_group: gpui_kit::SharedString = format!("reqora-folder-{col_id}:{path}").into();
+            let new_sub_col = col_id.clone();
+            let new_sub_path = path.clone();
+            let hover_new_subfolder = div().opacity(0.)
+                .group_hover(folder_group.clone(), |style| style.opacity(1.))
+                .child(row_action_icon(
+                    cx,
+                    format!("folder-new-subfolder-{col_id}-{path}"),
+                    IconName::FolderPlus,
+                    cx.t("shell.newSubfolder"),
+                    move || vec![
+                        Intent::SetModalField("collection.folder.id".into(), new_sub_col.clone()),
+                        Intent::SetModalField("collection.folder.parent".into(), new_sub_path.clone()),
+                        Intent::SetModalField("collection.folder.name".into(), "".into()),
+                        Intent::OpenModal("collection-folder-create".into()),
+                    ],
+                ));
+            let mut folder_row = div().flex().items_start().gap(px(6.))
+                .pl(px(12. + (depth as f32 - 1.) * 10.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
+                .group(folder_group)
                 .hover(move |style| style.bg(hover_bg))
                 .child(icon(if collapsed_f { IconName::ChevronRight } else { IconName::ChevronDown }, 12., p.ink_faint))
                 .child(icon(IconName::Folder, 14., p.ink_faint))
-                .child(div().flex_1().min_w(px(0.)).overflow_hidden()
+                .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2)
                     .child(raw_text(folder_label, 11.5, p.ink_faint, FontWeight::NORMAL)))
+                .child(hover_new_subfolder)
                 .child(mini_badge(subtree_count.to_string(), &p));
             folder_row = apply_click(
                 focus_visible(folder_row.tab_index(0), &p),
@@ -414,7 +472,7 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             }
         }
     }
-    body.child(tree)
+    body.child(tree.overflow_y_scrollbar())
 }
 
 fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> Div {
@@ -441,23 +499,32 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
         .child(icon(if selected { IconName::SquareCheck } else { IconName::Square }, 10.,
             if selected { p.brand[5] } else { p.ink_faint }))
     };
-    let mut row = div().flex().items_center().gap(px(7.))
-        .pl(px(22. + folder_depth as f32 * 12.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
-        .group(group_id)
+    let mut row = div().flex().items_start().gap(px(6.))
+        .pl(px(12. + folder_depth as f32 * 10.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
+        .group(group_id.clone())
         .when(active, |el| el.bg(p.brand[0]))
         .when(selected && !active, |el| el.bg(p.surface_sunken))
         .when(!active, |el| el.hover(move |style| style.bg(hover_bg)))
         .child(checkbox)
         .child(div().w(px(42.)).flex_shrink_0().flex().justify_center()
             .child(raw_mono(method.clone(), 9.5, method_color(&method, cx.mode)).font_weight(FontWeight::EXTRA_BOLD)))
-        .child(div().flex_1().min_w(px(0.)).overflow_hidden()
+        .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2).text_ellipsis()
             .child(raw_text(req_name.clone(), 11.5, if active { p.brand[7] } else { p.ink_soft },
                 if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })));
-    if let Some(status) = item.get("doc").and_then(|doc| doc.get("status")).and_then(Value::as_str)
-        && !status.trim().is_empty()
-    {
-        row = row.child(mini_badge(status.to_string(), &p));
-    }
+    // Web `TreeRows.tsx` RequestRow: hover-only Copy then Trash on the right.
+    let dup_id = id.clone();
+    let del_id = id.clone();
+    let hover_actions = div().flex().items_center().gap(px(1.))
+        .opacity(0.).group_hover(group_id, |style| style.opacity(1.))
+        .child(row_action_icon(
+            cx, format!("request-duplicate-{id}"), IconName::Copy, cx.t("shell.duplicateApi"),
+            move || request_row_action_intents("duplicate", &dup_id),
+        ))
+        .child(row_action_icon(
+            cx, format!("request-delete-{id}"), IconName::Trash, cx.t("shell.deleteRequest"),
+            move || request_row_action_intents("delete", &del_id),
+        ));
+    row = row.child(hover_actions);
     let down = cx.dispatch.clone();
     let up = cx.dispatch.clone();
     let ctx = cx.dispatch.clone();
@@ -501,7 +568,7 @@ fn list_scroll(cx: &Cx<'_>, mut body: Div) -> Div {
 
 fn list_header(cx: &Cx<'_>, label_text: String, right: Div) -> Div {
     let p = palette(cx.mode);
-    div().flex().items_center().gap(px(4.)).pt(px(10.)).pl(px(12.)).pr(px(12.)).pb(px(5.))
+    div().flex().items_center().gap(px(4.)).pt(px(10.)).pl(px(8.)).pr(px(8.)).pb(px(5.))
         .child(section_label(label_text, &p))
         .child(right)
 }
@@ -757,4 +824,89 @@ fn _keep(cx: &Cx<'_>) -> Div {
     let _ = mini_badge("", &p);
     let _ = clickable_many(cx, div(), Vec::new);
     div()
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use gpui_kit::component::input::InputState;
+    use crate::workspace::WorkspaceSnapshot;
+
+    #[test]
+    fn request_row_hover_actions_dispatch_web_parity_ops() {
+        assert!(matches!(request_row_action_intents("duplicate", "r1").as_slice(),
+            [Intent::CollectionOp(v)] if v["op"] == "duplicate-request" && v["id"] == "r1"));
+        assert!(matches!(request_row_action_intents("delete", "r1").as_slice(),
+            [Intent::CollectionOp(v)] if v["op"] == "delete-request" && v["id"] == "r1"));
+        assert!(request_row_action_intents("unknown", "r1").is_empty());
+    }
+
+    #[test]
+    fn apis_tree_constructs_with_many_requests_and_folders() {
+        let mut snap = WorkspaceSnapshot { loading: false, ..Default::default() };
+        let mut items = Vec::new();
+        for index in 0..120 {
+            items.push(json!({
+                "id": format!("r{index}"), "name": format!("接口 {index}"), "method": "GET",
+                "url": format!("https://example.test/{index}"),
+                "folder": if index % 3 == 0 { String::new() } else { format!("group-{}/sub-{}", index % 5, index % 4) },
+            }));
+        }
+        snap.snapshot = json!({ "version": 1, "collections": [
+            { "id": "c1", "name": "集合", "items": items }
+        ], "environments": [], "settings": {} });
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas = HashMap::new();
+        let cx = Cx {
+            snap: &snap, mode: ThemeMode::Light, view: SideView::Apis,
+            detail_tab: crate::state::DetailTab::Debug,
+            editor_tab: crate::state::EditorTab::Params,
+            response_tab: crate::state::ResponseTab::Body,
+            show_console: false, stacked: false, dispatch: None,
+            inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None, window_width: 1280., window_height: 820.,
+            split_h: None, split_v: None,
+        };
+        let _ = sidebar(&cx);
+        let menu = crate::ui::context_menu::ContextMenuTarget::TreeRequest {
+            collection_id: "c1".into(), request_id: "r1".into(),
+            request_name: "接口 1".into(), folder: "".into(),
+            folders: (0..20).map(|i| format!("group-{}/sub-{}", i % 5, i % 4)).collect(),
+        };
+        let _ = crate::ui::context_menu::overlay(&cx, Some(&crate::ui::context_menu::ContextMenu {
+            target: menu, x: 40., y: 40., highlight: None,
+        }));
+    }
+
+    #[test]
+    fn long_request_name_and_description_construct_without_status_badge() {
+        let long_name = "非常长的接口名称用于验证自动换行与可读性-".repeat(6);
+        let long_desc = "接口描述信息过长时也应该换行显示而不是被裁切-".repeat(6);
+        let mut snap = WorkspaceSnapshot { loading: false, ..Default::default() };
+        snap.snapshot = json!({ "version": 1, "collections": [
+            { "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": long_name, "description": long_desc,
+                  "doc": { "status": "deprecated" }, "method": "GET", "url": "https://example.test/long" }
+            ]}
+        ], "cases": [
+            { "id": "case-1", "name": long_name, "description": long_desc, "group": "主流程" }
+        ], "environments": [], "settings": { "sidebarWidth": 380. } });
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas = HashMap::new();
+        let cx = Cx {
+            snap: &snap, mode: ThemeMode::Light, view: SideView::Apis,
+            detail_tab: crate::state::DetailTab::Debug,
+            editor_tab: crate::state::EditorTab::Params,
+            response_tab: crate::state::ResponseTab::Body,
+            show_console: false, stacked: false, dispatch: None,
+            inputs: &inputs, textareas: &textareas, var_menu: None,
+            context_menu: None, window_width: 1280., window_height: 820.,
+            split_h: None, split_v: None,
+        };
+        let _ = sidebar(&cx);
+        let cases_cx = Cx { view: SideView::Cases, ..cx };
+        let _ = sidebar(&cases_cx);
+        assert_eq!(super::super::sidebar_width(&snap), 380.);
+    }
 }

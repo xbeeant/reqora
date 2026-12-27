@@ -3471,6 +3471,26 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 push_trash(state, json!({
                     "kind": "request", "request": item, "collectionId": col_id, "collectionName": col_name,
                 }));
+                // Web `deleteRequest`: cases belong to their interface and go away with it.
+                if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut) {
+                    cases.retain(|case| {
+                        case.get("requestId").and_then(Value::as_str) != Some(id.as_str())
+                    });
+                }
+                let active_was = state.active_tab.as_deref() == Some(id.as_str());
+                let tab_ids: Vec<String> = state.tabs.iter()
+                    .filter(|tab| tab.kind == "request" && tab.id == id)
+                    .map(|tab| tab.id.clone())
+                    .collect();
+                for tab_id in tab_ids {
+                    close_tab(state, &tab_id, true);
+                }
+                state.selected_requests.retain(|entry| entry != &id);
+                if active_was {
+                    state.response = None;
+                    state.protocol_result = None;
+                    state.protocol_events.clear();
+                }
             }
             state.modal.clear();
             toast(state, "warn", "接口已移入回收站");
@@ -3487,6 +3507,7 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                             let name = format!("{} 副本", item.get("name").and_then(Value::as_str).unwrap_or("未命名请求"));
                             duplicate["id"] = json!(new_id);
                             duplicate["name"] = json!(name);
+                            duplicate["updatedAt"] = json!(now_ms());
                             copy = Some((id.clone(), duplicate));
                             break 'outer;
                         }
@@ -3510,19 +3531,22 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         }
         "move-request-folder" => {
             let request_id = str_at("requestId");
+            let collection_id = str_at("collectionId");
             let folder = str_at("folder");
-            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
-                for col in cols.iter_mut() {
-                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
-                        && let Some(item) = items.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(request_id.as_str())) {
-                            if folder.is_empty() {
-                                item.as_object_mut().map(|obj| obj.remove("folder"));
-                            } else {
-                                item["folder"] = json!(folder);
-                            }
-                    }
-                }
-            }
+            let collection_id = if collection_id.is_empty() {
+                state.snapshot.get("collections").and_then(Value::as_array)
+                    .and_then(|cols| cols.iter().find(|col| {
+                        col.get("items").and_then(Value::as_array).is_some_and(|items| {
+                            items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(request_id.as_str()))
+                        })
+                    }))
+                    .and_then(|col| col.get("id")).and_then(Value::as_str).unwrap_or_default().to_string()
+            } else { collection_id };
+            move_request_in_tree(
+                state, &request_id, &collection_id, &folder,
+                payload.get("beforeId").and_then(Value::as_str),
+                payload.get("afterId").and_then(Value::as_str),
+            );
             state.modal.clear();
         }
         "rename-folder" => {
@@ -3630,21 +3654,10 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         "move-request" => {
             let request_id = str_at("requestId");
             let target_col = str_at("collectionId");
-            let mut moved: Option<Value> = None;
-            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
-                for col in cols.iter_mut() {
-                    if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
-                        && let Some(index) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(request_id.as_str())) {
-                            moved = Some(items.remove(index));
-                            break;
-                        }
-                }
-                if let Some(item) = moved
-                    && let Some(target) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(target_col.as_str()))
-                        && let Some(items) = target.get_mut("items").and_then(Value::as_array_mut) {
-                            items.push(item);
-                        }
-            }
+            let folder = find_request(&state.snapshot, &request_id)
+                .map(|request| folder_of(request).to_string())
+                .unwrap_or_default();
+            move_request_in_tree(state, &request_id, &target_col, &folder, None, None);
             state.modal.clear();
         }
         "reorder-request" => {
@@ -3724,6 +3737,92 @@ fn reorder_by_id(container: Option<&mut Value>, from_id: &str, to_id: &str, nest
         }
         break;
     }
+}
+
+fn folder_of(request: &Value) -> &str {
+    request.get("folder").and_then(Value::as_str).map(str::trim).unwrap_or("")
+}
+
+/// Web `collectionTree.ts:moveRequestInTree` + `workspace.ts:moveRequestTo`:
+/// remove from the source collection, insert into the target collection at the
+/// end of the destination folder group (or before/after an anchor), and keep
+/// the active draft's folder / collection in sync so the next save cannot move
+/// the request back.
+fn move_request_in_tree(
+    state: &mut WorkspaceSnapshot,
+    request_id: &str,
+    target_col: &str,
+    target_folder: &str,
+    before_id: Option<&str>,
+    after_id: Option<&str>,
+) -> bool {
+    let folder = target_folder.trim();
+    let target_exists = state.snapshot.get("collections").and_then(Value::as_array).is_some_and(|cols| {
+        cols.iter().any(|col| col.get("id").and_then(Value::as_str) == Some(target_col))
+    });
+    if !target_exists || request_id.is_empty() { return false; }
+    let mut moved: Option<Value> = None;
+    if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
+        for col in cols.iter_mut() {
+            if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut)
+                && let Some(index) = items.iter().position(|item| item.get("id").and_then(Value::as_str) == Some(request_id)) {
+                    let mut item = items.remove(index);
+                    if folder_of(&item) != folder {
+                        if folder.is_empty() {
+                            item.as_object_mut().map(|obj| obj.remove("folder"));
+                        } else {
+                            item["folder"] = json!(folder);
+                        }
+                    }
+                    moved = Some(item);
+                    break;
+                }
+        }
+        if let Some(item) = moved
+            && let Some(target) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(target_col))
+                && let Some(items) = target.get_mut("items").and_then(Value::as_array_mut) {
+                    let mut at = -1isize;
+                    if let Some(before) = before_id {
+                        at = items.iter().position(|row| row.get("id").and_then(Value::as_str) == Some(before))
+                            .map(|index| index as isize).unwrap_or(-1);
+                    }
+                    if at < 0 && let Some(after) = after_id {
+                        at = items.iter().position(|row| row.get("id").and_then(Value::as_str) == Some(after))
+                            .map(|index| index as isize + 1).unwrap_or(-1);
+                    }
+                    if at < 0 {
+                        at = items.iter().enumerate()
+                            .filter(|(_, row)| folder_of(row) == folder)
+                            .map(|(index, _)| index as isize + 1)
+                            .next_back()
+                            .unwrap_or(items.len() as isize);
+                    }
+                    items.insert(at as usize, item);
+                }
+    }
+    let sync_draft = |draft: &mut Value| {
+        if folder.is_empty() {
+            draft.as_object_mut().map(|obj| obj.remove("folder"));
+        } else {
+            draft["folder"] = json!(folder);
+        }
+    };
+    if state.active_tab.as_deref() == Some(request_id) {
+        state.snapshot["activeCollectionId"] = json!(target_col);
+        sync_draft(&mut state.draft);
+    }
+    if let Some(draft) = state.tab_drafts.get_mut(request_id) {
+        sync_draft(draft);
+    }
+    // Reveal the destination like Web `moveRequestFromMenu`.
+    state.modal_fields.insert(format!("collection.collapsed.{target_col}"), "0".into());
+    let mut prefix = String::new();
+    for segment in folder.split('/').filter(|s| !s.is_empty()) {
+        if !prefix.is_empty() { prefix.push('/'); }
+        prefix.push_str(segment);
+        state.modal_fields.insert(format!("folder.collapsed.{target_col}:{prefix}"), "0".into());
+    }
+    true
 }
 
 fn push_trash(state: &mut WorkspaceSnapshot, payload: Value) {
@@ -8162,6 +8261,10 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.split_ratio = clamped;
             persist_ui_setting(&mut state, "splitRatio", json!(clamped as f64));
         }
+        Intent::SetSidebarWidth(width) => {
+            let clamped = crate::ui::clamp_sidebar_width(width);
+            persist_ui_setting(&mut state, "sidebarWidth", json!(clamped as f64));
+        }
         Intent::RetryLoadWorkspace => {
             state.loading = true;
             state.load_error = None;
@@ -10540,6 +10643,99 @@ mod p0_tests {
     }
 
     #[test]
+    fn request_delete_removes_cases_tabs_and_pushes_trash() {
+        let mut state = base();
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "主集合", "items": [
+                { "id": "r1", "name": "第一", "method": "GET", "url": "https://example.test/a", "folder": "auth" },
+                { "id": "r2", "name": "第二", "method": "POST", "url": "https://example.test/b" }
+            ]}],
+            "cases": [
+                { "id": "case-1", "name": "用例一", "requestId": "r1" },
+                { "id": "case-2", "name": "用例二", "requestId": "r2" }
+            ],
+            "environments": [], "settings": {}, "trash": []
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::SelectRequest("r2".into())));
+        state = smol::block_on(apply(3, state, Intent::CollectionOp(json!({ "op": "delete-request", "id": "r1" }))));
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "r2");
+        let cases = state.snapshot["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["id"], "case-2");
+        let trash = state.snapshot["trash"].as_array().unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0]["payload"]["collectionId"], "c1");
+        assert_eq!(trash[0]["payload"]["collectionName"], "主集合");
+        assert_eq!(trash[0]["payload"]["request"]["id"], "r1");
+        assert!(!state.tabs.iter().any(|tab| tab.id == "r1"));
+        assert!(!state.tab_drafts.contains_key("r1"));
+
+        // Deleting the active request falls back to an empty workspace cleanly.
+        state = smol::block_on(apply(4, state, Intent::CollectionOp(json!({ "op": "delete-request", "id": "r2" }))));
+        assert_eq!(state.active_tab, None);
+        assert!(state.tabs.is_empty());
+        assert_eq!(state.response, None);
+    }
+
+    #[test]
+    fn request_duplicate_appends_copy_with_suffix_and_updated_at() {
+        let mut state = base();
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "集合", "items": [
+                { "id": "r1", "name": "登录", "method": "POST", "url": "https://example.test/login",
+                  "folder": "auth", "updatedAt": 1 }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(4, state, Intent::CollectionOp(json!({ "op": "duplicate-request", "id": "r1" }))));
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1]["id"], "req-4");
+        assert_eq!(items[1]["name"], "登录 副本");
+        assert_eq!(items[1]["folder"], "auth");
+        assert_eq!(items[1]["url"], "https://example.test/login");
+        assert!(items[1]["updatedAt"].as_u64().unwrap() > 1);
+        assert_eq!(items[0]["updatedAt"], 1);
+    }
+
+    #[test]
+    fn request_move_folder_syncs_draft_reorders_and_reveals_destination() {
+        let mut state = base();
+        state.snapshot = json!({
+            "version": 1,
+            "collections": [{ "id": "c1", "name": "集合", "folders": ["auth", "users"], "items": [
+                { "id": "r1", "name": "接口一", "method": "GET", "url": "https://example.test/1", "folder": "auth" },
+                { "id": "r2", "name": "接口二", "method": "GET", "url": "https://example.test/2", "folder": "users" },
+                { "id": "r3", "name": "接口三", "method": "GET", "url": "https://example.test/3" }
+            ]}],
+            "environments": [], "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::SelectRequest("r1".into())));
+        state = smol::block_on(apply(2, state, Intent::CollectionOp(json!({
+            "op": "move-request-folder", "collectionId": "c1", "requestId": "r1", "folder": "users"
+        }))));
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        let ids: Vec<&str> = items.iter().map(|item| item["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["r2", "r1", "r3"], "moved request lands at the end of the destination folder group");
+        assert_eq!(items[1]["folder"], "users");
+        assert_eq!(state.draft["folder"], "users");
+        assert_eq!(state.tab_drafts["r1"]["folder"], "users");
+        assert_eq!(state.modal_fields.get("folder.collapsed.c1:users").map(String::as_str), Some("0"));
+
+        state = smol::block_on(apply(3, state, Intent::CollectionOp(json!({
+            "op": "move-request-folder", "collectionId": "c1", "requestId": "r1", "folder": ""
+        }))));
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert!(items.iter().find(|item| item["id"] == "r1").unwrap().get("folder").is_none());
+        assert!(state.draft.get("folder").is_none());
+    }
+
+    #[test]
     fn draft_edits_write_back_and_new_requests_persist() {
         let mut state = base();
         state.snapshot = json!({
@@ -11195,6 +11391,25 @@ mod visual_p1_tests {
         state = smol::block_on(apply(3, state, Intent::ToggleSplitLayout));
         assert!(state.stacked);
         assert_eq!(state.snapshot["settings"]["splitStacked"], json!(true));
+    }
+
+    #[test]
+    fn sidebar_width_clamps_persists_and_drives_layout() {
+        use crate::ui::{SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clamp_sidebar_width, sidebar_width};
+
+        assert_eq!(clamp_sidebar_width(100.), SIDEBAR_MIN_WIDTH);
+        assert_eq!(clamp_sidebar_width(900.), SIDEBAR_MAX_WIDTH);
+        assert_eq!(clamp_sidebar_width(f32::NAN), SIDEBAR_DEFAULT_WIDTH);
+
+        let mut state = base();
+        state.conflict = Some("test-guard: skip autosave".into());
+        state.snapshot = json!({ "collections": [], "environments": [], "settings": {} });
+        assert_eq!(sidebar_width(&state), SIDEBAR_DEFAULT_WIDTH);
+        state = smol::block_on(apply(1, state, Intent::SetSidebarWidth(900.)));
+        assert_eq!(sidebar_width(&state), SIDEBAR_MAX_WIDTH);
+        assert_eq!(state.snapshot["settings"]["sidebarWidth"], json!(SIDEBAR_MAX_WIDTH as f64));
+        state = smol::block_on(apply(2, state, Intent::SetSidebarWidth(f32::NAN)));
+        assert_eq!(sidebar_width(&state), SIDEBAR_DEFAULT_WIDTH);
     }
 
     #[test]

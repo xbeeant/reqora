@@ -1,6 +1,7 @@
 //! Detail subpages for the API workspace: Docs, History, Revisions, Cases,
 //! Benchmark and Mock. Every action delegates to a workspace/engine intent.
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::{Div, div, px};
 use serde_json::{Value, json};
@@ -113,10 +114,11 @@ fn diff_lines_block(result: &Value, p: &crate::theme::Palette) -> Div {
         } else {
             line.get("newLine").and_then(Value::as_u64).unwrap_or(0)
         };
-        col = col.child(div().flex().items_start().gap(px(4.)).px(px(4.)).bg(bg)
-            .child(label(format!("{no:>4}"), 9., p.ink_faint))
-            .child(label(prefix, 9.5, color))
-            .child(raw_mono(line.get("text").and_then(Value::as_str).unwrap_or("").to_string(), 9.5, color)));
+        col = col.child(div().flex().items_start().gap(px(4.)).px(px(4.)).bg(bg).min_w(px(0.))
+            .child(label(format!("{no:>4}"), 9., p.ink_faint).flex_shrink_0())
+            .child(label(prefix, 9.5, color).flex_shrink_0())
+            .child(div().min_w(px(0.)).whitespace_normal()
+                .child(raw_mono(line.get("text").and_then(Value::as_str).unwrap_or("").to_string(), 9.5, color))));
     }
     if lines.len() > 240 {
         col = col.child(label(format!("仅显示前 240 行（共 {} 行）", lines.len()), 9.5, p.ink_faint));
@@ -164,12 +166,12 @@ pub fn history_diff_panel(cx: &Cx<'_>) -> Div {
         let mut list = div().max_h(px(130.)).scroll_y().flex().flex_col().gap(px(1.));
         for field in fields.iter().take(120) {
             let kind = field.get("kind").and_then(Value::as_str).unwrap_or("changed");
-            list = list.child(div().flex().items_start().gap(px(6.))
-                .child(raw_mono(field.get("path").and_then(Value::as_str).unwrap_or("").to_string(), 9.5, p.brand[6]))
+            list = list.child(div().flex().items_start().flex_wrap().gap(px(6.)).min_w(px(0.))
+                .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(field.get("path").and_then(Value::as_str).unwrap_or("").to_string(), 9.5, p.brand[6])))
                 .child(pill(kind, if kind == "removed" { p.danger } else { p.ok }, if kind == "removed" { p.danger_soft } else { p.ok_soft }))
-                .child(raw_mono(field.get("before").and_then(Value::as_str).unwrap_or("-").to_string(), 9., p.ink_faint))
+                .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(field.get("before").and_then(Value::as_str).unwrap_or("-").to_string(), 9., p.ink_faint)))
                 .child(icon(IconName::ArrowRight, 9., p.ink_faint))
-                .child(raw_mono(field.get("after").and_then(Value::as_str).unwrap_or("-").to_string(), 9., p.ink)));
+                .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(field.get("after").and_then(Value::as_str).unwrap_or("-").to_string(), 9., p.ink))));
         }
         col = col.child(list);
     }
@@ -184,7 +186,7 @@ pub fn history_diff_panel(cx: &Cx<'_>) -> Div {
 
 pub fn history_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
+    let mut col = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.)).scroll_y();
     col = col.child(div().flex().items_center().gap(px(6.))
         .child(label("加密运行历史", 12., p.ink))
         .child(div().ml_auto().child(action_bar()
@@ -199,15 +201,15 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
         let status = detail.get("status").and_then(Value::as_u64).unwrap_or(0);
         let time_ms = detail.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
         let at = detail.get("at").and_then(Value::as_u64).unwrap_or(0);
-        let mut header = div().flex().items_center().gap(px(8.))
-            .child(raw_label(name, 12., p.ink))
+        let mut header = div().flex().items_start().flex_wrap().gap(px(8.)).min_w(px(0.))
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_label(name, 12., p.ink)))
             .child(pill(kind, p.brand[6], p.brand[0]))
             .child(label(format!("{} · {} ms · {}", fmt_time(at), time_ms, method), 10., p.ink_faint));
         if status > 0 {
             header = header.child(status_pill(status, cx.mode));
         }
         col = col.child(header);
-        col = col.child(div().child(raw_mono(if url.is_empty() { "(无 URL)".into() } else { url }, 10.5, p.ink_soft)));
+        col = col.child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(if url.is_empty() { "(无 URL)".into() } else { url }, 10.5, p.ink_soft)));
         let retry_id = id.clone();
         let del_id = id.clone();
         let detail_for_copy = detail.clone();
@@ -235,15 +237,15 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
         col = col.child(history_diff_panel(cx));
         let body = detail.get("response").and_then(|r| r.get("body")).and_then(Value::as_str).unwrap_or_default();
         let summary = detail.get("summary").map(|s| serde_json::to_string_pretty(s).unwrap_or_default());
-        col = col.child(div().flex_1().min_h(px(0.)).scroll_y().rounded(px(8.))
-            .border_1().border_color(p.border).bg(p.code_bg).p(px(12.))
-            .child(raw_mono(if !body.is_empty() {
-                body.chars().take(12000).collect::<String>()
-            } else if let Some(summary) = summary {
-                summary
-            } else {
-                serde_json::to_string_pretty(&detail).unwrap_or_default()
-            }, 10.5, p.code_ink)));
+        col = col.child(div().flex_1().min_h(px(0.)).min_w(px(0.))
+            .child(div().rounded(px(8.)).border_1().border_color(p.border).bg(p.code_bg).p(px(12.))
+                .child(raw_mono(if !body.is_empty() {
+                    body.chars().take(12000).collect::<String>()
+                } else if let Some(summary) = summary {
+                    summary
+                } else {
+                    serde_json::to_string_pretty(&detail).unwrap_or_default()
+                }, 10.5, p.code_ink)).overflow_y_scrollbar()));
         return col;
     }
     if cx.snap.history_diff.is_some() {
@@ -267,7 +269,7 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
             clickable(cx,
                 div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
                     .child(pill(kind, p.brand[6], p.brand[0]))
-                    .child(div().flex_1().min_w(px(0.)).child(raw_label(name, 11., p.ink)))
+                    .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(name, 11., p.ink)))
                     .child(if status > 0 { status_pill(status, cx.mode) } else { pill(if ok { "ok" } else { "失败" }, if ok { p.ok } else { p.danger }, if ok { p.ok_soft } else { p.danger_soft }) })
                     .child(label(format!("{} · {} ms", fmt_time(at), time_ms), 9.5, p.ink_faint))
                     .child(small_action(cx, "打开", vec![Intent::HistoryOp(json!({ "op": "get", "id": open_id }))]))
@@ -279,7 +281,7 @@ pub fn history_page(cx: &Cx<'_>) -> Div {
 
 fn revisions_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
+    let mut col = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.)).scroll_y();
     col = col.child(div().flex().items_center().gap(px(6.))
         .child(label("修订历史", 12., p.ink))
         .child(label("保存接口或手动保存修订时留存旧版本，可比较与恢复", 10., p.ink_faint))
@@ -322,10 +324,10 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
         list = list.child(div().ml(px((*depth as f32 * 16.).min(96.))).rounded(px(7.))
             .border_1().border_color(p.border).bg(p.surface_muted).p(px(8.))
             .flex().flex_col().gap(px(4.))
-            .child(div().flex().items_center().gap(px(8.))
+            .child(div().flex().items_start().flex_wrap().gap(px(8.)).min_w(px(0.))
                 .when(*depth > 0, |el| el.child(icon(IconName::CornerDownRight, 11., p.brand[6])))
                 .child(label(method.to_string(), 10., method_color(method, cx.mode)))
-                .child(raw_label(name.to_string(), 11., p.ink))
+                .child(div().min_w(px(0.)).whitespace_normal().child(raw_label(name.to_string(), 11., p.ink)))
                 .child(label(lineage, 9., p.brand[6]))
                 .child(label(format!("修订时间 {}", fmt_time(at)), 9.5, p.ink_faint))
                 .child(div().ml_auto().flex().items_center().gap(px(4.))
@@ -338,7 +340,8 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
                         Intent::RevisionOp(json!({ "op": "restore", "id": restore_id })),
                     ]))
                     .child(small_action(cx, "删除", vec![Intent::RevisionOp(json!({ "op": "delete", "id": del_id }))]))))
-            .child(raw_mono(if url.is_empty() { "(无 URL)".to_string() } else { url.to_string() }, 10., p.ink_soft))
+            .child(div().min_w(px(0.)).whitespace_normal()
+                .child(raw_mono(if url.is_empty() { "(无 URL)".to_string() } else { url.to_string() }, 10., p.ink_soft)))
             .child(change_list)
             .child(label(format!("接口 {}", request_id), 9., p.ink_faint)));
     }
@@ -348,7 +351,7 @@ fn revisions_page(cx: &Cx<'_>) -> Div {
 pub fn cases_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
     let cases = cx.snap.snapshot.get("cases").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
+    let mut col = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.)).scroll_y();
     let create_request = cx.snap.draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let create_name = format!("{} 用例", cx.snap.draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求"));
     col = col.child(div().flex().items_center().gap(px(6.))
@@ -400,7 +403,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
                 .when(active, |el| el.bg(p.brand[0]))
                 .when(!enabled, |el| el.opacity(0.55))
                 .child(raw_label(group, 9.5, p.brand[6]))
-                .child(div().flex_1().min_w(px(0.)).child(raw_label(name, 11., p.ink)))
+                .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(name, 11., p.ink)))
                 .when(expected.is_some(), |el| el.child(label(format!("期望 {}", expected.unwrap_or(0)), 9.5, p.ink_faint)))
                 .child(match last.as_ref().and_then(|r| r.get("ok")).and_then(Value::as_bool) {
                     Some(true) => pill("通过", p.ok, p.ok_soft),
@@ -450,7 +453,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
 
 pub(crate) fn benchmark_page(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
+    let mut col = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.)).scroll_y();
     let total = parse_u64(cx, "bench.total", 10);
     let concurrency = parse_u64(cx, "bench.concurrency", 2);
     col = col.child(div().flex().items_center().gap(px(6.))
@@ -512,7 +515,8 @@ pub(crate) fn benchmark_page(cx: &Cx<'_>) -> Div {
     }
     let errors = report.get("errors").cloned().unwrap_or(Value::Null);
     if !errors.is_null() && errors.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-        col = col.child(raw_mono(serde_json::to_string_pretty(&errors).unwrap_or_default(), 10., p.danger));
+        col = col.child(div().min_w(px(0.)).whitespace_normal()
+            .child(raw_mono(serde_json::to_string_pretty(&errors).unwrap_or_default(), 10., p.danger)));
     }
     col
 }
@@ -526,7 +530,7 @@ fn mock_page(cx: &Cx<'_>) -> Div {
     let port = live_port.unwrap_or_else(|| parse_u64(cx, "mock.port", 0));
     let served = status.get("requestsServed").and_then(Value::as_u64).unwrap_or(0);
     let tab = cx.snap.modal_fields.get("mock.tab").map(String::as_str).unwrap_or("server");
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.));
+    let mut col = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().p(px(14.)).gap(px(8.)).scroll_y();
     col = col.child(div().flex().items_center().gap(px(8.))
         .child(label("本地 Mock 服务", 12., p.ink))
         .child(if running { pill("运行中", p.ok, p.ok_soft) } else { pill("已停止", p.ink_faint, p.surface_muted) })
@@ -586,7 +590,7 @@ fn mock_page(cx: &Cx<'_>) -> Div {
             .child(div().flex().items_center().gap(px(6.))
                 .child(label("预览响应体", 10.5, p.ink_soft))
                 .child(copy))
-            .child(div().flex_1().min_h(px(0.)).scroll_y().p(px(8.)).rounded(px(6.)).bg(p.surface_muted)
+            .child(div().flex_1().min_h(px(0.)).min_w(px(0.)).scroll_y().p(px(8.)).rounded(px(6.)).bg(p.surface_muted)
                 .child(raw_mono(body, 10.5, p.ink)))
             .child(label("预览优先使用所选数据模型的 Schema 示例；选择自动时读取当前接口文档响应示例与绑定模型，否则返回兜底 JSON。", 9.5, p.ink_faint));
     } else {

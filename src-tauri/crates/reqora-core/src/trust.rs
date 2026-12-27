@@ -19,7 +19,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 /// Self-hosters can override it with `REQORA_UPDATE_PUBLIC_KEY` (hex or
 /// base64). The matching private key is never shipped with the application.
 pub const DEFAULT_UPDATE_PUBLIC_KEY_HEX: &str =
-    "590cc2136bff7ae4a67d29be0179d8a5dbeecf0d27c383b091cbc328b75cd1f4";
+    "832e9e574a0a5736f1473aea1b41952e12a744d68f677ab8c3ab0c859980046d";
 
 /// Decode a 64-char hex or base64 Ed25519 public key.
 pub fn decode_public_key(raw: &str) -> Result<Vec<u8>, String> {

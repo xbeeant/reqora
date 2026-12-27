@@ -433,7 +433,6 @@ fn import_view(cx: &Cx<'_>) -> Div {
         col = col.child(label(cx.t("modals.importExport.folderMissing"), 10., p.danger));
     }
     col = col.child(label(cx.t("modals.importExport.importDestination").replace("{target}", &destination), 10.5, p.ink_soft));
-    col = col.child(label(cx.t("modals.importExport.pasteLabel"), 10.5, p.ink_soft));
     col = col.child(div().child(modal_field(cx, "import.text", &cx.t("modals.importExport.pasteLabel"), &cx.t("modals.importExport.pasteLabel"), Some(84.))));
     let paste_empty = paste_text.trim().is_empty();
     let preview_curl = button(cx, "ie-preview-curl", cx.t("modals.importExport.previewCurl"), move || {
@@ -445,8 +444,7 @@ fn import_view(cx: &Cx<'_>) -> Div {
     col = col.child(div().flex().items_center().gap(px(6.)).flex_wrap()
         .when(paste_empty, |el| el.opacity(0.45))
         .child(preview_curl)
-        .child(preview_doc)
-        .when(paste_empty, |el| el.child(label(cx.t("modals.importExport.pasteLabel"), 9.5, p.ink_faint))));
+        .child(preview_doc));
     if let Some(banner) = message_banner(cx) {
         col = col.child(banner);
     }

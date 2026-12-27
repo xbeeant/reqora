@@ -51,7 +51,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
         .or_else(|| scenarios.first().and_then(|s| s.get("id")).and_then(Value::as_str).map(str::to_string));
     let actions = div().flex().items_center().gap(px(6.))
         .child(button(cx, "scenario-create-page", "+ 新建场景", || Intent::OpenModal("scenario-create".into())));
-    let mut body = div().flex_1().min_h(px(0.)).flex().flex_col();
+    let mut body = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().scroll_y();
     let Some(scenario) = selected.as_deref().and_then(|id| scenarios.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id))).cloned() else {
         return page_shell(cx, "测试场景", "跨接口编排、变量提取与断言", actions)
             .child(empty_state("暂无场景", "创建场景后添加接口/用例/等待/数据库步骤，运行查看逐步报告", cx.mode));
@@ -68,9 +68,9 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
     let step_url = cx_url(&cx.snap.draft);
     let step_method = cx_method(&cx.snap.draft);
     body = body.child(
-        div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(9.)).border_b_1().border_color(p.border)
-            .child(raw_label(name, 13., p.ink))
-            .child(if desc.is_empty() { label("（无描述）", 10.5, p.ink_faint) } else { raw_label(desc, 10.5, p.ink_faint) })
+        div().flex().items_start().flex_wrap().gap(px(8.)).px(px(16.)).py(px(9.)).border_b_1().border_color(p.border)
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_label(name, 13., p.ink)))
+            .child(div().min_w(px(0.)).whitespace_normal().child(if desc.is_empty() { label("（无描述）", 10.5, p.ink_faint) } else { raw_label(desc, 10.5, p.ink_faint) }))
             .child(div().ml_auto().flex().items_center().gap(px(6.))
                 .child(clickable_many(cx,
                     div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
@@ -467,11 +467,11 @@ fn suites_page(cx: &Cx<'_>) -> Div {
     let edit_desc = desc.clone();
     let run_id = suite_id.clone();
     let delete_suite = suite_id.clone();
-    let mut body = div().flex_1().min_h(px(0.)).flex().flex_col();
+    let mut body = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().scroll_y();
     body = body.child(
-        div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(9.)).border_b_1().border_color(p.border)
-            .child(raw_label(name, 13., p.ink))
-            .child(if desc.is_empty() { label("（无描述）", 10.5, p.ink_faint) } else { raw_label(desc, 10.5, p.ink_faint) })
+        div().flex().items_start().flex_wrap().gap(px(8.)).px(px(16.)).py(px(9.)).border_b_1().border_color(p.border)
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_label(name, 13., p.ink)))
+            .child(div().min_w(px(0.)).whitespace_normal().child(if desc.is_empty() { label("（无描述）", 10.5, p.ink_faint) } else { raw_label(desc, 10.5, p.ink_faint) }))
             .child(div().ml_auto().flex().items_center().gap(px(6.))
                 .child(clickable_many(cx,
                     div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface_muted)
@@ -543,9 +543,9 @@ fn suites_page(cx: &Cx<'_>) -> Div {
         let last = report_items.iter().find(|r| r.get("itemId").and_then(Value::as_str) == Some(item_id.as_str()));
         let sid = suite_id.clone();
         let remove_id = item_id.clone();
-        list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
+        list = list.child(div().flex().items_start().flex_wrap().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.)).bg(p.surface_muted)
             .child(raw_pill(kind, p.brand[6], p.brand[0]))
-            .child(raw_label(name, 11., p.ink))
+            .child(div().min_w(px(0.)).whitespace_normal().child(raw_label(name, 11., p.ink)))
             .child(mono(ref_id, 9., p.ink_faint))
             .when(last.is_some(), |el| {
                 let last = last.cloned().unwrap_or(Value::Null);
@@ -615,7 +615,7 @@ fn models_page(cx: &Cx<'_>) -> Div {
     let gen_id = id.clone();
     let gen_name = name.clone();
     let del_id = id;
-    let mut body = div().flex_1().min_h(px(0.)).flex().flex_col().gap(px(8.)).p(px(16.));
+    let mut body = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().gap(px(8.)).p(px(16.)).scroll_y();
     body = body.child(div().flex().items_center().gap(px(8.))
         .child(raw_label(name, 13., p.ink))
         .child(if schema_valid { pill("Schema 合法", p.ok, p.ok_soft) } else { pill("Schema JSON 非法", p.danger, p.danger_soft) })
@@ -670,7 +670,7 @@ fn docs_page(cx: &Cx<'_>) -> Div {
     let title = page.get("title").and_then(Value::as_str).unwrap_or("未命名文档").to_string();
     let body_text = page.get("body").and_then(Value::as_str).unwrap_or("").to_string();
     let del_id = id;
-    let mut col = div().flex_1().min_h(px(0.)).flex().flex_col().p(px(16.)).gap(px(8.));
+    let mut col = div().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().p(px(16.)).gap(px(8.)).scroll_y();
     col = col.child(div().flex().items_center().gap(px(8.))
         .child(raw_label(title, 13., p.ink))
         .child(div().ml_auto().flex().items_center().gap(px(6.))
@@ -712,7 +712,7 @@ fn render_markdown(text: &str, mode: crate::theme::ThemeMode) -> Div {
             continue;
         }
         if in_code {
-            col = col.child(raw_mono(line.to_string(), 10.5, p.code_ink));
+            col = col.child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(line.to_string(), 10.5, p.code_ink)));
         } else if let Some(rest) = trimmed.strip_prefix("# ") {
             col = col.child(raw_label(rest.to_string(), 16., p.ink));
         } else if let Some(rest) = trimmed.strip_prefix("## ") {

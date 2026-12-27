@@ -522,14 +522,15 @@ fn render_meta_cells(cx: &Cx<'_>, row: &ParamRow, accent_first: bool) -> Div {
     let required_intent = Intent::ApiDocOp(json!({
         "op": "update-param-meta", "key": key, "patch": { "required": !required },
     }));
-    let mut first = div().flex().items_center().gap(px(5.)).flex_1().min_w(px(0.));
+    let mut first = div().flex().items_start().flex_wrap().gap(px(5.)).flex_1()
+        .min_w(if accent_first { px(160.) } else { px(0.) });
     if accent_first {
-        first = first.child(raw_mono(row.name.clone(), 11., p.ink));
+        first = first.child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(row.name.clone(), 11., p.ink)));
     }
     if !example_value.is_empty() || row.value.is_empty() {
         // No current value hint needed.
     } else {
-        first = first.child(label(tv(cx, "docs.currentValue", &[("value", row.value.clone())]), 9., p.ink_faint));
+        first = first.child(div().min_w(px(0.)).whitespace_normal().child(label(tv(cx, "docs.currentValue", &[("value", row.value.clone())]), 9., p.ink_faint)));
     }
     div().flex().items_center().gap(px(6.))
         .child(first)
@@ -542,7 +543,7 @@ fn render_meta_cells(cx: &Cx<'_>, row: &ParamRow, accent_first: bool) -> Div {
 fn render_flat_param_table(cx: &Cx<'_>, rows: &[ParamRow]) -> Div {
     let p = palette(cx.mode);
     let mut table = div().rounded(px(6.)).border_1().border_color(p.border).flex().flex_col().overflow_hidden()
-        .child(table_header(cx, &["docs.col.paramName", "docs.col.example", "docs.col.type", "docs.col.required", "docs.col.description"], &[0., 120., 76., 28., 0.]));
+        .child(table_header(cx, &["docs.col.paramName", "docs.col.example", "docs.col.type", "docs.col.required", "docs.col.description"], &[160., 120., 76., 28., 0.]));
     for row in rows {
         table = table.child(div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(3.)).border_b_1().border_color(p.border)
             .child(render_meta_cells(cx, row, true)));
@@ -571,7 +572,7 @@ fn render_body_table(cx: &Cx<'_>, rows: &[ParamRow]) -> Div {
                 // Reuse meta cells but prefix with the tree indentation and leaf name.
                 let meta_row = render_meta_cells(cx, row, false);
                 table = table.child(div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(3.)).border_b_1().border_color(p.border)
-                    .child(div().pl(indent).w(px(160.)).flex_shrink_0().child(raw_mono(node.leaf_name, 11.5, p.ink)))
+                    .child(div().pl(indent).w(px(160.)).flex_shrink_0().min_w(px(0.)).whitespace_normal().child(raw_mono(node.leaf_name, 11.5, p.ink)))
                     .child(meta_row));
             }
         }

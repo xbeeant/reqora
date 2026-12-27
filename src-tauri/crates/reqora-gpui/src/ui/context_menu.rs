@@ -9,6 +9,8 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
+use gpui_kit::StatefulInteractiveElement;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{AnyElement, Div, FontWeight, MouseButton, div, px};
 use serde_json::{Value, json};
 
@@ -147,7 +149,8 @@ pub fn menu_item_intents(target: &ContextMenuTarget, item: &str) -> Vec<Intent> 
         ],
         (ContextMenuTarget::TreeFolder { collection_id, path, .. }, target_folder) => {
             let next = if target_folder == "root" { "" } else { target_folder };
-            if next.is_empty() || next == path.as_str() || next.starts_with(&format!("{path}/")) {
+            let parent = path.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("");
+            if next == parent || next == path.as_str() || next.starts_with(&format!("{path}/")) {
                 vec![]
             } else {
                 vec![Intent::CollectionOp(json!({
@@ -210,6 +213,18 @@ fn item(
     enabled: bool,
     intents: Vec<Intent>,
 ) -> Div {
+    item_with_check(cx, label, icon_name, enabled, false, intents)
+}
+
+/// Web `Sidebar.tsx:1264,1275` marks the current folder with a ✓ check.
+fn item_with_check(
+    cx: &Cx<'_>,
+    label: impl Into<String>,
+    icon_name: Option<IconName>,
+    enabled: bool,
+    checked: bool,
+    intents: Vec<Intent>,
+) -> Div {
     let p = palette(cx.mode);
     let hover_bg = p.brand[0];
     let mut row = div()
@@ -227,6 +242,9 @@ fn item(
         row = row.child(super::widgets::icon(name, 12., p.ink_faint));
     }
     row = row.child(div().flex_1().min_w(px(0.)).child(label.into()));
+    if checked {
+        row = row.child(super::widgets::icon(IconName::Check, 12., p.brand[6]));
+    }
     if enabled {
         super::widgets::apply_click(row, item_click(cx, intents))
     } else {
@@ -245,44 +263,88 @@ fn section_label(cx: &Cx<'_>, text: String) -> Div {
         .child(super::widgets::raw_text(text, 10., p.ink_faint, FontWeight::SEMIBOLD))
 }
 
+/// Ordered tree-menu item keys (action rows first, then move targets).
+/// Shared by rendering and tests so the UI and dispatched intents cannot drift.
+pub fn tree_menu_keys(target: &ContextMenuTarget) -> Vec<String> {
+    match target {
+        ContextMenuTarget::TreeRequest { folders, .. } => {
+            let mut keys = vec!["rename".into(), "duplicate".into(), "delete".into(), "root".into()];
+            keys.extend(folders.iter().cloned());
+            keys
+        }
+        ContextMenuTarget::TreeFolder { path, folders, .. } => {
+            let mut keys = vec!["rename".into(), "new-subfolder".into(), "delete".into(), "root".into()];
+            for folder in folders {
+                if folder != path && !folder.starts_with(&format!("{path}/")) {
+                    keys.push(folder.clone());
+                }
+            }
+            keys
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn tree_menu_label(cx: &Cx<'_>, target: &ContextMenuTarget, key: &str) -> String {
+    let t = |k: &str| cx.t(k);
+    match key {
+        "rename" => match target {
+            ContextMenuTarget::TreeRequest { .. } => t("shell.renameApi"),
+            _ => t("shell.renameFolder"),
+        },
+        "duplicate" => t("shell.duplicateApi"),
+        "delete" => match target {
+            ContextMenuTarget::TreeRequest { .. } => t("shell.deleteRequest"),
+            _ => t("shell.deleteFolder"),
+        },
+        "new-subfolder" => t("shell.newSubfolder"),
+        "root" => t("shell.rootFolder"),
+        path => path.to_string(),
+    }
+}
+
+/// Web `Sidebar.tsx:1272,1285` puts a ✓ on the current folder.
+fn tree_menu_checked(target: &ContextMenuTarget, key: &str) -> bool {
+    let current = match target {
+        ContextMenuTarget::TreeRequest { folder, .. } => folder.as_str(),
+        ContextMenuTarget::TreeFolder { path, .. } => path.rsplit_once('/').map(|(p, _)| p).unwrap_or(""),
+        _ => return false,
+    };
+    (key == "root" && current.is_empty()) || current == key
+}
+
 fn tree_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
     let t = |key: &str| cx.t(key);
+    let keys = tree_menu_keys(target);
+    if keys.is_empty() { return Vec::new(); }
+    let heading_key = match target {
+        ContextMenuTarget::TreeRequest { .. } => "shell.moveApiTo",
+        ContextMenuTarget::TreeFolder { .. } => "shell.moveFolderTo",
+        _ => return Vec::new(),
+    };
     let mut items = Vec::new();
-    let folders: Vec<String> = match target {
-        ContextMenuTarget::TreeRequest { folders, .. }
-        | ContextMenuTarget::TreeFolder { folders, .. } => folders.clone(),
-        _ => Vec::new(),
-    };
-    let (current, is_folder, heading_key, id_for_move) = match target {
-        ContextMenuTarget::TreeRequest { folder, request_id, .. } => {
-            items.push(item(cx, t("shell.renameApi"), Some(IconName::Pencil), true,
-                menu_item_intents(target, "rename")));
-            (folder.clone(), false, "shell.moveApiTo", request_id.clone())
-        }
-        ContextMenuTarget::TreeFolder { path, .. } => {
-            items.push(item(cx, t("shell.renameFolder"), Some(IconName::Pencil), true,
-                menu_item_intents(target, "rename")));
-            items.push(item(cx, t("shell.newSubfolder"), Some(IconName::FolderPlus), true,
-                menu_item_intents(target, "new-subfolder")));
-            items.push(item(cx, t("shell.deleteFolder"), Some(IconName::Trash), true,
-                menu_item_intents(target, "delete")));
-            (path.rsplit('/').next().unwrap_or(path).to_string(), true, "shell.moveFolderTo", path.clone())
-        }
-        _ => return items,
-    };
-    let _ = (current, is_folder);
+    for key in keys.iter().take(3) {
+        let icon = match key.as_str() {
+            "rename" => IconName::Pencil,
+            "duplicate" => IconName::Copy,
+            "delete" => IconName::Trash,
+            _ => IconName::FolderPlus,
+        };
+        items.push(item(cx, tree_menu_label(cx, target, key), Some(icon), true,
+            menu_item_intents(target, key)));
+    }
+    let move_targets = &keys[3..];
     items.push(separator(cx));
     items.push(section_label(cx, t(heading_key)));
-    items.push(item(cx, t("shell.rootFolder"), Some(IconName::Folder), true,
-        menu_item_intents(target, "root")));
-    for path in &folders {
-        if is_folder && (path.as_str() == id_for_move.as_str() || path.starts_with(&format!("{id_for_move}/"))) {
-            continue;
-        }
-        items.push(item(cx, path.clone(), Some(IconName::FolderOpen), true,
-            menu_item_intents(target, path)));
+    for key in move_targets {
+        let icon = match key.as_str() {
+            "root" => IconName::Folder,
+            _ => IconName::FolderOpen,
+        };
+        items.push(item_with_check(cx, tree_menu_label(cx, target, key), Some(icon), true,
+            tree_menu_checked(target, key), menu_item_intents(target, key)));
     }
-    if folders.is_empty() {
+    if move_targets.len() <= 1 {
         items.push(section_label(cx, t("shell.noOtherFolders")));
     }
     items
@@ -647,13 +709,20 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
     // `.occlude()` keeps the full-window backdrop from also receiving presses
     // that land on a menu row; otherwise every row click would dismiss the
     // overlay on mouse-down before the row's click (mouse-up) could commit.
+    // Scroll long folder lists instead of clipping past max_h (Web `max-h-64 overflow-y-auto`).
+    let scroll_handle = gpui_kit::ScrollHandle::default();
     let panel = div().occlude().absolute().left(px(menu.x)).top(px(menu.y)).w(px(width))
-        .min_h(px(28.)).max_h(px(320.)).overflow_hidden()
+        .id("tree-context-menu")
+        .min_h(px(28.)).max_h(px(320.))
+        .flex_col().overflow_y_scroll()
+        .track_scroll(&scroll_handle)
+        .vertical_scrollbar(&scroll_handle)
         .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface)
+        .shadow(super::widgets::modal_shadow_styles(cx.mode))
         .py(px(4.))
-        .child(items);
+        .child(items.flex_none());
     Some(gpui_kit::deferred(
-        div().absolute().inset_0().child(backdrop).child(super::widgets::modal_shadow(panel, cx.mode)),
+        div().absolute().inset_0().child(backdrop).child(panel),
     ).into_any_element())
 }
 
@@ -747,6 +816,38 @@ mod tests {
         assert!(menu_item_intents(&target, "delete").iter().any(|i| matches!(i, Intent::OpenModal(m) if m == "confirm-delete-folder")));
         assert!(matches!(menu_item_intents(&target, "users").as_slice(), [Intent::CollectionOp(v)] if v["op"] == "move-folder"));
         assert!(menu_item_intents(&target, "auth/oauth").is_empty());
+    }
+
+    #[test]
+    fn tree_menu_exposes_duplicate_delete_move_and_current_folder_check() {
+        let target = tree_request();
+        assert_eq!(tree_menu_keys(&target), ["rename", "duplicate", "delete", "root", "auth", "users"]);
+        assert!(tree_menu_checked(&target, "auth"));
+        assert!(!tree_menu_checked(&target, "root"));
+        assert!(!tree_menu_checked(&target, "users"));
+        let root = ContextMenuTarget::TreeRequest {
+            collection_id: "col-default".into(),
+            request_id: "req-1".into(),
+            request_name: "登录".into(),
+            folder: "".into(),
+            folders: vec!["auth".into(), "users".into()],
+        };
+        assert!(tree_menu_checked(&root, "root"));
+        let folder = ContextMenuTarget::TreeFolder {
+            collection_id: "col-default".into(),
+            path: "auth/oauth".into(),
+            folders: vec!["auth".into(), "auth/oauth".into(), "auth/oauth/v1".into(), "users".into()],
+        };
+        assert_eq!(tree_menu_keys(&folder), ["rename", "new-subfolder", "delete", "root", "auth", "users"]);
+        assert!(tree_menu_checked(&folder, "auth"));
+        assert!(menu_item_intents(&folder, "auth").is_empty(), "moving to its own parent is a no-op");
+        let root_folder = ContextMenuTarget::TreeFolder {
+            collection_id: "col-default".into(),
+            path: "auth".into(),
+            folders: vec!["auth".into(), "users".into()],
+        };
+        assert!(tree_menu_checked(&root_folder, "root"));
+        assert!(menu_item_intents(&root_folder, "root").is_empty());
     }
 
     #[test]

@@ -426,6 +426,8 @@ pub enum Intent {
     CancelTabRename,
     /// Persist the editor/response split ratio (already clamped by workspace).
     SetSplitRatio(f32),
+    /// Persist the contextual sidebar width after dragging its divider.
+    SetSidebarWidth(f32),
     /// Show the startup loading overlay again before retrying the load.
     RetryLoadWorkspace,
     /// Dismiss the startup load failure overlay without reloading.

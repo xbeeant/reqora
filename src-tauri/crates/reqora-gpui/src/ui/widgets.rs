@@ -155,12 +155,16 @@ pub fn surface_shadow(element: Div, mode: ThemeMode) -> Div {
     element.shadow(elevation(mode))
 }
 
-pub fn modal_shadow(element: Div, mode: ThemeMode) -> Div {
+pub fn modal_shadow_styles(mode: ThemeMode) -> Vec<BoxShadow> {
     let ink = if mode == ThemeMode::Dark { 0.42 } else { 0.18 };
-    element.shadow(vec![
+    vec![
         BoxShadow::new(px(0.), px(14.), hsla(0., 0., 0., ink)).blur_radius(px(17.)),
         BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., ink * 0.5)).blur_radius(px(2.)),
-    ])
+    ]
+}
+
+pub fn modal_shadow(element: Div, mode: ThemeMode) -> Div {
+    element.shadow(modal_shadow_styles(mode))
 }
 
 /// Web `wb-sse-ping` / `wb-ai-in` equivalents: GPUI animations for send pulse,
@@ -1122,27 +1126,56 @@ pub fn any_child(element: Div) -> AnyElement {
     element.into_any_element()
 }
 
-/// Minimal vertical scroll styling that keeps the concrete `Div` type (so
-/// callers can keep building `Div` trees). `gpui-component`'s scrollbar wrapper
-/// changes the type to `Scrollable<Div>`.
-pub trait ScrollExt: gpui_kit::Styled + Sized {
+/// Scroll styling that keeps the concrete `Div` type (so callers can keep
+/// building `Div` trees). `gpui-component`'s scrollbar wrapper changes the type
+/// to `Scrollable<Div>`.
+///
+/// GPUI only initializes a scroll offset (and installs wheel handlers) when the
+/// element has a stable `ElementId` and its `Interactivity::base_style` declares
+/// `Overflow::Scroll`. A plain `Div` without an id has no element state to hold
+/// the offset, so setting overflow alone silently disables scrolling.
+pub trait ScrollExt: gpui_kit::InteractiveElement + Sized {
+    #[track_caller]
     fn scroll_y(mut self) -> Self {
-        self.style().overflow.y = Some(gpui_kit::Overflow::Scroll);
+        let interactivity = self.interactivity();
+        interactivity.element_id.get_or_insert_with(|| {
+            gpui_kit::ElementId::CodeLocation(*std::panic::Location::caller())
+        });
+        interactivity.base_style.overflow.y = Some(gpui_kit::Overflow::Scroll);
         self
     }
 
+    #[track_caller]
     fn scroll_x(mut self) -> Self {
-        self.style().overflow.x = Some(gpui_kit::Overflow::Scroll);
+        let interactivity = self.interactivity();
+        interactivity.element_id.get_or_insert_with(|| {
+            gpui_kit::ElementId::CodeLocation(*std::panic::Location::caller())
+        });
+        interactivity.base_style.overflow.x = Some(gpui_kit::Overflow::Scroll);
         self
     }
 }
 
-impl<T: gpui_kit::Styled> ScrollExt for T {}
+impl<T: gpui_kit::InteractiveElement> ScrollExt for T {}
 
 #[cfg(test)]
 mod visual_widget_tests {
     use super::*;
     use gpui_kit::component::scroll::ScrollbarAxis;
+
+    #[test]
+    fn scroll_ext_registers_base_overflow_and_stable_element_id() {
+        use gpui_kit::{InteractiveElement, Overflow};
+
+        let mut vertical = div().scroll_y();
+        let mut horizontal = div().scroll_x();
+        assert_eq!(vertical.interactivity().base_style.overflow.y, Some(Overflow::Scroll));
+        assert_eq!(horizontal.interactivity().base_style.overflow.x, Some(Overflow::Scroll));
+        assert!(vertical.interactivity().element_id.is_some());
+        assert!(horizontal.interactivity().element_id.is_some());
+        // Each call site gets a stable code-location id, not a fresh counter.
+        assert_eq!(div().scroll_y().interactivity().element_id, vertical.interactivity().element_id);
+    }
 
     #[test]
     fn visual_widgets_construct_without_an_app_context() {

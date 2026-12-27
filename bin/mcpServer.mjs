@@ -43,7 +43,7 @@ import {
 import { discoverEngineBin } from "./engineClient.mjs";
 import { mcpLogPath } from "./mcpLogger.mjs";
 
-const SERVER_INFO = { name: "reqora", title: "Reqora（驿）API 工作台", version: "0.0.1" };
+const SERVER_INFO = { name: "reqora", title: "Reqora（驿）API 工作台", version: "0.0.4" };
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL = PROTOCOL_VERSIONS[0];
 const CASE_GROUPS = ["正向", "负向", "边界值", "安全性", "其他"];

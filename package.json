@@ -1,6 +1,6 @@
 {
   "name": "reqora",
-  "version": "0.0.1",
+  "version": "0.0.4",
   "description": "Reqora (驿) — a local-first, self-hostable multi-protocol API workbench. This package ships the CLI.",
   "license": "MIT",
   "author": "xbeeant",

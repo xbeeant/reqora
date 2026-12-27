@@ -1,6 +1,6 @@
 [package]
 name = "reqora"
-version = "0.0.1"
+version = "0.0.4"
 description = "Reqora - a local-first, multi-protocol API workbench built with Tauri 2"
 authors = ["xbeeant"]
 license = "MIT"

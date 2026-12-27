@@ -7242,7 +7242,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "reqora"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "async-compression",
  "base64 0.22.1",
@@ -7280,7 +7280,7 @@ dependencies = [
 
 [[package]]
 name = "reqora-core"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "async-compression",
  "base64 0.22.1",
@@ -7302,7 +7302,7 @@ dependencies = [
 
 [[package]]
 name = "reqora-gpui"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -7324,7 +7324,7 @@ dependencies = [
 
 [[package]]
 name = "reqora-send"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "reqora-core",
  "serde_json",

@@ -1,6 +1,6 @@
 [package]
 name = "reqora-send"
-version = "0.0.1"
+version = "0.0.4"
 edition = "2024"
 license = "MIT"
 description = "Headless NDJSON sidecar for reqora-core: lets the Node CLI / MCP server use the desktop HTTP sending chain."

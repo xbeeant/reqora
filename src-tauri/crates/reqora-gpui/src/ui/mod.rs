@@ -1142,6 +1142,25 @@ pub fn detail_tabs(cx: &Cx<'_>) -> Div {
         .child(widgets::icon_button(cx, "detail-layout-stacked", IconName::SquareSplitVertical, 28., 14., cx.stacked, Some(stacked_tip), || Intent::SetSplitLayout(true))))
 }
 
+/// Contextual sidebar width, persisted in `settings.sidebarWidth` so the
+/// detail pane can be widened or narrowed by dragging the sidebar divider.
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 272.;
+pub const SIDEBAR_MIN_WIDTH: f32 = 240.;
+pub const SIDEBAR_MAX_WIDTH: f32 = 440.;
+/// Narrow icon rail to the left of the contextual sidebar.
+pub const RAIL_WIDTH: f32 = 44.;
+
+pub fn clamp_sidebar_width(width: f32) -> f32 {
+    if width.is_finite() { width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH) } else { SIDEBAR_DEFAULT_WIDTH }
+}
+
+pub fn sidebar_width(snap: &WorkspaceSnapshot) -> f32 {
+    snap.snapshot.get("settings").and_then(|settings| settings.get("sidebarWidth"))
+        .and_then(Value::as_f64)
+        .map(|value| clamp_sidebar_width(value as f32))
+        .unwrap_or(SIDEBAR_DEFAULT_WIDTH)
+}
+
 /// Split panel geometry: first pane size for a ratio and available extent,
 /// with the ratio clamped to the same 0.2–0.8 range the workspace persists.
 pub fn split_first_extent(ratio: f32, extent: f32) -> f32 {
@@ -1312,7 +1331,7 @@ pub fn console(cx: &Cx<'_>) -> Div {
                     .child(widgets::raw_label(time, 10.5, p.ink_faint))
                     .child(div().px(px(5.)).rounded(px(4.)).bg(p.surface_sunken)
                         .child(widgets::raw_label(src_label, 9., color)))
-                    .child(widgets::raw_label(line, 10.5, p.ink_soft))
+                    .child(div().min_w(px(0.)).whitespace_normal().child(widgets::raw_label(line, 10.5, p.ink_soft)))
             );
         }
     }
@@ -1478,8 +1497,10 @@ pub struct AppView {
     sync_context: String,
     applied_mode: Option<ThemeMode>,
     applied_split_ratio: Option<f32>,
+    applied_sidebar_width: Option<f32>,
     split_h: gpui_kit::Entity<ResizableState>,
     split_v: gpui_kit::Entity<ResizableState>,
+    sidebar_split: gpui_kit::Entity<ResizableState>,
     focus_handle: gpui_kit::FocusHandle,
     applied_lang: Option<Lang>,
     var_highlight: usize,
@@ -1548,6 +1569,7 @@ impl AppView {
         let focus_handle = cx.focus_handle();
         let split_h = cx.new(|_| ResizableState::default());
         let split_v = cx.new(|_| ResizableState::default());
+        let sidebar_split = cx.new(|_| ResizableState::default());
         cx.bind_keys([
             gpui_kit::KeyBinding::new("cmd-enter", SendAction, Some("Workspace")),
             gpui_kit::KeyBinding::new("cmd-s", SaveAction, Some("Workspace")),
@@ -1579,8 +1601,10 @@ impl AppView {
             sync_context: String::new(),
             applied_mode: None,
             applied_split_ratio: None,
+            applied_sidebar_width: None,
             split_h,
             split_v,
+            sidebar_split,
             focus_handle,
             applied_lang: None,
             var_highlight: 0,
@@ -2004,6 +2028,14 @@ impl Render for AppView {
                 self.applied_split_ratio = Some(ratio);
             }
         }
+        if self.applied_sidebar_width.is_none() {
+            let desired = RAIL_WIDTH + sidebar_width(&snap);
+            let sidebar_split = self.sidebar_split.clone();
+            if sidebar_split.read(cx).sizes().len() >= 2 && !sidebar_split.read(cx).is_resizing() {
+                sidebar_split.update(cx, |state, cx| state.resize_panel(0, px(desired), window, cx));
+                self.applied_sidebar_width = Some(desired);
+            }
+        }
         if self.refresh_subscribed.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
             let rx = self.workspace.subscribe();
             cx.spawn(async move |this, cx| {
@@ -2049,7 +2081,7 @@ impl Render for AppView {
             response_tab: ResponseTab::from(snap.response_tab.as_str()),
             show_console: snap.show_console,
             stacked: snap.stacked,
-            dispatch,
+            dispatch: dispatch.clone(),
             inputs: &self.inputs,
             textareas: &self.textareas,
             var_menu: var_menu.as_ref(),
@@ -2145,10 +2177,33 @@ impl Render for AppView {
             .child(topbar(&render_cx))
             .child(widgets::conflict_bar(&render_cx))
             .child(
-                div().flex_1().min_h(px(0.)).flex()
-                    .child(sidebar::rail(&render_cx))
-                    .child(sidebar::sidebar(&render_cx))
-                    .child(main),
+                // `ResizablePanelGroup` renders `size_full()`, so give it a
+                // bounded flex row to keep the rail footer (about/settings)
+                // above the status bar instead of overflowing the window.
+                div().flex_1().min_h(px(0.)).flex().child({
+                    let on_sidebar_resize = dispatch.clone();
+                    let mut group = h_resizable("sidebar-main-split")
+                        .with_state(&self.sidebar_split)
+                        .on_resize(move |state, _, cx| {
+                            let sizes = state.read(cx).sizes();
+                            if let (Some(dispatch), Some(first)) = (&on_sidebar_resize, sizes.first()) {
+                                let width = (f32::from(*first) - RAIL_WIDTH).round();
+                                if width.is_finite() && width >= SIDEBAR_MIN_WIDTH {
+                                    dispatch(Intent::SetSidebarWidth(clamp_sidebar_width(width)));
+                                }
+                            }
+                        });
+                    let first = RAIL_WIDTH + sidebar_width(&snap);
+                    group = group
+                        .child(resizable_panel()
+                            .size(px(first))
+                            .size_range(px(RAIL_WIDTH + SIDEBAR_MIN_WIDTH)..px(RAIL_WIDTH + SIDEBAR_MAX_WIDTH))
+                            .child(div().flex().size_full()
+                                .child(sidebar::rail(&render_cx))
+                                .child(sidebar::sidebar(&render_cx))))
+                        .child(resizable_panel().child(main));
+                    group
+                }),
             )
             .child(console(&render_cx))
             .child(protocols::protocol_dock(&render_cx))
@@ -2460,6 +2515,55 @@ mod visual_view_tests {
         };
         let _ = editor::request_editor(&cx);
         let _ = editor::variable_menu(&cx, &menu);
+    }
+
+    #[test]
+    fn long_response_and_history_panels_construct_with_scroll_and_wrap() {
+        let long_line = "LONGWORD".repeat(120);
+        let mut snap = rich_snapshot();
+        snap.response = Some(json!({
+            "status": 200, "statusText": "OK", "timeMs": 12, "size": 180000,
+            "bodyKind": "json", "body": format!("{{\"long\":\"{long_line}\",\"lines\":[{}]}}",
+                (0..400).map(|i| format!("\"line-{i:04}-{}\"", "x".repeat(180))).collect::<Vec<_>>().join(",")),
+            "rawRequest": format!("POST /long HTTP/1.1\r\nHost: api.test\r\nX-Long: {long_line}\r\n"),
+            "rawResponse": format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{long_line}\r\n"),
+            "headers": [{ "name": "set-cookie", "value": format!("sid={long_line}; Path=/; HttpOnly") }],
+            "tests": [{ "name": long_line, "ok": true, "message": long_line }],
+            "timings": { "totalMs": 12, "dnsMs": 1 },
+        }));
+        snap.history_detail = Some(json!({
+            "id": "h1", "name": long_line, "kind": "api", "url": format!("https://api.test/{long_line}"),
+            "status": 200, "timeMs": 12, "at": 1700000000000u64,
+            "response": { "body": format!("{long_line}\n{}", "y".repeat(4000)) },
+        }));
+        snap.find_query = "LONGWORD".into();
+        snap.modal_fields.insert("response.view".into(), "raw".into());
+        let inputs: HashMap<String, gpui_kit::Entity<InputState>> = HashMap::new();
+        let textareas: HashMap<String, gpui_kit::Entity<TextareaState>> = HashMap::new();
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            for tab in ResponseTab::ALL {
+                let cx = Cx {
+                    snap: &snap, mode, view: SideView::Apis, detail_tab: DetailTab::Debug,
+                    editor_tab: EditorTab::Params, response_tab: tab,
+                    show_console: false, stacked: false, dispatch: None,
+                    inputs: &inputs, textareas: &textareas, var_menu: None, context_menu: None,
+                    window_width: 1280., window_height: 820., split_h: None, split_v: None,
+                };
+                let _ = response::response_viewer(&cx);
+            }
+            for view in ["raw", "pretty", "tree"] {
+                snap.modal_fields.insert("response.view".into(), view.into());
+                let cx = Cx {
+                    snap: &snap, mode, view: SideView::Apis, detail_tab: DetailTab::History,
+                    editor_tab: EditorTab::Params, response_tab: ResponseTab::Body,
+                    show_console: false, stacked: false, dispatch: None,
+                    inputs: &inputs, textareas: &textareas, var_menu: None, context_menu: None,
+                    window_width: 1280., window_height: 820., split_h: None, split_v: None,
+                };
+                let _ = detail::detail_content(&cx);
+                let _ = side_pages::view_page(&cx);
+            }
+        }
     }
 
     #[test]

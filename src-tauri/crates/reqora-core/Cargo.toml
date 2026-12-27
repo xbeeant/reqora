@@ -1,6 +1,6 @@
 [package]
 name = "reqora-core"
-version = "0.0.1"
+version = "0.0.4"
 edition = "2024"
 license = "MIT"
 description = "Reqora request engine: the Tauri-free HTTP sending chain shared by the desktop app, the CLI and the MCP server."
