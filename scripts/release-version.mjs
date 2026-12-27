@@ -102,6 +102,12 @@ const VERSION_TARGETS = [
       replaceOnce(src, `version = "${oldV}"`, `version = "${newV}"`, "reqora-send/Cargo.toml"),
   },
   {
+    file: "src-tauri/crates/reqora-gpui/Cargo.toml",
+    expect: (v) => `version = "${v}"`,
+    replace: (src, oldV, newV) =>
+      replaceOnce(src, `version = "${oldV}"`, `version = "${newV}"`, "reqora-gpui/Cargo.toml"),
+  },
+  {
     file: "server/build.gradle.kts",
     expect: (v) => `version = "${v}"`,
     replace: (src, oldV, newV) =>
@@ -134,10 +140,10 @@ function replaceOnce(source, from, to, label) {
   return source.slice(0, first) + to + source.slice(first + from.length);
 }
 
-/** Cargo.lock 里只改 workspace 三个包自己的 version，不动第三方依赖。 */
+/** Cargo.lock 里只改 workspace 四个包自己的 version，不动第三方依赖。 */
 function replaceWorkspaceLock(source, oldV, newV) {
   let result = source;
-  for (const name of ["reqora", "reqora-core", "reqora-send"]) {
+  for (const name of ["reqora", "reqora-core", "reqora-send", "reqora-gpui"]) {
     const anchor = `name = "${name}"\nversion = "${oldV}"`;
     const replacement = `name = "${name}"\nversion = "${newV}"`;
     result = replaceOnce(result, anchor, replacement, `Cargo.lock (${name})`);

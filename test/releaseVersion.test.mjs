@@ -97,15 +97,20 @@ test("applyVersion 把新版本写回全部权威来源", () => {
       readAt(tmp, "src-tauri/crates/reqora-send/Cargo.toml"),
       new RegExp(`^version = "${target}"`, "m"),
     );
+    assert.match(
+      readAt(tmp, "src-tauri/crates/reqora-gpui/Cargo.toml"),
+      new RegExp(`^version = "${target}"`, "m"),
+    );
     assert.match(readAt(tmp, "server/build.gradle.kts"), new RegExp(`^version = "${target}"`, "m"));
     assert.match(readAt(tmp, "bin/mcpServer.mjs"), new RegExp(`version: "${target}"`));
 
-    // Cargo.lock 只改 workspace 三个包，第三方依赖版本不动。
+    // Cargo.lock 只改 workspace 四个包，第三方依赖版本不动。
     const lock = readAt(tmp, "src-tauri/Cargo.lock");
-    for (const name of ["reqora", "reqora-core", "reqora-send"]) {
+    for (const name of ["reqora", "reqora-core", "reqora-send", "reqora-gpui"]) {
       assert.match(lock, new RegExp(`name = "${name}"\\nversion = "${target}"`));
     }
     assert.doesNotMatch(lock, new RegExp(`name = "reqora-core"\\nversion = "${before}"`));
+    assert.doesNotMatch(lock, new RegExp(`name = "reqora-gpui"\\nversion = "${before}"`));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

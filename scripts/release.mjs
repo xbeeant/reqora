@@ -83,6 +83,7 @@ if (has("--help")) {
   --no-sync-public-key                  不改写内置验签公钥常量
   --no-keygen                           私钥缺失时不自动生成
   --allow-unsigned                      仅配合 --no-keygen 时允许无签名发布
+  --gpui                                同时打包 GPUI 原生桌面版（dmg / zip）
   --help                                显示本帮助`);
   process.exit(0);
 }
@@ -242,6 +243,16 @@ if (!skipTauri) {
 // ---- 5. 收集安装包并打可发布 zip --------------------------------------------
 
 const outDir = path.join(root, "dist-release", version);
+
+// ---- 5b. GPUI 原生桌面版（可选，--gpui）------------------------------------
+// 与 Tauri 壳独立：直接构建 reqora-gpui 二进制并封装为 dmg / zip。
+// 默认不启用，避免拖慢现有 Tauri 发版；CI 的 GPUI 步骤始终调用打包脚本。
+if (has("--gpui")) {
+  run("GPUI 原生桌面版打包", "node", [
+    "scripts/build-gpui-release.mjs",
+    "--out-dir", path.join(outDir, "gpui"),
+  ]);
+}
 rmSync(outDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 mkdirSync(outDir, { recursive: true });
 

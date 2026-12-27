@@ -111,6 +111,18 @@ cargo build -p reqora-gpui --release  # release：产物 src-tauri/target/releas
 src-tauri/target/debug/reqora-gpui    # 或在 src-tauri/ 下 ./target/debug/reqora-gpui
 ```
 
+Release 打包（`cargo build --release -p reqora-gpui` 后封装为可分发安装包，产物默认落在 `dist-gpui/`）：
+
+```bash
+cd src-tauri && cargo build --release -p reqora-gpui --offline && cd ..
+node scripts/build-gpui-release.mjs --skip-build     # macOS: Reqora-GPUI-<version>-<arch>.dmg 与 .zip
+                                                      # Windows/Linux: Reqora-GPUI-<version>-x64.zip / reqora-gpui-<version>-<arch>.zip
+# 或一步完成（构建 + 打包）：node scripts/build-gpui-release.mjs
+# 一键发布时同时产出 GPUI 包：node scripts/release.mjs --gpui
+```
+
+macOS 的 `.app` 与 DMG 由系统自带 `hdiutil` 生成，无需 `create-dmg` / `appdmg`；若已配置 `APPLE_SIGNING_IDENTITY` 会调用 `codesign`，否则与 Tauri 版一样产出**未签名、未公证**的安装包（首次打开需按上方「签名提示」放行）。若先执行 `node scripts/stage-bundle-assets.mjs --strict`，MCP / skills / `reqora-send` sidecar 会一并打进安装包的 `Contents/Resources/bundle-assets/`（zip 包在 `resources/`；GPUI 版解包后需自行放到 `~/.reqora/` 才能被当前引擎读取）。GPUI 版暂不接入 Tauri 的 Windows-only `update.json` 自更新链路，只支持版本检查。
+
 常用门禁命令：
 
 ```bash

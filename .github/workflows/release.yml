@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify-version:
-    name: Verify tag matches the three version files
+    name: Verify tag matches all version sources
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -31,12 +31,20 @@ jobs:
             const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
             const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
-            const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)[1];
-            const versions = { tag, "package.json": pkg, "tauri.conf.json": conf, "Cargo.toml": cargo };
+            const cargo = (file) => fs.readFileSync(file, "utf8").match(/^version\s*=\s*"([^"]+)"/m)[1];
+            const versions = {
+              tag,
+              "package.json": pkg,
+              "tauri.conf.json": conf,
+              "src-tauri/Cargo.toml": cargo("src-tauri/Cargo.toml"),
+              "reqora-core/Cargo.toml": cargo("src-tauri/crates/reqora-core/Cargo.toml"),
+              "reqora-send/Cargo.toml": cargo("src-tauri/crates/reqora-send/Cargo.toml"),
+              "reqora-gpui/Cargo.toml": cargo("src-tauri/crates/reqora-gpui/Cargo.toml"),
+            };
             console.log(versions);
             const values = Object.values(versions);
             if (!values.every(v => v === tag)) {
-              console.error("::error::Version mismatch. Update all four values before tagging.");
+              console.error(`::error::Version mismatch. Update all ${Object.keys(versions).length} values (including GPUI crate) before tagging.`);
               process.exit(1);
             }
           '
@@ -187,6 +195,48 @@ jobs:
             src-tauri/target/**/bundle/deb/*.deb
             src-tauri/target/**/bundle/appimage/*.AppImage
             src-tauri/target/**/bundle/rpm/*.rpm
+
+      - name: Stage bundle assets for GPUI
+        shell: bash
+        run: |
+          node scripts/build-mcp.mjs --check
+          node scripts/build-engine.mjs --check
+          node scripts/stage-bundle-assets.mjs --strict
+
+      - name: Build GPUI release package (macOS universal)
+        if: matrix.label == 'macos'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          cd src-tauri
+          cargo build --release -p reqora-gpui --target aarch64-apple-darwin
+          cargo build --release -p reqora-gpui --target x86_64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create \
+            target/aarch64-apple-darwin/release/reqora-gpui \
+            target/x86_64-apple-darwin/release/reqora-gpui \
+            -output target/universal-apple-darwin/release/reqora-gpui
+          cd ..
+          node scripts/build-gpui-release.mjs --skip-build --arch universal --out-dir dist-gpui
+
+      - name: Build GPUI release package (Windows)
+        if: matrix.label == 'windows'
+        shell: bash
+        run: node scripts/build-gpui-release.mjs --arch x64 --out-dir dist-gpui
+
+      - name: Build GPUI release package (Linux)
+        if: matrix.label == 'linux'
+        shell: bash
+        run: node scripts/build-gpui-release.mjs --arch x86_64 --out-dir dist-gpui
+
+      - name: Upload GPUI package
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpui-${{ matrix.label }}
+          if-no-files-found: error
+          path: dist-gpui/*
 
   release:
     name: Publish GitHub release

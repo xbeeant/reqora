@@ -45,5 +45,10 @@ dist-engine/
 dist-update
 .env.production
 dist-release
+dist-gpui
+src-tauri/bundle-assets/bin/
+src-tauri/bundle-assets/manifest.json
+src-tauri/bundle-assets/mcp/
+src-tauri/bundle-assets/skills/
 .cli-test*
 outputs
