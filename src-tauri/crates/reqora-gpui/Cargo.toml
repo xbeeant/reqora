@@ -1,0 +1,28 @@
+[package]
+name = "reqora-gpui"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+gpui-kit = "=1.0.0"
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqora-core = { path = "../reqora-core" }
+reqwest = { workspace = true }
+open = "5"
+tokio = { workspace = true }
+smol = "2"
+regex = "1"
+rfd = "0.15"
+base64 = { workspace = true }
+ring = { workspace = true }
+reqora = { path = "../.." }
+tauri = { version = "2", features = [] }
+
+[dev-dependencies]
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = { workspace = true }
+
+[lints]
+workspace = true

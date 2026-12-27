@@ -13,7 +13,12 @@ use reqora_core::error::AppError;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Hard deadline for any single git subprocess. A remote that hangs on DNS,
+/// credentials or a stalled connection must never wedge a sync forever.
+pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Per-file cap. Git sync files are deterministic YAML; anything larger is a
 /// corrupt/hand-crafted file and must not be pulled into the WebView at once.
@@ -135,12 +140,108 @@ pub fn write_files(dir: &str, files: &BTreeMap<String, String>) -> Result<Vec<St
 }
 
 fn git(root: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    Command::new("git")
+    git_with_timeout(root, args, DEFAULT_GIT_TIMEOUT)
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+const SIGKILL: i32 = 9;
+
+/// Kill git and every helper it spawned (ssh/https credential children share
+/// the process group created by `process_group(0)`).
+fn kill_process_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        if pid > 0 {
+            // SAFETY: `kill` is a plain libc call; the negative pid selects the
+            // process group we created for this child, never our own group.
+            unsafe {
+                kill(-pid, SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run git with a hard deadline. The child gets its own process group so a
+/// timeout kills git and any ssh/https helper it spawned; output is drained on
+/// helper threads so a chatty child cannot fill its pipe and deadlock, and the
+/// deadline is checked before polling so even a zero timeout terminates
+/// deterministically.
+fn git_with_timeout(
+    root: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    let mut command = Command::new("git");
+    command
         .current_dir(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        if Instant::now() >= deadline {
+            kill_process_tree(&mut child);
+            // Reader threads exit once the group's pipes close; never join
+            // them here so a stray grandchild cannot block the deadline.
+            drop(out_reader);
+            drop(err_reader);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "git {} 超时（{} 秒），已终止子进程",
+                    args.first().copied().unwrap_or("command"),
+                    timeout.as_secs()
+                ),
+            ));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_reader.join().unwrap_or_default();
+                let stderr = err_reader.join().unwrap_or_default();
+                return Ok(std::process::Output { status, stdout, stderr });
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(error) => {
+                kill_process_tree(&mut child);
+                drop(out_reader);
+                drop(err_reader);
+                return Err(error);
+            }
+        }
+    }
 }
 
 fn text_of(output: &std::process::Output) -> (String, String) {
@@ -160,7 +261,11 @@ fn result(action: &str, output: &std::process::Output) -> GitSyncActionResult {
 }
 
 fn inside_repo(root: &Path) -> Result<bool, AppError> {
-    let output = git(root, &["rev-parse", "--is-inside-work-tree"])
+    inside_repo_with_timeout(root, DEFAULT_GIT_TIMEOUT)
+}
+
+fn inside_repo_with_timeout(root: &Path, timeout: Duration) -> Result<bool, AppError> {
+    let output = git_with_timeout(root, &["rev-parse", "--is-inside-work-tree"], timeout)
         .map_err(|error| AppError::Internal(error.to_string()))?;
     Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true")
 }
@@ -203,13 +308,24 @@ pub fn status(dir: &str) -> Result<GitSyncStatus, AppError> {
 
 /// Run one explicitly whitelisted git action. Never builds a shell command.
 pub fn run(dir: &str, action: &str, message: Option<&str>) -> Result<GitSyncActionResult, AppError> {
+    run_with_timeout(dir, action, message, DEFAULT_GIT_TIMEOUT)
+}
+
+/// Same as [`run`], with an explicit per-subprocess deadline. Tests use a
+/// short timeout to exercise the kill-and-report path deterministically.
+pub fn run_with_timeout(
+    dir: &str,
+    action: &str,
+    message: Option<&str>,
+    timeout: Duration,
+) -> Result<GitSyncActionResult, AppError> {
     let root = dir_path(dir)?;
     if !root.is_dir() {
         return Err(AppError::Storage("Git 同步目录不存在".into()));
     }
     match action {
         "init" => {
-            if inside_repo(&root)? {
+            if inside_repo_with_timeout(&root, timeout)? {
                 return Ok(GitSyncActionResult {
                     ok: true,
                     action: action.into(),
@@ -218,28 +334,28 @@ pub fn run(dir: &str, action: &str, message: Option<&str>) -> Result<GitSyncActi
                     code: 0,
                 });
             }
-            let output = git(&root, &["init"])
+            let output = git_with_timeout(&root, &["init"], timeout)
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             Ok(result(action, &output))
         }
         "pull" => {
-            if !inside_repo(&root)? {
+            if !inside_repo_with_timeout(&root, timeout)? {
                 return Err(AppError::InvalidInput("当前目录不是 Git 仓库，无法拉取".into()));
             }
-            let output = git(&root, &["pull", "--ff-only"])
+            let output = git_with_timeout(&root, &["pull", "--ff-only"], timeout)
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             Ok(result(action, &output))
         }
         "push" => {
-            if !inside_repo(&root)? {
+            if !inside_repo_with_timeout(&root, timeout)? {
                 return Err(AppError::InvalidInput("当前目录不是 Git 仓库，无法推送".into()));
             }
-            let output = git(&root, &["push"])
+            let output = git_with_timeout(&root, &["push"], timeout)
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             Ok(result(action, &output))
         }
         "commit" => {
-            if !inside_repo(&root)? {
+            if !inside_repo_with_timeout(&root, timeout)? {
                 return Err(AppError::InvalidInput("当前目录不是 Git 仓库，无法提交".into()));
             }
             // Only ever stage Reqora's own files: never `git add -A` in a
@@ -258,12 +374,12 @@ pub fn run(dir: &str, action: &str, message: Option<&str>) -> Result<GitSyncActi
             }
             let mut add = vec!["add", "--"];
             add.extend(names.iter().map(String::as_str));
-            let staged = git(&root, &add)
+            let staged = git_with_timeout(&root, &add, timeout)
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             if !staged.status.success() {
                 return Ok(result(action, &staged));
             }
-            let quiet = git(&root, &["diff", "--cached", "--quiet"])
+            let quiet = git_with_timeout(&root, &["diff", "--cached", "--quiet"], timeout)
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             if quiet.status.success() {
                 return Ok(GitSyncActionResult {
@@ -279,7 +395,7 @@ pub fn run(dir: &str, action: &str, message: Option<&str>) -> Result<GitSyncActi
                 .filter(|value| !value.is_empty())
                 .unwrap_or("chore(reqora): sync workspace");
             // A commit message is passed as a separate argument, never as shell.
-            let output = git(&root, &["commit", "-m", text])
+            let output = git_with_timeout(&root, &["commit", "-m", text], timeout)
                 .map_err(|error| AppError::Internal(error.to_string()))?;
             Ok(result(action, &output))
         }

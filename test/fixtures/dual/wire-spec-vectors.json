@@ -1,0 +1,475 @@
+{
+  "description": "TS (src/lib/wireSpec.ts::toWireSpec) 与 Rust (reqora-gpui::engine::spec_from_draft) 的共享 golden vectors。双端读取同一文件断言相同 RequestSpec，确保 GPUI 不出现第三套 wire 构造语义。",
+  "cases": [
+    {
+      "name": "http: env/path variables, query rows, apiKey auth, settings override and httpVersion",
+      "draft": {
+        "id": "r-http-1",
+        "name": "Fetch user",
+        "method": "PATCH",
+        "url": "https://api.example.test/users/:id/posts/{postId}?q={{q}}&keep={{unknown}}",
+        "pathVariables": [
+          {
+            "id": "pv1",
+            "key": "id",
+            "value": "42",
+            "enabled": true
+          },
+          {
+            "id": "pv2",
+            "key": "postId",
+            "value": "p7",
+            "enabled": true
+          },
+          {
+            "id": "pv3",
+            "key": "ignored",
+            "value": "nope",
+            "enabled": false
+          }
+        ],
+        "headers": [
+          {
+            "id": "h1",
+            "key": "X-Env",
+            "value": "{{env}}",
+            "enabled": true
+          },
+          {
+            "id": "h2",
+            "key": "X-Off",
+            "value": "off",
+            "enabled": false
+          }
+        ],
+        "query": [
+          {
+            "id": "q1",
+            "key": "page",
+            "value": "2",
+            "enabled": true
+          }
+        ],
+        "body": {
+          "type": "formUrlEncoded",
+          "items": [
+            {
+              "id": "b1",
+              "key": "field",
+              "value": "one two",
+              "enabled": true
+            },
+            {
+              "id": "b2",
+              "key": "off",
+              "value": "x",
+              "enabled": false
+            }
+          ]
+        },
+        "auth": {
+          "type": "apiKey",
+          "key": "X-API-Key",
+          "value": "{{token}}",
+          "location": "header"
+        },
+        "httpVersion": "http3"
+      },
+      "variables": {
+        "q": "1",
+        "env": "prod",
+        "token": "abc",
+        "unknown": "should-not-conflict"
+      },
+      "settings": {
+        "timeoutSecs": 45,
+        "followRedirects": false,
+        "verifyTls": false,
+        "manageCookies": false,
+        "proxyUrl": "  http://127.0.0.1:7890  ",
+        "httpVersion": "http1"
+      },
+      "expected": {
+        "id": "r-http-1",
+        "name": "Fetch user",
+        "method": "PATCH",
+        "url": "https://api.example.test/users/42/posts/p7?q={{q}}&keep={{unknown}}",
+        "headers": [
+          {
+            "id": "h1",
+            "key": "X-Env",
+            "value": "{{env}}",
+            "enabled": true
+          },
+          {
+            "id": "h2",
+            "key": "X-Off",
+            "value": "off",
+            "enabled": false
+          }
+        ],
+        "query": [
+          {
+            "id": "q1",
+            "key": "page",
+            "value": "2",
+            "enabled": true
+          }
+        ],
+        "body": {
+          "type": "formUrlEncoded",
+          "items": [
+            {
+              "id": "b1",
+              "key": "field",
+              "value": "one two",
+              "enabled": true
+            },
+            {
+              "id": "b2",
+              "key": "off",
+              "value": "x",
+              "enabled": false
+            }
+          ]
+        },
+        "auth": {
+          "type": "apiKey",
+          "key": "X-API-Key",
+          "value": "{{token}}",
+          "location": "header"
+        },
+        "variables": {
+          "q": "1",
+          "env": "prod",
+          "token": "abc",
+          "unknown": "should-not-conflict"
+        },
+        "timeoutSecs": 45,
+        "followRedirects": false,
+        "verifyTls": false,
+        "proxyUrl": "http://127.0.0.1:7890",
+        "useCookies": false,
+        "httpVersion": "http3"
+      }
+    },
+    {
+      "name": "soap 1.1: wsse insertion, envelope rebuild, blank SOAPAction header filled",
+      "draft": {
+        "id": "r-soap-1",
+        "name": "GetUser",
+        "protocol": "soap",
+        "method": "GET",
+        "url": "https://soap.example.test/svc",
+        "headers": [
+          {
+            "id": "h1",
+            "key": "soapaction",
+            "value": "  ",
+            "enabled": false
+          },
+          {
+            "id": "h2",
+            "key": "X-Keep",
+            "value": "1",
+            "enabled": true
+          }
+        ],
+        "query": [],
+        "body": {
+          "type": "none"
+        },
+        "auth": {
+          "type": "none"
+        },
+        "soap": {
+          "version": "1.1",
+          "operation": "GetUser",
+          "namespace": "urn:test",
+          "soapAction": "urn:GetUser",
+          "envelope": "<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Body>\n    <GetUser>\n      <id>7</id>\n    </GetUser>\n  </soap:Body>\n</soap:Envelope>",
+          "wsSecurity": true,
+          "username": "alice&bob",
+          "password": "<secret>"
+        }
+      },
+      "variables": {},
+      "settings": {
+        "timeoutSecs": 30,
+        "followRedirects": true,
+        "verifyTls": true,
+        "manageCookies": true,
+        "httpVersion": "auto"
+      },
+      "expected": {
+        "id": "r-soap-1",
+        "name": "GetUser",
+        "method": "POST",
+        "url": "https://soap.example.test/svc",
+        "headers": [
+          {
+            "id": "h1",
+            "key": "soapaction",
+            "value": "urn:GetUser",
+            "enabled": true
+          },
+          {
+            "id": "h2",
+            "key": "X-Keep",
+            "value": "1",
+            "enabled": true
+          }
+        ],
+        "query": [],
+        "body": {
+          "type": "raw",
+          "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<soap:Envelope xmlns:soap=\"http://schemas.xmlsoap.org/soap/envelope/\">\n  <soap:Header>\n    <wsse:Security xmlns:wsse=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd\" xmlns:wsu=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd\"><wsse:UsernameToken><wsse:Username>alice&amp;bob</wsse:Username><wsse:Password Type=\"http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText\">&lt;secret&gt;</wsse:Password></wsse:UsernameToken></wsse:Security>\n  </soap:Header>\n  <soap:Body>\n    \n        <GetUser>\n          <id>7</id>\n        </GetUser>\n      \n  </soap:Body>\n</soap:Envelope>",
+          "contentType": "text/xml; charset=utf-8"
+        },
+        "auth": {
+          "type": "none"
+        },
+        "variables": {},
+        "timeoutSecs": 30,
+        "followRedirects": true,
+        "verifyTls": true,
+        "useCookies": true,
+        "httpVersion": "auto"
+      }
+    },
+    {
+      "name": "soap 1.2: empty envelope generated, Content-Type action header overwrites existing",
+      "draft": {
+        "id": "r-soap-2",
+        "name": "Ping",
+        "protocol": "http",
+        "method": "GET",
+        "url": "https://soap.example.test/svc",
+        "headers": [
+          {
+            "id": "h1",
+            "key": "content-type",
+            "value": "text/plain",
+            "enabled": false
+          }
+        ],
+        "query": [],
+        "body": {
+          "type": "none"
+        },
+        "auth": {
+          "type": "none"
+        },
+        "soap": {
+          "version": "1.2",
+          "operation": "Ping",
+          "namespace": "urn:p",
+          "soapAction": "urn:ping",
+          "envelope": ""
+        }
+      },
+      "variables": {},
+      "settings": {
+        "timeoutSecs": 10,
+        "followRedirects": false,
+        "verifyTls": true,
+        "manageCookies": false,
+        "proxyUrl": "   ",
+        "httpVersion": "http2"
+      },
+      "expected": {
+        "id": "r-soap-2",
+        "name": "Ping",
+        "method": "POST",
+        "url": "https://soap.example.test/svc",
+        "headers": [
+          {
+            "id": "h1",
+            "key": "content-type",
+            "value": "application/soap+xml; charset=utf-8; action=\"urn:ping\"",
+            "enabled": true
+          }
+        ],
+        "query": [],
+        "body": {
+          "type": "raw",
+          "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<soap:Envelope xmlns:soap=\"http://www.w3.org/2003/05/soap-envelope\">\n  <soap:Body>\n    <Ping xmlns=\"urn:p\"/>\n  </soap:Body>\n</soap:Envelope>",
+          "contentType": "application/soap+xml; charset=utf-8"
+        },
+        "auth": {
+          "type": "none"
+        },
+        "variables": {},
+        "timeoutSecs": 10,
+        "followRedirects": false,
+        "verifyTls": true,
+        "useCookies": false,
+        "httpVersion": "http2"
+      }
+    },
+    {
+      "name": "formData body with file part, inherit auth resolved to none, default settings",
+      "draft": {
+        "id": "r-form-1",
+        "name": "Upload",
+        "method": "POST",
+        "url": "https://upload.example.test/files/:bucket",
+        "pathVariables": [
+          {
+            "id": "pv1",
+            "key": "bucket",
+            "value": "docs",
+            "enabled": true
+          }
+        ],
+        "headers": [],
+        "query": [],
+        "body": {
+          "type": "formData",
+          "items": [
+            {
+              "id": "f1",
+              "key": "note",
+              "value": "hello",
+              "enabled": true
+            },
+            {
+              "id": "f2",
+              "key": "file",
+              "value": "aGk=",
+              "enabled": true,
+              "file": true,
+              "fileName": "hi.txt",
+              "contentType": "text/plain"
+            }
+          ]
+        },
+        "auth": {
+          "type": "inherit"
+        }
+      },
+      "variables": {
+        "env": "dev"
+      },
+      "settings": {},
+      "expected": {
+        "id": "r-form-1",
+        "name": "Upload",
+        "method": "POST",
+        "url": "https://upload.example.test/files/docs",
+        "headers": [],
+        "query": [],
+        "body": {
+          "type": "formData",
+          "items": [
+            {
+              "id": "f1",
+              "key": "note",
+              "value": "hello",
+              "enabled": true
+            },
+            {
+              "id": "f2",
+              "key": "file",
+              "value": "aGk=",
+              "enabled": true,
+              "file": true,
+              "fileName": "hi.txt",
+              "contentType": "text/plain"
+            }
+          ]
+        },
+        "auth": {
+          "type": "none"
+        },
+        "variables": {
+          "env": "dev"
+        },
+        "useCookies": true,
+        "httpVersion": "auto"
+      }
+    },
+    {
+      "name": "http: graphql body, basic auth, env variable coercion, path placeholders kept when unset",
+      "draft": {
+        "id": "r-gql-1",
+        "name": "Query",
+        "method": "POST",
+        "url": "https://gql.example.test/:tenant/graphql",
+        "pathVariables": [
+          {
+            "id": "pv1",
+            "key": "tenant",
+            "value": "acme",
+            "enabled": true
+          }
+        ],
+        "headers": [
+          {
+            "id": "h1",
+            "key": "Authorization",
+            "value": "Basic {{cred}}",
+            "enabled": true
+          }
+        ],
+        "query": [],
+        "body": {
+          "type": "graphql",
+          "query": "query($id: ID!) { user(id: $id) { name } }",
+          "variables": "{\"id\":\"1\"}"
+        },
+        "auth": {
+          "type": "basic",
+          "username": "u",
+          "password": "p"
+        }
+      },
+      "variables": {
+        "cred": "base64",
+        "env": "x"
+      },
+      "settings": {
+        "timeoutSecs": 300,
+        "followRedirects": true,
+        "verifyTls": false,
+        "manageCookies": true,
+        "proxyUrl": "",
+        "httpVersion": "http3"
+      },
+      "expected": {
+        "id": "r-gql-1",
+        "name": "Query",
+        "method": "POST",
+        "url": "https://gql.example.test/acme/graphql",
+        "headers": [
+          {
+            "id": "h1",
+            "key": "Authorization",
+            "value": "Basic {{cred}}",
+            "enabled": true
+          }
+        ],
+        "query": [],
+        "body": {
+          "type": "graphql",
+          "query": "query($id: ID!) { user(id: $id) { name } }",
+          "variables": "{\"id\":\"1\"}"
+        },
+        "auth": {
+          "type": "basic",
+          "username": "u",
+          "password": "p"
+        },
+        "variables": {
+          "cred": "base64",
+          "env": "x"
+        },
+        "timeoutSecs": 300,
+        "followRedirects": true,
+        "verifyTls": false,
+        "useCookies": true,
+        "httpVersion": "http3"
+      }
+    }
+  ]
+}

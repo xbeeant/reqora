@@ -57,11 +57,49 @@ pub struct McpTool {
     pub input_schema: Value,
 }
 
+/// One resource advertised by the server (`resources/list`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResource {
+    pub uri: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+/// One prompt argument advertised by the server (`prompts/list`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPromptArgument {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+}
+
+/// One prompt template advertised by the server (`prompts/list`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPrompt {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<McpPromptArgument>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpConnectResult {
     pub server_info: String,
     pub tools: Vec<McpTool>,
+    /// `resources/list` result; empty when the server does not support it.
+    pub resources: Vec<McpResource>,
+    /// `prompts/list` result; empty when the server does not support it.
+    pub prompts: Vec<McpPrompt>,
 }
 
 /// One content block of a tool result (text blocks carry their text; other
@@ -381,7 +419,9 @@ fn decode_call_result(result: &Value) -> McpCallOutcome {
 }
 
 /// Run the standard handshake over any transport:
-/// initialize → notifications/initialized → tools/list.
+/// initialize → notifications/initialized → tools/list, then best-effort
+/// resources/list and prompts/list (a server without those capabilities
+/// answers with a JSON-RPC error, which leaves the catalog empty).
 async fn handshake(client: &mut McpClient) -> Result<McpConnectResult, String> {
     let init = client
         .request(
@@ -419,7 +459,78 @@ async fn handshake(client: &mut McpClient) -> Result<McpConnectResult, String> {
             });
         }
     }
-    Ok(McpConnectResult { server_info, tools })
+    let resources = client
+        .request("resources/list", json!({"limit": 200}), CONNECT_TIMEOUT)
+        .await
+        .ok()
+        .and_then(|reply| parse_resources(&reply))
+        .unwrap_or_default();
+    let prompts = client
+        .request("prompts/list", json!({"limit": 200}), CONNECT_TIMEOUT)
+        .await
+        .ok()
+        .and_then(|reply| parse_prompts(&reply))
+        .unwrap_or_default();
+    Ok(McpConnectResult { server_info, tools, resources, prompts })
+}
+
+fn parse_resources(reply: &Value) -> Option<Vec<McpResource>> {
+    let entries = reply.get("resources")?.as_array()?;
+    let mut resources = Vec::new();
+    for entry in entries {
+        let Some(uri) = entry.get("uri").and_then(Value::as_str) else {
+            continue;
+        };
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(uri)
+            .to_string();
+        resources.push(McpResource {
+            uri: uri.to_string(),
+            name,
+            description: entry.get("description").and_then(Value::as_str).map(str::to_string),
+            mime_type: entry
+                .get("mimeType")
+                .or_else(|| entry.get("mime_type"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    Some(resources)
+}
+
+fn parse_prompts(reply: &Value) -> Option<Vec<McpPrompt>> {
+    let entries = reply.get("prompts")?.as_array()?;
+    let mut prompts = Vec::new();
+    for entry in entries {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let arguments = entry
+            .get("arguments")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|arg| {
+                        let name = arg.get("name").and_then(Value::as_str)?;
+                        Some(McpPromptArgument {
+                            name: name.to_string(),
+                            description: arg.get("description").and_then(Value::as_str).map(str::to_string),
+                            required: arg.get("required").and_then(Value::as_bool).unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        prompts.push(McpPrompt {
+            name: name.to_string(),
+            description: entry.get("description").and_then(Value::as_str).map(str::to_string),
+            arguments,
+        });
+    }
+    Some(prompts)
 }
 
 /// Live connections keyed by user-chosen server name.
@@ -573,6 +684,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_resource_and_prompt_catalogs_defensively() {
+        assert!(parse_resources(&json!({})).is_none());
+        let resources = parse_resources(&json!({"resources": [{"name": "missing-uri"}, {"uri": "file:///a", "mime_type": "text/plain"}]}))
+            .expect("resources catalog");
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0].name, "file:///a");
+        assert_eq!(resources[0].mime_type.as_deref(), Some("text/plain"));
+
+        assert!(parse_prompts(&json!({"prompts": "not-an-array"})).is_none());
+        let prompts = parse_prompts(&json!({"prompts": [
+            {"description": "missing-name"},
+            {"name": "p", "arguments": [{"description": "no-name"}, {"name": "arg", "required": true}]}
+        ]})).expect("prompts catalog");
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].arguments.len(), 1);
+        assert_eq!(prompts[0].arguments[0].name, "arg");
+        assert!(prompts[0].arguments[0].required);
+    }
+
+    #[test]
     fn server_config_survives_camel_case_roundtrip() {
         let config: McpServerConfig = serde_json::from_str(
             r#"{"name":"n","transport":"http","url":"http://x/mcp","args":["a"],"env":{"K":"V"},"headers":{"H":"h"}}"#,
@@ -599,6 +730,14 @@ mod tests {
                 else if (msg.method === "tools/list")
                     result = { tools: [{ name: "echo", description: "Echo back",
                         inputSchema: { type: "object", properties: { text: { type: "string" } } } }] };
+                else if (msg.method === "resources/list")
+                    result = { resources: [
+                        { uri: "file:///readme.md", name: "readme", description: "Readme", mimeType: "text/markdown" },
+                        { uri: "file:///plain.txt" }
+                    ] };
+                else if (msg.method === "prompts/list")
+                    result = { prompts: [{ name: "summarize", description: "Summarize text",
+                        arguments: [{ name: "text", description: "Text to summarize", required: true }, { name: "style" }] }] };
                 else if (msg.method === "tools/call")
                     result = { content: [{ type: "text", text: "pong:" + JSON.stringify(msg.params.arguments) }], isError: false };
                 process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\n");
@@ -616,6 +755,16 @@ mod tests {
         assert_eq!(connected.server_info, "fake-mcp");
         assert_eq!(connected.tools.len(), 1);
         assert_eq!(connected.tools[0].name, "echo");
+        assert_eq!(connected.resources.len(), 2);
+        assert_eq!(connected.resources[0].uri, "file:///readme.md");
+        assert_eq!(connected.resources[0].mime_type.as_deref(), Some("text/markdown"));
+        assert_eq!(connected.resources[1].name, "file:///plain.txt");
+        assert_eq!(connected.prompts.len(), 1);
+        assert_eq!(connected.prompts[0].name, "summarize");
+        assert_eq!(connected.prompts[0].arguments.len(), 2);
+        assert!(connected.prompts[0].arguments[0].required);
+        assert_eq!(connected.prompts[0].arguments[0].description.as_deref(), Some("Text to summarize"));
+        assert!(!connected.prompts[0].arguments[1].required);
 
         let outcome = manager
             .call("fake", "echo", json!({"text": "hi"}))
