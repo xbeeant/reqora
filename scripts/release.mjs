@@ -243,18 +243,20 @@ if (!skipTauri) {
 // ---- 5. 收集安装包并打可发布 zip --------------------------------------------
 
 const outDir = path.join(root, "dist-release", version);
+rmSync(outDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+mkdirSync(outDir, { recursive: true });
 
 // ---- 5b. GPUI 原生桌面版（可选，--gpui）------------------------------------
 // 与 Tauri 壳独立：直接构建 reqora-gpui 二进制并封装为 dmg / zip。
+// 必须晚于 outDir 的清理与重建，否则刚生成的安装包会被立刻删掉。
 // 默认不启用，避免拖慢现有 Tauri 发版；CI 的 GPUI 步骤始终调用打包脚本。
+const gpuiOutDir = path.join(outDir, "gpui");
 if (has("--gpui")) {
   run("GPUI 原生桌面版打包", "node", [
     "scripts/build-gpui-release.mjs",
-    "--out-dir", path.join(outDir, "gpui"),
+    "--out-dir", gpuiOutDir,
   ]);
 }
-rmSync(outDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
-mkdirSync(outDir, { recursive: true });
 
 const INSTALLER_DIRS = [
   ["nsis", ".exe"],
@@ -359,6 +361,7 @@ const zipInputs = [...installers];
 if (existsSync(path.join(outDir, "reqora-mcp.mjs"))) zipInputs.push(path.join(outDir, "reqora-mcp.mjs"));
 if (existsSync(path.join(outDir, engineExe))) zipInputs.push(path.join(outDir, engineExe));
 if (existsSync(skillsOut)) zipInputs.push(skillsOut);
+if (existsSync(gpuiOutDir)) zipInputs.push(gpuiOutDir);
 if (existsSync(zippedUpdate)) zipInputs.push(zippedUpdate);
 
 const parentArg = path.dirname(zipPath);
@@ -384,7 +387,7 @@ ${installers.map((file) => `    - ${path.basename(file)}  (${sizeOf(file)})`).jo
   发布 zip   : ${zipPath}  (${sizeOf(zipPath)})
   MCP 单文件 : ${path.join(root, "dist-mcp", "mcp.mjs")}（已复制为 ${path.join(outDir, "reqora-mcp.mjs")}）
   Skills     : ${skillsOut}（已随 zip 与桌面安装包分发）
-  内置资源   : ${path.join(root, "src-tauri", "bundle-assets")}（首次启动写入 ~/.reqora/{mcp,skills,bin}）
+${has("--gpui") ? `  GPUI 安装包 : ${gpuiOutDir}（已随发布 zip 分发）\n` : ""}  内置资源   : ${path.join(root, "src-tauri", "bundle-assets")}（首次启动写入 ~/.reqora/{mcp,skills,bin}）
 ${updateJsonPath
     ? `  更新包     : ${path.join(distUpdate, `reqora-${version}-x64-update.zip`)}\n  更新清单   : ${updateJsonPath}（Ed25519 已签名并自检通过）`
     : "  更新清单   : 未签名（见上方提示）"}

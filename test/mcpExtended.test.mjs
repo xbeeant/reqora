@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { closeEngine } from "../bin/engineClient.mjs";
 import { createMcpServer } from "../bin/mcpServer.mjs";
 import { WorkspaceStore } from "../bin/workspaceStore.mjs";
 import { MCP_TOOL_SUMMARY, MCP_WRITE_TOOL_NAMES } from "../src/lib/mcpToolCatalog.ts";
@@ -103,6 +104,12 @@ test("generate_code produces curl for a saved request", async () => {
 test("run_collection executes saved requests without writing", async () => {
   const { server } = await makeServer();
   const originalFetch = globalThis.fetch;
+  const originalEngine = process.env.REQORA_ENGINE;
+  // 显式强制 Node fetch：本机构建过 reqora-send 时，auto 模式会走 Rust sidecar，
+  // 绕过下面的 fetch mock 去请求真实 example.com，导致本用例偶发失败。
+  // 进程级 engine 单例可能已在前序用例里创建，先关闭再按新偏好重建。
+  closeEngine();
+  process.env.REQORA_ENGINE = "node";
   globalThis.fetch = async () => ({
     ok: true,
     status: 200,
@@ -117,6 +124,9 @@ test("run_collection executes saved requests without writing", async () => {
     assert.equal(result.passed, 1);
   } finally {
     globalThis.fetch = originalFetch;
+    if (originalEngine === undefined) delete process.env.REQORA_ENGINE;
+    else process.env.REQORA_ENGINE = originalEngine;
+    closeEngine();
   }
 });
 
