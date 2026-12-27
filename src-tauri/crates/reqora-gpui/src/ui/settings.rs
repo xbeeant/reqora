@@ -16,7 +16,7 @@ use crate::theme::{Palette, palette};
 use super::Cx;
 use super::context_menu::ContextMenuTarget;
 use super::widgets::{
-    BtnKind, ScrollExt, apply_click, area_box, button, clickable, danger_button, icon,
+    BtnKind, ScrollExt, apply_click, area_box, button, clickable, danger_button, gpui_badge, icon,
     icon_button, on_intent, raw_mono, raw_text, styled_input, wb_button,
 };
 
@@ -1765,7 +1765,14 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
                     div()
                         .flex()
                         .flex_col()
-                        .child(raw_text(cx.t("shell.settingsTitle"), 13., p.ink, FontWeight::SEMIBOLD))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(raw_text(cx.t("shell.settingsTitle"), 13., p.ink, FontWeight::SEMIBOLD))
+                                .child(gpui_badge(cx)),
+                        )
                         .child(raw_text(cx.t("shell.settingsSubtitle"), 10., p.ink_faint, FontWeight::NORMAL)),
                 ),
         )

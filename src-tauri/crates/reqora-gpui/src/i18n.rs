@@ -59,6 +59,16 @@ struct WebRaw {
 #[derive(Deserialize)]
 struct GpuiRaw {
     gpui: HashMap<String, String>,
+    #[serde(default)]
+    keys: GpuiKeys,
+}
+
+#[derive(Deserialize, Default)]
+struct GpuiKeys {
+    #[serde(default)]
+    zh: HashMap<String, String>,
+    #[serde(default)]
+    en: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +130,8 @@ impl Pattern {
 struct Dicts {
     zh: HashMap<String, String>,
     en: HashMap<String, String>,
+    gpui_zh: HashMap<String, String>,
+    gpui_en: HashMap<String, String>,
     exact: HashMap<String, String>,
     by_first: HashMap<char, Vec<Pattern>>,
     wild_patterns: Vec<Pattern>,
@@ -247,7 +259,15 @@ fn dicts() -> &'static Dicts {
                 wild_patterns.push(pattern);
             }
         }
-        Dicts { zh: web.zh, en: web.en, exact, by_first, wild_patterns }
+        Dicts {
+            zh: web.zh,
+            en: web.en,
+            gpui_zh: gpui.keys.zh,
+            gpui_en: gpui.keys.en,
+            exact,
+            by_first,
+            wild_patterns,
+        }
     })
 }
 
@@ -267,8 +287,16 @@ pub fn t(key: &str) -> String {
 pub fn t_for(lang: Lang, key: &str) -> String {
     let dicts = dicts();
     match lang {
-        Lang::En => dicts.en.get(key).or_else(|| dicts.zh.get(key)).cloned().unwrap_or_else(|| key.to_string()),
-        Lang::Zh => dicts.zh.get(key).cloned().unwrap_or_else(|| key.to_string()),
+        Lang::En => dicts.en.get(key)
+            .or_else(|| dicts.gpui_en.get(key))
+            .or_else(|| dicts.zh.get(key))
+            .or_else(|| dicts.gpui_zh.get(key))
+            .cloned()
+            .unwrap_or_else(|| key.to_string()),
+        Lang::Zh => dicts.zh.get(key)
+            .or_else(|| dicts.gpui_zh.get(key))
+            .cloned()
+            .unwrap_or_else(|| key.to_string()),
     }
 }
 
@@ -283,12 +311,13 @@ pub fn tv_for(lang: Lang, key: &str, vars: &[(&str, &str)]) -> String {
 
 pub fn has_key(key: &str) -> bool {
     let dicts = dicts();
-    dicts.zh.contains_key(key) && dicts.en.contains_key(key)
+    (dicts.zh.contains_key(key) || dicts.gpui_zh.contains_key(key))
+        && (dicts.en.contains_key(key) || dicts.gpui_en.contains_key(key))
 }
 
 pub fn key_count() -> (usize, usize) {
     let dicts = dicts();
-    (dicts.zh.len(), dicts.en.len())
+    (dicts.zh.len() + dicts.gpui_zh.len(), dicts.en.len() + dicts.gpui_en.len())
 }
 
 fn has_cjk(text: &str) -> bool {
@@ -334,8 +363,8 @@ mod tests {
     #[test]
     fn web_dictionary_is_complete_and_keyed_lookup_follows_use_t() {
         let (zh, en) = key_count();
-        assert_eq!(zh, 2277, "all Web namespace keys are bundled");
-        assert_eq!(en, 2277);
+        assert_eq!(zh, 2280, "all Web namespace keys plus GPUI-only keys are bundled");
+        assert_eq!(en, 2280);
         assert!(has_key("core.lang.title"));
         assert!(has_key("request.editor.send"));
         assert_eq!(t_for(Lang::Zh, "core.lang.title"), "切换界面语言");
@@ -421,5 +450,15 @@ mod tests {
         assert_eq!(t("core.lang.title"), "Switch UI language");
         set_lang(Lang::Zh);
         assert_eq!(t("core.lang.title"), "切换界面语言");
+    }
+
+    #[test]
+    fn gpui_badge_copy_has_zh_and_en() {
+        assert_eq!(t_for(Lang::Zh, "GPUI"), "GPUI");
+        assert_eq!(t_for(Lang::En, "GPUI"), "GPUI");
+        assert_eq!(t_for(Lang::Zh, "GPUI 版"), "GPUI 版");
+        assert_eq!(t_for(Lang::En, "GPUI 版"), "GPUI build");
+        assert_eq!(t_for(Lang::Zh, "Reqora · GPUI 版"), "Reqora · GPUI 版");
+        assert_eq!(t_for(Lang::En, "Reqora · GPUI 版"), "Reqora · GPUI build");
     }
 }

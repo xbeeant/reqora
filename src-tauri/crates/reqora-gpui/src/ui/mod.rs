@@ -956,6 +956,7 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
             || Intent::OpenModal("search".into())))
         .child(div().ml_auto().flex().items_center().gap(px(8.))
             .child(widgets::label(cx.t("core.environment"), 10., p.ink_faint))
+            .child(widgets::gpui_badge(cx))
             .child(widgets::clickable(cx,
                 div().h(px(28.)).min_w(px(96.)).max_w(px(180.)).px(px(8.))
                     .flex().items_center().gap(px(6.)).rounded(px(7.))
@@ -1454,6 +1455,7 @@ pub fn statusbar(cx: &Cx<'_>) -> Div {
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color)
             .shadow(vec![gpui_kit::BoxShadow::new(px(0.), px(0.), halo.alpha(0.13)).spread_radius(px(3.))]))
         .child(widgets::raw_text(format!("Reqora {version} · {status_text}"), 10., p.ink_faint, FontWeight::NORMAL))
+        .child(widgets::gpui_badge(cx))
         .when(cx.snap.is_sending, |el| el.child(widgets::send_pulse(&p)))
         .child(widgets::label(view_label, 10., p.ink_faint))
         .child(div().ml_auto().flex().items_center().gap(px(12.))

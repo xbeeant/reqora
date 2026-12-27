@@ -1337,5 +1337,17 @@
     "确定删除文件夹「{path}」吗？其中的接口会上移到上一级文件夹，不会被删除。": "Delete folder \"{path}\"? Its requests move up one level and are not deleted.",
     "{view_label} · {kind}视图": "{view_label} · {kind} view",
     "Schema 大纲": "Schema outline"
+  },
+  "keys": {
+    "zh": {
+      "GPUI": "GPUI",
+      "GPUI 版": "GPUI 版",
+      "Reqora · GPUI 版": "Reqora · GPUI 版"
+    },
+    "en": {
+      "GPUI": "GPUI",
+      "GPUI 版": "GPUI build",
+      "Reqora · GPUI 版": "Reqora · GPUI build"
+    }
   }
 }

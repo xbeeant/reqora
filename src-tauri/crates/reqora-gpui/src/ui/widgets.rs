@@ -873,6 +873,14 @@ pub fn status_pill(status: u64, mode: ThemeMode) -> Div {
     pill(format!("{status}"), if ok { p.ok } else { p.danger }, if ok { p.ok_soft } else { p.danger_soft })
 }
 
+/// Outlined capsule marking the native GPUI build in the topbar and settings header.
+pub fn gpui_badge(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    div().h(px(18.)).px(px(6.)).flex().items_center().rounded(px(5.))
+        .border_1().border_color(p.border).bg(p.surface_sunken)
+        .child(raw_label(cx.t("GPUI"), 9.5, p.ink_soft))
+}
+
 pub fn section_title(title: impl Into<SharedString>, p: &Palette) -> Div {
     // `.wb-section-head`: 10px/700 ink-faint, uppercase, 0.08em tracking.
     div().min_h(px(24.)).flex().items_center().justify_between().gap(px(4.))
