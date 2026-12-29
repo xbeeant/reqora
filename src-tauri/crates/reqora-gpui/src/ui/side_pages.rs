@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::scenario_tools::{dataset_to_csv, format_db_asserts_text, format_db_extracts_text};
 use crate::state::{Intent, SideView};
-use crate::theme::{method_color, palette};
+use crate::theme::palette;
 
 use super::widgets::ScrollExt;
 use super::Cx;
@@ -15,8 +15,7 @@ use super::detail;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    area_box, button, clickable_many, empty_state, field, label, mono, pill, raw_label, raw_mono, raw_pill, section_title, status_pill,
-    wrap,
+    area_box, button, clickable_many, empty_state, field, label, mono, pill, raw_label, raw_mono, raw_pill, status_pill,
 };
 
 fn page_shell(cx: &Cx<'_>, title: &str, hint: &str, actions: Div) -> Div {
@@ -728,12 +727,3 @@ fn render_markdown(text: &str, mode: crate::theme::ThemeMode) -> Div {
     col
 }
 
-#[allow(dead_code)]
-fn _keep(cx: &Cx<'_>) -> Div {
-    let _ = section_title("", &palette(cx.mode));
-    let _ = wrap("", 10., palette(cx.mode).ink_faint);
-    let _ = method_color("GET", cx.mode);
-    let _ = field(cx, "", "");
-    let _ = super::widgets::area_box(cx, "", 80.);
-    div()
-}

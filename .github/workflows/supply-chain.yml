@@ -36,6 +36,10 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      # Preinstall cargo-audit so the RustSec audit never silently skips.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
       # --ci：发现「可靠来源」的 high/critical 漏洞时以非零码失败；
       # 若 npm audit 与 OSV 均未取得可靠结果（审计不完整）同样失败。
       # 「工具不可用」只记录、不增加漏洞数，也不静默判定为通过。

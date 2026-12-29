@@ -174,7 +174,7 @@ fn parse_parts(text: &str) -> Vec<Part> {
             index += 2;
             continue;
         }
-        let ch = text[index..].chars().next().expect("char boundary");
+        let Some(ch) = text[index..].chars().next() else { break };
         literal.push(ch);
         index += ch.len_utf8();
     }
@@ -189,7 +189,9 @@ fn segments(parts: &[Part]) -> (Vec<String>, usize) {
     let mut wilds = 0usize;
     for part in parts {
         match part {
-            Part::Lit(text) => lits.last_mut().expect("segment").push_str(text),
+            Part::Lit(text) => {
+                if let Some(lit) = lits.last_mut() { lit.push_str(text); }
+            }
             Part::Wild => {
                 wilds += 1;
                 lits.push(String::new());
@@ -361,6 +363,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gpui_dictionary_has_no_duplicate_translation_pairs_with_web() {
+        // Compiled-in JSON constants: parsing failures are a build bug.
+        let web: WebRaw = serde_json::from_str(include_str!("web_i18n.json")).expect("web_i18n.json");
+        let gpui: GpuiRaw = serde_json::from_str(include_str!("gpui_i18n.json")).expect("gpui_i18n.json");
+        let mut web_en_by_zh: HashMap<&str, std::collections::HashSet<&str>> = HashMap::new();
+        let mut web_pairs: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+        for (key, zh) in &web.zh {
+            if let Some(en) = web.en.get(key) {
+                web_en_by_zh.entry(zh.as_str()).or_default().insert(en.as_str());
+                web_pairs.insert((zh.as_str(), en.as_str()));
+            }
+        }
+        let redundant: Vec<(&String, &String)> = gpui.gpui.iter()
+            .filter(|(zh, en)| web_pairs.contains(&(zh.as_str(), en.as_str()))
+                && web_en_by_zh.get(zh.as_str()).is_some_and(|values| values.len() == 1))
+            .collect();
+        assert!(redundant.is_empty(), "GPUI overrides duplicate unambiguous Web pairs: {redundant:?}");
+        assert_eq!(web.zh.len(), 2277);
+        assert_eq!(web.zh.len(), web.en.len());
+    }
+
+    #[test]
     fn web_dictionary_is_complete_and_keyed_lookup_follows_use_t() {
         let (zh, en) = key_count();
         assert_eq!(zh, 2280, "all Web namespace keys plus GPUI-only keys are bundled");
@@ -390,6 +414,7 @@ mod tests {
         assert_eq!(localize_text("全局搜索"), "Global Search");
         assert_eq!(localize_text("多行编辑"), "Multiline editor");
         assert_eq!(localize_text("界面语言"), "Interface language");
+        assert_eq!(localize_text("关闭"), "Close");
         assert_eq!(localize_text("设置…"), "Settings…");
         assert_eq!(localize_text("随机中文姓名"), "Random Chinese name");
         assert_eq!(localize_text("工作区已保存"), "Workspace saved");

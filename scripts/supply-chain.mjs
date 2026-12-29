@@ -865,7 +865,7 @@ function auditCargo(offline, env) {
   const ex = newExecution("cargo audit", env.cargoAudit === "未安装" ? "未安装" : env.cargoAudit, "cargo audit --json（未执行：未安装）");
   if (env.cargoAudit === "未安装") {
     ex.status = "skipped";
-    ex.reason = "cargo-audit 未安装；按约束不联网安装，跳过。Rust 侧漏洞改由 OSV（RustSec）覆盖";
+    ex.reason = "cargo-audit 未安装；按约束不联网安装，跳过。Rust 侧漏洞改由 OSV（RustSec）覆盖（CI 由 taiki-e/install-action@cargo-audit 预装）";
     ex.detail = firstLine(env.cargoAuditProbe?.stderr) || "cargo: no such command `audit`";
     return { execution: ex, findings: [] };
   }
@@ -1394,7 +1394,12 @@ function buildAuditReport(ctx) {
   L.push("## 6. 哪些没查到 / 为什么");
   L.push("");
   L.push("- **bun audit**：本机为镜像 404（其他环境可能是 bun 未安装），记为工具不可用；其本应覆盖的 npm 生态已由 npm audit + OSV 覆盖。");
-  L.push("- **cargo audit**：未安装且按约束不联网安装，状态 skipped；Rust 侧由 OSV（含 RustSec 条目）覆盖。");
+  const cargoEx = executions.find((e) => e.tool === "cargo audit");
+  if (env.cargoAudit === "未安装") {
+    L.push("- **cargo audit**：未安装且按约束不联网安装，状态 skipped；Rust 侧由 OSV（含 RustSec 条目）覆盖。CI 由 `taiki-e/install-action@cargo-audit` 预装该工具。");
+  } else if (cargoEx) {
+    L.push(`- **cargo audit**：\`${cargoEx.status}\` — ${cargoEx.reason}；Rust 侧同时由 OSV（含 RustSec 条目）覆盖。`);
+  }
   L.push(`- **RustSec 条目的严重性**：OSV 中 ${bucket.UNKNOWN} 条 RustSec advisory 未提供定性严重性与 CVSS 向量，脚本如实标为 UNKNOWN 并在 4.1 节逐条列出，未凭空判定级别；这部分风险需人工复核。`);
   if (opts.offline) {
     L.push("- **npm audit / OSV / bun audit**：\`--offline\` 模式下全部未执行（依赖清单采集仍照常完成），**审计未执行**，本报告不构成漏洞结论。");

@@ -1,10 +1,27 @@
 # Web → GPUI 全量功能/交互对照台账（穷举，只读审计）
 
 - **审计方式**：从 Web 源码 `src/App.tsx` + `src/components/**` + `src/i18n/ns/**` 的入口组件树与事件绑定逐项穷举，不做抽样；逐项对照 GPUI 当前工作树源码。
-- **Web 基线**：`/Users/amybee/Codes/xbeeant/reqora`，HEAD `f428a20`（monorepo 同提交）。
-- **GPUI 基线**：`/Users/amybee/orca/workspaces/reqora/reqora-gpui`，分支 `xbeeant/reqora-gpui`，HEAD `f428a206d70f6c604157c888a76d73446040da2a`（2026-12-26 17:57:06 +0800），**并包含实现 worker 未提交工作树改动**（10 个已跟踪文件修改 + 新增 `src/ui/context_menu.rs` 434 行）；读取时间 2026-12-26 21:45–21:59 +0800。GPUI 路径均相对 `src-tauri/crates/reqora-gpui/src/`，Web 路径均相对 `src/`。
+- **Web 基线**：`/Users/amybee/Codes/xbeeant/reqora`，HEAD `64bf5f0da36a0c77ef2763e2cf51e2ece840449b`（2026-12-28 07:36:24 +0800）。
+- **GPUI 基线**：同一仓库 `src-tauri/crates/reqora-gpui`，HEAD `64bf5f0da36a0c77ef2763e2cf51e2ece840449b`，并包含本机 P1/P2/P3 修复工作树；复核时间 2026-12-28。GPUI 路径均相对 `src-tauri/crates/reqora-gpui/src/`，Web 路径均相对 `src/`。
+- **修复后复核**：下表保留原始审计判定作为历史基线；已修复项的最新状态与验证方法见 [§0 修复后复核](#0-修复后复核2026-12-28)。
 - **判定口径**：一致 = 入口、控件集合、交互行为与 Web 对齐；有差异 = 入口存在但形态/位置/行为不同；部分 = 具备主体但缺子项/子流程；缺失 = Web 有而 GPUI 无。
 - **严重度口径**：P0 = Owner 点名项、主流程阻断或高频可见不一致；P1 = 功能可用性/重要子流程缺失；P2 = 细节、文案、低频项。
+
+## 0. 修复后复核（2026-12-28）
+
+以当前 HEAD `64bf5f0` + 本机修复工作树为准，下列条目相对原基线已更新；验证命令均在 `src-tauri/` 目录执行（`RUSTFLAGS="--cfg reqwest_unstable"`）。
+
+| 原条目 | 问题 | 修复后状态 | 验证方法 |
+|---|---|---|---|
+| #4 | ⌘S 误写 collections | 一致：`Intent::SaveRequest` 按 `active_tab.kind` 分派（case 写回 `snapshot.cases[].request`、history/revision 只读、request 写回 collections），见 `workspace.rs::save_active_tab` | `cargo test -p reqora-gpui --lib` + `tests/events.rs` 的 `cmd_s_dispatch_save_request` |
+| #12 | 状态栏同步信息未挂 | 一致：`statusbar` 已挂载 `status_sync_label(cx.snap)`（`ui/mod.rs`） | `ui/mod.rs` 单元测试 `status_sync_label` 系列 |
+| #24 | 右键/下拉菜单无键盘激活 | 部分改善：`picker_action_count` / `picker_intents` 覆盖 TreeRequest/TreeFolder/Tab，`handle_picker_keystroke` 经 `SetContextMenuHighlight` 与 Enter 激活；下拉仍为 GPUI 菜单形态 | `ui::context_menu::tests` + `tests/events.rs::right_click_context_menu_is_single_sourced` |
+| #50 | 拖拽缺透明度与插入线 | 部分改善：`snapshot.dragging` / `drag_hover` 暴露拖拽源与悬停目标，拖动行 `opacity(0.5)`、目标行顶部 2px 插入线；尚未区分鼠标上半区/下半区 before/after | `ui::sidebar::drag_row_opacity` / `drag_insertion_line` 单测 |
+| S2 / S3 / S4 / S5 | 启动位移、下拉两次点击、日志时间/来源被覆盖、冻结标签改名 | 已修复：布局等待 `!snap.loading`；菜单状态收敛到 `WorkspaceSnapshot.context_menu`；`merge_console_logs` 合并时间/来源；`BeginTabRename`/`CommitTabRename` 检查 `tab.frozen` | `cargo test -p reqora-gpui --lib --test events` |
+| P1-a / P1-b | 每次按键全量落盘/重渲染 | 已修复：350ms debounce + O(1) 脏路径检测；发布快照改为 `Arc<WorkspaceSnapshot>`，render 与订阅者 O(1) 共享 | `cargo test -p reqora-gpui --lib` + `cargo clippy -p reqora-gpui --all-targets -- -D warnings` |
+| A1 / A3 / N2 / N3 / N5 | 无障碍、.UTF-16 光标、ElementId、panic、视口 clamp | 已修复：Dialog/Menu/Button role 与 aria_label、模态焦点陷阱；textarea 补全按 UTF-16 列；显式稳定 ElementId；生产 `.expect()` 改为默认恢复；右键菜单按真实视口 clamp | `tests/events.rs`、`ui::widgets::visual_widget_tests` |
+| W3 / W4 / S6 | 响应体平铺、同步状态、单实例 | 已修复：响应体 200 行虚拟窗口（`response_line_window`）；状态栏同步读数；`.gpui-instance.lock` 单实例互斥 | `instance_lock::tests` + `cargo test -p reqora-gpui --lib` |
+| D1–D4 / B1 / B3 / M1–M3 / N4 | 文档、CI、重复实现与死代码 | 已修复：README 去重、CHANGELOG 补 GPUI 记录、台账更新基线、i18n 生成脚本、fmt 门禁与事件测试、cargo-audit 预装、公共 `select_box`、`focused_input_id` 定位、统一字典、清理 `_keep` | `bun run i18n:gpui:check`、`rustfmt --check`、`node scripts/supply-chain.mjs --ci` |
 
 ## A. 全局快捷键、根级覆盖层与状态反馈
 

@@ -57,6 +57,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "node node_modules/@biomejs/biome/bin/biome check .",
     "i18n:check": "node scripts/i18n-check.mjs --strict",
+    "i18n:gpui:gen": "node scripts/generate-gpui-i18n.mjs",
+    "i18n:gpui:check": "node scripts/generate-gpui-i18n.mjs --check",
     "test": "node scripts/run-tests.mjs unit",
     "test:unit": "node scripts/run-tests.mjs unit",
     "test:e2e": "node scripts/run-tests.mjs e2e",

@@ -10,8 +10,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::StatefulInteractiveElement;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{AnyElement, Div, FontWeight, MouseButton, div, px};
+use gpui_kit::{AnyElement, Div, FontWeight, MouseButton, Role, div, px};
 use serde_json::{Value, json};
 
 use crate::state::Intent;
@@ -68,7 +69,7 @@ pub enum ContextMenuTarget {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ContextMenu {
     pub target: ContextMenuTarget,
     pub x: f32,
@@ -226,6 +227,7 @@ fn item_with_check(
     intents: Vec<Intent>,
 ) -> Div {
     let p = palette(cx.mode);
+    let label: String = label.into();
     let hover_bg = p.brand[0];
     let mut row = div()
         .w_full()
@@ -241,7 +243,12 @@ fn item_with_check(
     if let Some(name) = icon_name {
         row = row.child(super::widgets::icon(name, 12., p.ink_faint));
     }
-    row = row.child(div().flex_1().min_w(px(0.)).child(label.into()));
+    row = row.child(div().flex_1().min_w(px(0.))
+        .id(format!("reqora-menu-item:{label}"))
+        .test_support()
+        .role(Role::MenuItem)
+        .aria_label(label.clone())
+        .child(label));
     if checked {
         row = row.child(super::widgets::icon(IconName::Check, 12., p.brand[6]));
     }
@@ -313,8 +320,13 @@ fn tree_menu_checked(target: &ContextMenuTarget, key: &str) -> bool {
     (key == "root" && current.is_empty()) || current == key
 }
 
-fn tree_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
+fn with_highlight(row: Div, highlighted: bool, p: &crate::theme::Palette) -> Div {
+    if highlighted { row.bg(p.brand[0]) } else { row }
+}
+
+fn tree_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight: Option<usize>) -> Vec<Div> {
     let t = |key: &str| cx.t(key);
+    let p = palette(cx.mode);
     let keys = tree_menu_keys(target);
     if keys.is_empty() { return Vec::new(); }
     let heading_key = match target {
@@ -323,26 +335,32 @@ fn tree_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
         _ => return Vec::new(),
     };
     let mut items = Vec::new();
-    for key in keys.iter().take(3) {
+    for (item_index, key) in keys.iter().take(3).enumerate() {
         let icon = match key.as_str() {
             "rename" => IconName::Pencil,
             "duplicate" => IconName::Copy,
             "delete" => IconName::Trash,
             _ => IconName::FolderPlus,
         };
-        items.push(item(cx, tree_menu_label(cx, target, key), Some(icon), true,
-            menu_item_intents(target, key)));
+        items.push(with_highlight(
+            item(cx, tree_menu_label(cx, target, key), Some(icon), true,
+                menu_item_intents(target, key)),
+            highlight == Some(item_index), &p,
+        ));
     }
     let move_targets = &keys[3..];
     items.push(separator(cx));
     items.push(section_label(cx, t(heading_key)));
-    for key in move_targets {
+    for (offset, key) in move_targets.iter().enumerate() {
         let icon = match key.as_str() {
             "root" => IconName::Folder,
             _ => IconName::FolderOpen,
         };
-        items.push(item_with_check(cx, tree_menu_label(cx, target, key), Some(icon), true,
-            tree_menu_checked(target, key), menu_item_intents(target, key)));
+        items.push(with_highlight(
+            item_with_check(cx, tree_menu_label(cx, target, key), Some(icon), true,
+                tree_menu_checked(target, key), menu_item_intents(target, key)),
+            highlight == Some(3 + offset), &p,
+        ));
     }
     if move_targets.len() <= 1 {
         items.push(section_label(cx, t("shell.noOtherFolders")));
@@ -350,20 +368,26 @@ fn tree_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
     items
 }
 
-fn tab_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget) -> Vec<Div> {
+fn tab_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight: Option<usize>) -> Vec<Div> {
     let t = |key: &str| cx.t(key);
+    let p = palette(cx.mode);
     let (index, total) = match target {
         ContextMenuTarget::Tab { index, total, .. } => (*index, *total),
         _ => return Vec::new(),
     };
-    vec![
-        item(cx, t("request.tabs.menu.close"), Some(IconName::X), true, menu_item_intents(target, "close")),
-        item(cx, t("request.tabs.menu.closeOthers"), Some(IconName::X), total > 1, menu_item_intents(target, "close-others")),
-        item(cx, t("request.tabs.menu.closeLeft"), Some(IconName::ChevronLeft), index > 0, menu_item_intents(target, "close-left")),
-        item(cx, t("request.tabs.menu.closeRight"), Some(IconName::ChevronRight), index + 1 < total, menu_item_intents(target, "close-right")),
-        separator(cx),
-        item(cx, t("request.tabs.menu.closeAll"), Some(IconName::CircleX), true, menu_item_intents(target, "close-all")),
-    ]
+    let rows = [
+        (0, item(cx, t("request.tabs.menu.close"), Some(IconName::X), true, menu_item_intents(target, "close"))),
+        (1, item(cx, t("request.tabs.menu.closeOthers"), Some(IconName::X), total > 1, menu_item_intents(target, "close-others"))),
+        (2, item(cx, t("request.tabs.menu.closeLeft"), Some(IconName::ChevronLeft), index > 0, menu_item_intents(target, "close-left"))),
+        (3, item(cx, t("request.tabs.menu.closeRight"), Some(IconName::ChevronRight), index + 1 < total, menu_item_intents(target, "close-right"))),
+        (5, item(cx, t("request.tabs.menu.closeAll"), Some(IconName::CircleX), true, menu_item_intents(target, "close-all"))),
+    ];
+    let mut items = Vec::new();
+    for (row_index, row) in rows {
+        if row_index == 4 { items.push(separator(cx)); }
+        items.push(with_highlight(row, highlight == Some(row_index), &p));
+    }
+    items
 }
 
 /// Web `EnvironmentPicker` and `ProjectSwitcher` dropdown rows rendered inside
@@ -530,6 +554,7 @@ fn picker_item(
     intents: Vec<Intent>,
 ) -> Div {
     let p = palette(cx.mode);
+    let label: String = label.into();
     let (base_bg, hover_bg) = picker_row_paints(selected, highlighted, &p);
     let row = div()
         .w_full().flex().items_center().gap(px(8.))
@@ -542,7 +567,12 @@ fn picker_item(
     if let Some(name) = icon_name {
         row = row.child(super::widgets::icon(name, 12., p.ink_faint));
     }
-    row = row.child(div().flex_1().min_w(px(0.)).child(label.into()));
+    row = row.child(div().flex_1().min_w(px(0.))
+        .id(format!("reqora-menu-item:{label}"))
+        .test_support()
+        .role(Role::MenuItem)
+        .aria_label(label.clone())
+        .child(label));
     if selected {
         row = row.child(super::widgets::icon(IconName::Check, 12., p.brand[6]));
     }
@@ -587,7 +617,10 @@ pub fn picker_action_count(snap: &crate::workspace::WorkspaceSnapshot, target: &
             .and_then(Value::as_array)
             .map(Vec::len)
             .unwrap_or(0),
-        _ => 0,
+        ContextMenuTarget::TreeRequest { .. } | ContextMenuTarget::TreeFolder { .. } => {
+            tree_menu_keys(target).len()
+        }
+        ContextMenuTarget::Tab { .. } => 5,
     }
 }
 
@@ -652,14 +685,35 @@ pub fn picker_intents(snap: &crate::workspace::WorkspaceSnapshot, target: &Conte
                 "caret": caret,
             }))])
             .unwrap_or_default(),
-        _ => vec![],
+        ContextMenuTarget::TreeRequest { .. } | ContextMenuTarget::TreeFolder { .. } => {
+            tree_menu_keys(target)
+                .get(index)
+                .map(|key| menu_item_intents(target, key))
+                .unwrap_or_default()
+        }
+        ContextMenuTarget::Tab { .. } => [
+            "close", "close-others", "close-left", "close-right", "close-all",
+        ]
+        .get(index)
+        .map(|item| menu_item_intents(target, item))
+        .unwrap_or_default(),
     }
 }
 
 /// Render the active context menu as a deferred window-level overlay. A full
 /// transparent backdrop catches outside clicks (including right-clicks), while
 /// the menu itself paints above all sibling panes.
-pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
+///
+/// `scroll_handle` must outlive a single render (the caller keeps it on the
+/// view and resets it when the menu target changes). Creating a fresh
+/// `ScrollHandle` here reset the menu scroll offset to zero on every frame,
+/// including the re-render triggered by the wheel event itself, so long menus
+/// could not scroll.
+pub fn overlay(
+    cx: &Cx<'_>,
+    menu: Option<&ContextMenu>,
+    scroll_handle: &gpui_kit::ScrollHandle,
+) -> Option<AnyElement> {
     let menu = menu?;
     let p = palette(cx.mode);
     let backdrop = div().occlude().absolute().inset_0()
@@ -684,8 +738,10 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
     };
     let mut items = div().flex().flex_col();
     for row in match &menu.target {
-        ContextMenuTarget::TreeRequest { .. } | ContextMenuTarget::TreeFolder { .. } => tree_menu_items(cx, &menu.target),
-        ContextMenuTarget::Tab { .. } => tab_menu_items(cx, &menu.target),
+        ContextMenuTarget::TreeRequest { .. } | ContextMenuTarget::TreeFolder { .. } => {
+            tree_menu_items(cx, &menu.target, menu.highlight)
+        }
+        ContextMenuTarget::Tab { .. } => tab_menu_items(cx, &menu.target, menu.highlight),
         ContextMenuTarget::EnvPicker { .. } => env_picker_items(cx, &menu.target, menu.highlight),
         ContextMenuTarget::ProjectPicker { .. } => project_picker_items(cx, &menu.target, menu.highlight),
         ContextMenuTarget::MethodPicker { .. } => method_picker_items(cx, &menu.target, menu.highlight),
@@ -710,13 +766,15 @@ pub fn overlay(cx: &Cx<'_>, menu: Option<&ContextMenu>) -> Option<AnyElement> {
     // that land on a menu row; otherwise every row click would dismiss the
     // overlay on mouse-down before the row's click (mouse-up) could commit.
     // Scroll long folder lists instead of clipping past max_h (Web `max-h-64 overflow-y-auto`).
-    let scroll_handle = gpui_kit::ScrollHandle::default();
     let panel = div().occlude().absolute().left(px(menu.x)).top(px(menu.y)).w(px(width))
         .id("tree-context-menu")
+        .role(gpui_kit::Role::Menu)
+        .aria_label("上下文菜单")
         .min_h(px(28.)).max_h(px(320.))
         .flex_col().overflow_y_scroll()
-        .track_scroll(&scroll_handle)
-        .vertical_scrollbar(&scroll_handle)
+        .track_scroll(scroll_handle)
+        .vertical_scrollbar(scroll_handle)
+        .test_support()
         .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface)
         .shadow(super::widgets::modal_shadow_styles(cx.mode))
         .py(px(4.))

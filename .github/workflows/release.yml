@@ -221,10 +221,36 @@ jobs:
           cd ..
           node scripts/build-gpui-release.mjs --skip-build --arch universal --out-dir dist-gpui
 
+      - name: Ensure NSIS (makensis) is available for GPUI installer
+        if: matrix.label == 'windows'
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            foreach ($candidate in @(
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe'
+            )) {
+              if (Test-Path $candidate) { $makensis = $candidate; break }
+            }
+          }
+          if (-not $makensis) {
+            Write-Host 'makensis not found; installing NSIS via Chocolatey'
+            choco install nsis -y --no-progress
+            foreach ($candidate in @(
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe'
+            )) {
+              if (Test-Path $candidate) { $makensis = $candidate; break }
+            }
+          }
+          if (-not $makensis) { throw 'NSIS makensis.exe is still unavailable after installation' }
+          & $makensis /VERSION
+
       - name: Build GPUI release package (Windows)
         if: matrix.label == 'windows'
         shell: bash
-        run: node scripts/build-gpui-release.mjs --arch x64 --out-dir dist-gpui
+        run: node scripts/build-gpui-release.mjs --arch x64 --out-dir dist-gpui --portable-zip
 
       - name: Build GPUI release package (Linux)
         if: matrix.label == 'linux'

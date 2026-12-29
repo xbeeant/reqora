@@ -83,7 +83,7 @@ if (has("--help")) {
   --no-sync-public-key                  不改写内置验签公钥常量
   --no-keygen                           私钥缺失时不自动生成
   --allow-unsigned                      仅配合 --no-keygen 时允许无签名发布
-  --gpui                                同时打包 GPUI 原生桌面版（dmg / zip）
+  --gpui                                同时打包 GPUI 原生桌面版（dmg / zip；Windows 为 NSIS setup.exe）
   --help                                显示本帮助`);
   process.exit(0);
 }
@@ -247,7 +247,7 @@ rmSync(outDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
 mkdirSync(outDir, { recursive: true });
 
 // ---- 5b. GPUI 原生桌面版（可选，--gpui）------------------------------------
-// 与 Tauri 壳独立：直接构建 reqora-gpui 二进制并封装为 dmg / zip。
+// 与 Tauri 壳独立：直接构建 reqora-gpui 二进制并封装为 dmg / zip / Windows NSIS setup.exe。
 // 必须晚于 outDir 的清理与重建，否则刚生成的安装包会被立刻删掉。
 // 默认不启用，避免拖慢现有 Tauri 发版；CI 的 GPUI 步骤始终调用打包脚本。
 const gpuiOutDir = path.join(outDir, "gpui");

@@ -152,7 +152,7 @@ fn cloud_user_label(cx: &Cx<'_>) -> String {
     if name.is_empty() { cx.t("shell.signedIn") } else { name }
 }
 
-fn fmt_time(ms: u64) -> String {
+pub fn fmt_time(ms: u64) -> String {
     if ms == 0 {
         return "-".into();
     }
@@ -167,8 +167,10 @@ fn fmt_time(ms: u64) -> String {
 /// settings card. Coordinates are approximate field positions; the overlay
 /// clamps them inside the window.
 fn anchor(cx: &Cx<'_>, dx: f32, dy: f32) -> (f32, f32) {
-    let left = ((cx.window_width - 940.) / 2.).max(0.);
-    let top = ((cx.window_height - 680.) / 2.).max(0.);
+    let width = super::widgets::clamp_modal_width(cx, 940.);
+    let height = super::widgets::clamp_modal_height(cx, 680.);
+    let left = ((cx.window_width - width) / 2.).max(0.);
+    let top = ((cx.window_height - height) / 2.).max(0.);
     (left + dx, top + dy)
 }
 
@@ -380,35 +382,6 @@ fn modal_input(cx: &Cx<'_>, key: &str, placeholder: &str, mono: bool) -> Div {
     styled_input(cx, &format!("modal:{key}"), placeholder, 32., 11.5, mono, 6., 10.)
 }
 
-fn select_box(
-    cx: &Cx<'_>,
-    label: String,
-    target: ContextMenuTarget,
-    dx: f32,
-    dy: f32,
-) -> Div {
-    let p = palette(cx.mode);
-    let (x, y) = anchor(cx, dx, dy);
-    clickable(
-        cx,
-        div()
-            .h(px(32.))
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.surface_muted)
-            .px(px(10.))
-            .child(raw_text(label, 11.5, p.ink, FontWeight::NORMAL))
-            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
-        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y),
-    )
-}
-
 fn modal_select(
     cx: &Cx<'_>,
     key: &str,
@@ -423,7 +396,8 @@ fn modal_select(
         .find(|(value, _)| value == current)
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| current.to_string());
-    select_box(
+    let (x, y) = anchor(cx, dx, dy);
+    super::widgets::select_box_full(
         cx,
         current_label,
         ContextMenuTarget::ModalSelect {
@@ -432,8 +406,8 @@ fn modal_select(
             options,
             current: current.to_string(),
         },
-        dx,
-        dy,
+        x,
+        y,
     )
 }
 
@@ -2025,8 +1999,9 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
         });
     let shell = div()
         .occlude()
-        .w(px(940.))
-        .h(px(680.))
+        .shadow(super::widgets::modal_shadow_styles(cx.mode))
+        .w(px(super::widgets::clamp_modal_width(cx, 940.)))
+        .h(px(super::widgets::clamp_modal_height(cx, 680.)))
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -2036,6 +2011,9 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
         .bg(p.surface)
         .child(header)
         .child(div().flex_1().min_h(px(0.)).flex().child(nav).child(right));
+    let shell = super::widgets::with_accessibility(
+        shell, "reqora-settings-dialog", gpui_kit::Role::Dialog, cx.t("shell.settings"),
+    );
     super::widgets::entrance_animation(
         div()
             .absolute()
@@ -2044,7 +2022,7 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
             .items_center()
             .justify_center()
             .child(backdrop)
-            .child(super::widgets::modal_shadow(shell, cx.mode)),
+            .child(shell),
         "reqora-settings-modal",
     )
 }

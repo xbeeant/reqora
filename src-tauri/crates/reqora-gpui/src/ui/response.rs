@@ -17,7 +17,7 @@ use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    apply_click_app, button, chip, copy_clickable, empty_state, field, hoverable, label, mini_badge, mono,
+    button, chip, copy_clickable, empty_state, field, label, mini_badge, mono,
     pill, raw_label, raw_mono, section_title, status_pill,
 };
 use super::Cx;
@@ -196,6 +196,7 @@ fn body_toolbar(cx: &Cx<'_>, text: &str, file: &str) -> Div {
     let p = palette(cx.mode);
     let mode = view_mode(cx);
     let target = if body_kind(cx) == "json" { format!("response.{file}.json") } else { format!("response.{file}.txt") };
+    let total_lines = text.lines().count();
     let copy_btn = copy_clickable(text.to_string(),
         div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
             .child(label("复制", 9.5, p.ink_soft)), &p, "复制");
@@ -210,6 +211,17 @@ fn body_toolbar(cx: &Cx<'_>, text: &str, file: &str) -> Div {
         .child(div().w(px(180.)).child(field(cx, "find", "查找响应内容…")))
         .child(find_count(cx, text))
         .child(div().ml_auto().flex().items_center().gap(px(5.))
+            .when(total_lines > RESPONSE_WINDOW_LINES, |el| el
+                .child(label(format!("第 {}–{} / {} 行",
+                    cx.snap.response_line_offset + 1,
+                    response_line_window(cx.snap.response_line_offset, total_lines).1,
+                    total_lines), 9.5, p.ink_faint))
+                .child(button(cx, "response-line-prev", "上一页", move || {
+                    Intent::ScrollResponseLines(-(RESPONSE_WINDOW_LINES as i32), total_lines)
+                }))
+                .child(button(cx, "response-line-next", "下一页", move || {
+                    Intent::ScrollResponseLines(RESPONSE_WINDOW_LINES as i32, total_lines)
+                })))
             .child(label(format!("内容类型: {}", body_kind(cx)), 9.5, p.ink_faint))
             .child(copy_btn)
             .child(download_btn))
@@ -241,66 +253,115 @@ fn body_tab(cx: &Cx<'_>, resp: &Value) -> Div {
                 _ => "没有可显示的内容",
             }, cx.mode)).into_any_element()
     } else if mode == "raw" || body_kind(cx) != "json" {
-        let lines = highlighted_lines(&text, &cx.snap.find_query, &p);
-        scroll_pane(lines, &p)
+        let lines = highlighted_lines(&text, &cx.snap.find_query, &p, cx.snap.response_line_offset);
+        scroll_pane(lines, &p, cx)
     } else if mode == "tree" {
         match serde_json::from_str::<Value>(&text) {
-            Ok(parsed) => scroll_pane(render_json_tree(&parsed, &cx.snap.find_query, &p, 0), &p),
-            Err(_) => scroll_pane(highlighted_lines(&text, &cx.snap.find_query, &p), &p),
+            Ok(parsed) => scroll_pane(render_json_tree(&parsed, &cx.snap.find_query, &p, 0), &p, cx),
+            Err(_) => scroll_pane(highlighted_lines(&text, &cx.snap.find_query, &p, cx.snap.response_line_offset), &p, cx),
         }
     } else {
         let pretty = match serde_json::from_str::<Value>(&text) {
             Ok(parsed) => serde_json::to_string_pretty(&parsed).unwrap_or(text.clone()),
             Err(_) => text.clone(),
         };
-        scroll_pane(highlighted_lines(&pretty, &cx.snap.find_query, &p), &p)
+        scroll_pane(highlighted_lines(&pretty, &cx.snap.find_query, &p, cx.snap.response_line_offset), &p, cx)
     };
     col.child(pane)
 }
 
-fn scroll_pane(content: Div, p: &Palette) -> gpui_kit::AnyElement {
-    div().flex_1().min_h(px(0.)).overflow_y_scrollbar()
+/// Number of body lines mounted at once. Long responses (thousands of lines)
+/// are rendered through a virtual window instead of flattening every line.
+pub const RESPONSE_WINDOW_LINES: usize = 200;
+
+/// Clamp a requested line window to `[0, total)`.
+pub fn response_line_window(offset: usize, total: usize) -> (usize, usize) {
+    let start = offset.min(total);
+    (start, (start + RESPONSE_WINDOW_LINES).min(total))
+}
+
+fn scroll_pane(content: Div, p: &Palette, cx: &Cx<'_>) -> gpui_kit::AnyElement {
+    let dispatch = cx.dispatch.clone();
+    let total_lines = body_text(cx).lines().count();
+    div().flex_1().min_h(px(0.)).overflow_hidden()
+        .on_scroll(move |event, _, _| {
+            let delta_lines = match event.delta {
+                gpui_kit::ScrollDelta::Pixels(point) => -f32::from(point.y) / 16.,
+                gpui_kit::ScrollDelta::Lines(point) => -point.y,
+            };
+            if let Some(d) = &dispatch {
+                d(Intent::ScrollResponseLines(delta_lines.round() as i32, total_lines));
+            }
+        })
         .bg(p.code_bg).p(px(12.)).child(content)
         .into_any_element()
 }
 
-fn highlighted_lines(text: &str, query: &str, p: &Palette) -> Div {
+fn highlighted_lines(text: &str, query: &str, p: &Palette, offset: usize) -> Div {
     let mut col = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(1.));
     let query_lower = query.trim().to_lowercase();
-    let max_lines = 3000usize;
-    for (index, line) in text.lines().take(max_lines).enumerate() {
+    let total = text.lines().count();
+    let (start, end) = response_line_window(offset, total);
+    for (index, line) in text.lines().enumerate().skip(start).take(RESPONSE_WINDOW_LINES) {
         let row = json_highlight_line(line, p, &query_lower, index as u32 + 1);
         col = col.child(row);
     }
-    if text.lines().count() > max_lines {
-        col = col.child(label(format!("… 其余 {} 行已折叠（下载查看完整内容）", text.lines().count() - max_lines), 10., p.ink_faint));
+    if end < total {
+        col = col.child(label(format!("虚拟窗口：第 {}–{} 行 / 共 {} 行（滚轮或「下一页」继续）",
+            start + 1, end, total), 10., p.ink_faint));
     }
     col
 }
 
-fn line_spans(line: &str, query_lower: &str, base_color: gpui_kit::Rgba, match_bg: gpui_kit::Rgba) -> Div {
-    if query_lower.is_empty() {
-        return div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(line.to_string(), 11., base_color));
+/// Case-insensitive match in `text` starting at a char boundary, returning the
+/// matched byte range in the original text. Lowercasing can change byte length
+/// for non-ASCII input, so offsets are mapped back to original characters.
+fn find_ci_match(text: &str, start: usize, query_lower: &str) -> Option<(usize, usize)> {
+    let tail = text.get(start..)?;
+    if !tail.to_lowercase().starts_with(query_lower) {
+        return None;
     }
-    let lower = line.to_lowercase();
-    if !lower.contains(query_lower) {
-        return div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(line.to_string(), 11., base_color));
-    }
-    let mut row = div().flex_1().min_w(px(0.)).flex().flex_wrap().items_start();
-    let mut rest = line;
-    let mut lower_rest = lower.as_str();
-    let query_len = query_lower.len();
-    while let Some(pos) = lower_rest.find(query_lower) {
-        if pos > 0 {
-            row = row.child(raw_label(rest[..pos].to_string(), 11., base_color));
+    let mut lower_bytes = 0usize;
+    let mut end = start;
+    for ch in tail.chars() {
+        if lower_bytes >= query_lower.len() {
+            break;
         }
-        let end = (pos + query_len).min(rest.len());
-        row = row.child(div().bg(match_bg).child(raw_label(rest[pos..end].to_string(), 11., base_color)));
-        rest = &rest[end..];
-        lower_rest = &lower_rest[end..];
+        end += ch.len_utf8();
+        lower_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
     }
-    if !rest.is_empty() {
-        row = row.child(raw_label(rest.to_string(), 11., base_color));
+    (text.get(start..end)?.to_lowercase() == query_lower).then_some((start, end))
+}
+
+/// Split `text` into alternating (original slice, is_match) segments without
+/// slicing at invalid UTF-8 boundaries.
+fn highlight_segments(text: &str, query_lower: &str) -> Vec<(String, bool)> {
+    if query_lower.is_empty() {
+        return vec![(text.to_string(), false)];
+    }
+    let mut segments = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let Some((start, end)) = find_ci_match(text, cursor, query_lower) else {
+            break;
+        };
+        if start > cursor {
+            segments.push((text[cursor..start].to_string(), false));
+        }
+        segments.push((text[start..end].to_string(), true));
+        cursor = end;
+    }
+    if cursor < text.len() {
+        segments.push((text[cursor..].to_string(), false));
+    }
+    segments
+}
+
+fn line_spans(line: &str, query_lower: &str, base_color: gpui_kit::Rgba, match_bg: gpui_kit::Rgba) -> Div {
+    let mut row = div().flex_1().min_w(px(0.)).flex().flex_wrap().items_start();
+    for (segment, matched) in highlight_segments(line, query_lower) {
+        let text = raw_label(segment, 11., base_color);
+        row = if matched { row.child(div().bg(match_bg).child(text)) } else { row.child(text) };
     }
     row
 }
@@ -405,23 +466,9 @@ fn scalar_line(value: &Value, query: &str, p: &Palette) -> Div {
     };
     let query_lower = query.trim().to_lowercase();
     let mut row = div().flex().items_start().flex_wrap().gap(px(6.)).min_w(px(0.));
-    if query_lower.is_empty() || !text.to_lowercase().contains(&query_lower) {
-        return row.child(raw_mono(text, 11., color));
-    }
-    let lower = text.to_lowercase();
-    let mut rest = text.as_str();
-    let mut lower_rest = lower.as_str();
-    while let Some(pos) = lower_rest.find(&query_lower) {
-        if pos > 0 {
-            row = row.child(raw_mono(rest[..pos].to_string(), 11., color));
-        }
-        let end = (pos + query_lower.len()).min(rest.len());
-        row = row.child(div().bg(p.brand[1]).child(raw_mono(rest[pos..end].to_string(), 11., color)));
-        rest = &rest[end..];
-        lower_rest = &lower_rest[end..];
-    }
-    if !rest.is_empty() {
-        row = row.child(raw_mono(rest.to_string(), 11., color));
+    for (segment, matched) in highlight_segments(&text, &query_lower) {
+        let part = raw_mono(segment, 11., color);
+        row = if matched { row.child(div().bg(p.brand[1]).child(part)) } else { row.child(part) };
     }
     row
 }
@@ -762,10 +809,27 @@ fn curl_tab(cx: &Cx<'_>) -> Div {
     super::code_view::code_tab(cx)
 }
 
-#[allow(dead_code)]
-fn _unused(cx: &Cx<'_>) -> Div {
-    let _ = apply_click_app(div(), |_| {});
-    let _ = hoverable(div(), &palette(cx.mode));
-    let _ = ThemeMode::Light;
-    div()
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_search_highlight_never_slices_invalid_boundaries() {
+        // Lowercasing "İ" expands to two chars, so byte offsets in the lowered
+        // string do not line up with the original text.
+        let text = "İstanbul ß Straße 中文";
+        for query in ["i", "İ", "ß", "ss", "中文", "ST", "notfound"] {
+            let segments = highlight_segments(text, &query.to_lowercase());
+            assert_eq!(segments.iter().map(|(s, _)| s.as_str()).collect::<String>(), text);
+        }
+        assert_eq!(
+            highlight_segments("Istanbul", "i"),
+            vec![("I".to_string(), true), ("stanbul".to_string(), false)]
+        );
+        assert_eq!(
+            highlight_segments("İstanbul", "i\u{307}"),
+            vec![("İ".to_string(), true), ("stanbul".to_string(), false)]
+        );
+    }
 }

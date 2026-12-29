@@ -991,14 +991,6 @@ pub fn mcp_panel(cx: &Cx<'_>) -> Div {
     col
 }
 
-#[allow(dead_code)]
-fn _keep(cx: &Cx<'_>) -> Div {
-    let _ = clickable_many(cx, div(), std::vec::Vec::new);
-    let _ = field(cx, "", "");
-    let _ = primary_button(cx, "unused", "x", || Intent::CloseModal);
-    let _ = section_title("", &palette(cx.mode));
-    div()
-}
 
 #[cfg(test)]
 mod tests {

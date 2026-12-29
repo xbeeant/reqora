@@ -591,10 +591,11 @@ fn restore_object(map: &Map<String, Value>, basis: Option<&Map<String, Value>>) 
                 && map.get("key").and_then(Value::as_str).is_some_and(crate::redact::is_sensitive_name)));
     let db_config = is_db_config(map);
     let mut out = Map::new();
+    let empty_map = Map::new();
     for (key, value) in map {
         let local_value = basis.and_then(|m| m.get(key));
         let next = if matches!(key.as_str(), "soap" | "mqtt") && value.is_object() {
-            restore_transport(value.as_object().expect("object"), local_value.and_then(Value::as_object))
+            restore_transport(value.as_object().unwrap_or(&empty_map), local_value.and_then(Value::as_object))
         } else if is_auth_record(key, value) {
             restore_auth(value, local_value)
         } else if db_config && key == "url" {

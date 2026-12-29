@@ -845,8 +845,6 @@ fn usable_rows(rows: &[Value]) -> Vec<&Value> {
 }
 
 fn environment_rows(snapshot: &Value) -> Vec<Value> {
-    let actual = snapshot.get("_actual").cloned().unwrap_or(Value::Null);
-    let _ = actual;
     let active_id = s(snapshot, "activeEnvironmentId");
     let environments = arr(snapshot, "environments");
     let active = environments.iter()
@@ -1737,8 +1735,6 @@ fn import_bruno(text: &str, warnings: &mut Vec<String>) -> Result<Vec<Value>, St
                 }
                 _ => {}
             }
-        } else if let Some((key, value)) = trimmed.split_once(':') {
-            let _ = (key, value);
         }
     }
     if url.trim().is_empty() {
@@ -1781,9 +1777,13 @@ fn import_httpie(text: &str, warnings: &mut Vec<String>) -> Result<Vec<Value>, S
         let url = if host.contains("://") { host } else { format!("{scheme}://{host}") };
         let mut headers = Vec::new();
         let mut fields = Vec::new();
+        let mut json_fields = serde_json::Map::new();
         for token in rest {
             if let Some((key, value)) = token.split_once(":=") {
-                let _ = (key, value);
+                // HTTPie `field:=json-value` sends raw JSON, not a string header.
+                let parsed = serde_json::from_str::<Value>(value)
+                    .unwrap_or_else(|_| Value::String(value.to_string()));
+                json_fields.insert(key.to_string(), parsed);
             } else if let Some((key, value)) = token.split_once(':') {
                 headers.push(kv_row(key, value, true));
             } else if let Some((key, value)) = token.split_once('=') {
@@ -1792,7 +1792,9 @@ fn import_httpie(text: &str, warnings: &mut Vec<String>) -> Result<Vec<Value>, S
         }
         let mut req = request_row("HTTPie 导入", &method, &url);
         req["headers"] = json!(headers);
-        if !fields.is_empty() {
+        if !json_fields.is_empty() {
+            req["body"] = json!({ "type": "json", "content": Value::Object(json_fields).to_string() });
+        } else if !fields.is_empty() {
             req["body"] = json!({ "type": "formUrlEncoded", "items": fields });
         }
         items.push(req);
@@ -1821,9 +1823,11 @@ fn import_hurl(text: &str, warnings: &mut Vec<String>) -> Result<Vec<Value>, Str
             }
             let next = lines.next().unwrap_or("");
             let t = next.trim();
-            if let Some(rest) = t.strip_prefix("HTTP") {
-                let _ = rest;
-            } else if let Some((key, value)) = t.split_once(':') {
+            if t.starts_with("HTTP") {
+                // HTTP response status line ends the request header block.
+                break;
+            }
+            if let Some((key, value)) = t.split_once(':') {
                 headers.push(kv_row(key.trim(), value.trim(), true));
             }
         }
@@ -1902,7 +1906,7 @@ pub fn parse_import(content: &str, format: &str) -> Result<ImportResult, String>
                 }
                 "har" => import_har(&root, &mut warnings),
                 "insomnia" => import_insomnia(&root, &mut warnings),
-                _ => unreachable!(),
+                other => Err(format!("不支持的导入格式: {other}")),
             }
         }
         "test-assets" => {
@@ -2580,11 +2584,9 @@ fn postman_tree(requests: &[&Value]) -> Vec<Value> {
                 continue;
             }
             let head = segments[depth].to_string();
-            if let Some(index) = seen_folders.iter().position(|seen| *seen == head) {
-                let target = &mut out[index];
-                let _ = target;
-                // Collect all rows sharing this folder head in one pass below.
-                let _ = index;
+            if seen_folders.contains(&head) {
+                // The first occurrence already collected all rows in this folder subtree.
+                continue;
             } else {
                 seen_folders.push(head.clone());
                 let prefix = segments[..=depth].join("/");
@@ -4153,5 +4155,40 @@ mod tests {
         let parsed = parse_import(&sleepless.to_string(), "insomnia").unwrap();
         assert_eq!(parsed.collections[0]["name"], "Demo");
         assert_eq!(parsed.collections[0]["items"][0]["folder"], "Auth");
+    }
+
+    #[test]
+    fn httpie_raw_json_and_hurl_response_separator_parse_without_dead_branches() {
+        let httpie = parse_import(
+            "http https://api.test/users X-A:1 count:=3 active:=true name:=\"Ada\"",
+            "httpie",
+        ).unwrap();
+        let item = &httpie.collections[0]["items"][0];
+        assert_eq!(item["body"]["type"], "json");
+        assert_eq!(serde_json::from_str::<Value>(item["body"]["content"].as_str().unwrap()).unwrap(),
+            json!({"count": 3, "active": true, "name": "Ada"}));
+        assert_eq!(item["headers"].as_array().unwrap().len(), 1);
+
+        let hurl = parse_import(
+            "POST https://api.test/echo\nContent-Type: application/json\nHTTP/1.1 200 OK\nContent-Type: text/plain\n",
+            "hurl",
+        ).unwrap();
+        let headers = hurl.collections[0]["items"][0]["headers"].as_array().unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0]["key"], "Content-Type");
+    }
+
+    #[test]
+    fn postman_tree_deduplicates_folder_heads() {
+        let mut snap = sample_snapshot();
+        let mut duplicate = snap["collections"][0]["items"][0].clone();
+        duplicate["name"] = "登录副本".into();
+        snap["collections"][0]["items"].as_array_mut().unwrap().push(duplicate);
+        let text = render_export(&snap, "postman-v21", None).unwrap();
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        let items = doc["item"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "root has the root-level request plus the 用户 folder");
+        let folder = items.iter().find(|item| item["name"] == "用户").unwrap();
+        assert_eq!(folder["item"].as_array().unwrap().len(), 2);
     }
 }

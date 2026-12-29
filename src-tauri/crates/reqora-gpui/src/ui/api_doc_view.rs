@@ -374,8 +374,8 @@ pub fn api_doc_view(cx: &Cx<'_>) -> Div {
     // Responses section.
     let response_available = cx.snap.response.is_some();
     let save_example = if response_available {
-        widgets::wb_button(cx, "docs-save-response", BtnKind::Ghost, Some(IconName::Save),
-            cx.t("docs.saveResponse"), || Intent::ApiDocOp(json!({ "op": "save-example" })))
+        div().child(widgets::wb_button(cx, "docs-save-response", BtnKind::Ghost, Some(IconName::Save),
+            cx.t("docs.saveResponse"), || Intent::ApiDocOp(json!({ "op": "save-example" }))))
     } else {
         div().opacity(0.5).child(widgets::wb_button(cx, "docs-save-response-disabled", BtnKind::Ghost, Some(IconName::Save),
             cx.t("docs.saveResponse"), || Intent::DismissToast))
@@ -459,6 +459,7 @@ pub fn api_doc_view(cx: &Cx<'_>) -> Div {
             card = card.child(render_response_params(cx, &example_id, example));
             // Response body.
             let editing = editing_body == example_id;
+            let body_scroll_id = format!("doc-response-body:{example_id}");
             let edit_body_btn = clickable_many(cx,
                 div().h(px(24.)).px(px(7.)).flex().items_center().gap(px(4.)).rounded(px(6.)).border_1().border_color(p.border).bg(p.surface)
                     .child(icon(IconName::Pencil, 11., p.ink_soft))
@@ -486,7 +487,8 @@ pub fn api_doc_view(cx: &Cx<'_>) -> Div {
             if editing {
                 card = card.child(widgets::area_box(cx, "modal:docs.bodyDraft", 150.));
             } else {
-                card = card.child(div().max_h(px(240.)).scroll_y().rounded(px(6.)).border_1().border_color(p.border).bg(p.code_bg).p(px(8.))
+                card = card.child(div().max_h(px(240.)).scroll_y_id(body_scroll_id)
+                    .rounded(px(6.)).border_1().border_color(p.border).bg(p.code_bg).p(px(8.))
                     .child(raw_mono(formatted_body, 11., p.code_ink)));
             }
         }

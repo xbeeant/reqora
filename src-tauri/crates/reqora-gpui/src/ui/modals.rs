@@ -6,7 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Div, MouseButton, div, px};
 use serde_json::{Value, json};
 
-use crate::state::{DetailTab, Intent, SideView};
+use crate::state::{Intent, SideView};
 use crate::theme::{method_color, palette};
 
 use super::widgets::ScrollExt;
@@ -1497,6 +1497,8 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         _ => None,
     };
     let close_tip: gpui_kit::SharedString = crate::i18n::localize_text("关闭").into();
+    let width = super::widgets::clamp_modal_width(cx, width);
+    let max_h = super::widgets::clamp_modal_height(cx, 620.);
     let close = super::widgets::icon_button(
         cx, "modal-close", gpui_kit::assets::IconName::X, 28., 16., false, Some(close_tip),
         || Intent::CloseModal,
@@ -1506,28 +1508,32 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         .on_mouse_down(MouseButton::Left, move |_, _, _| {
             if let Some(dispatch) = &backdrop_dispatch { dispatch(Intent::CloseModal); }
         });
-    super::widgets::entrance_animation(
-        div().absolute().inset_0().flex().items_center().justify_center()
-            .child(backdrop)
-            .child(super::widgets::modal_shadow(
-                // Block mouse hit-testing from falling through the dialog to
-                // the backdrops behind it: otherwise every click on content
-                // inside the dialog also triggers the backdrop's CloseModal.
-                div().occlude().w(px(width)).max_h(px(620.)).rounded(px(12.))
-                    .border_1().border_color(p.border).bg(p.surface)
-                    .p(px(20.)).flex().flex_col().gap(px(10.)),
-                cx.mode,
-            )
+    let dialog = super::widgets::with_accessibility(
+        // Block mouse hit-testing from falling through the dialog to
+        // the backdrops behind it: otherwise every click on content
+        // inside the dialog also triggers the backdrop's CloseModal.
+        div().occlude()
+            .shadow(super::widgets::modal_shadow_styles(cx.mode))
+            .w(px(width)).max_h(px(max_h)).rounded(px(12.))
+            .border_1().border_color(p.border).bg(p.surface)
+            .p(px(20.)).flex().flex_col().gap(px(10.))
             .child(div().flex().items_center().gap(px(8.))
-                .child(super::widgets::text(title, 14., p.ink, gpui_kit::FontWeight::SEMIBOLD))
+                .child(super::widgets::text(title.clone(), 14., p.ink, gpui_kit::FontWeight::SEMIBOLD))
                 .child(div().ml_auto().child(close)))
             .child(label(hint, 10.5, p.ink_faint))
             .child(div().h(px(1.)).bg(p.border))
             .child(div().flex_1().min_h(px(0.)).min_w(px(0.)).scroll_y().child(body))
             .when_some(footer, |el, footer| el
                 .child(div().h(px(1.)).bg(p.border))
-                .child(footer))
-        ),
+                .child(footer)),
+        "reqora-modal-dialog",
+        gpui_kit::Role::Dialog,
+        title,
+    );
+    super::widgets::entrance_animation(
+        div().absolute().inset_0().flex().items_center().justify_center()
+            .child(backdrop)
+            .child(dialog),
         "reqora-modal",
     )
 }
@@ -1581,15 +1587,4 @@ pub fn load_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
     )
 }
 
-#[allow(dead_code)]
-fn _keep(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let _ = section_title("", &p);
-    let _ = close_dummy(cx);
-    let _ = empty_state("", "", cx.mode);
-    let _ = detail_dummy();
-    div()
-}
 
-fn close_dummy(cx: &Cx<'_>) -> Div { div().child(button(cx, "noop", "", || Intent::CloseModal)) }
-fn detail_dummy() -> DetailTab { DetailTab::Debug }

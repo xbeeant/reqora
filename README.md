@@ -111,52 +111,18 @@ cargo build -p reqora-gpui --release  # release：产物 src-tauri/target/releas
 src-tauri/target/debug/reqora-gpui    # 或在 src-tauri/ 下 ./target/debug/reqora-gpui
 ```
 
-常用门禁命令：
-
-```bash
-cd src-tauri
-cargo test -p reqora-gpui -- --test-threads=1                    # GPUI 单测
-cargo clippy -p reqora-gpui --all-targets -- -D warnings          # lint 零告警
-cd ..
-bun run contract:check                     # wire 契约生成物一致性
-node --test test/dualImplementation.test.mjs   # TS ↔ Rust 双实现 golden vectors
-```
-
-> 仓库根还有 `bun run cargo:test` / `bun run cargo:clippy`，分别等价于整个 workspace 的 `cargo test --lib` 与 `cargo clippy -- -D warnings`（CI 口径）。
-
-### 构建与运行 GPUI 版本
-
-GPUI 版是用 Rust + [GPUI](https://www.gpui.org) 实现的原生桌面窗口，位于 `src-tauri/crates/reqora-gpui`，与 Tauri 壳共享同一个 cargo workspace（根清单为 `src-tauri/Cargo.toml`，目标产物统一落在 `src-tauri/target/`）。
-
-前置依赖与上表一致：**Rust 1.91+（edition 2024）** 为必需；Node 22+ / Bun 1.3+ 仅在跑门禁脚本（`contract:check`、dualImplementation 测试）时需要；平台支持 macOS / Windows / Linux，与 Tauri 版相同。
-
-构建（`cargo` 需在 `src-tauri/` 目录内运行，HTTP/3 所需 rustflags 来自仓库根 `.cargo/config.toml`，从根目录用 `--manifest-path src-tauri/Cargo.toml` 调用同样生效）：
-
-```bash
-cd src-tauri
-cargo build -p reqora-gpui            # debug：产物 src-tauri/target/debug/reqora-gpui
-cargo build -p reqora-gpui --release  # release：产物 src-tauri/target/release/reqora-gpui
-```
-
-离线 / 内网场景：依赖已在本机 cargo 缓存（或已 vendor）时加 `--offline`，例如 `cargo build -p reqora-gpui --offline`；网络受限时也可像 QA 基线那样指定镜像源，如 `cargo build -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"'`。
-
-运行方式 —— 直接执行二进制即可，无需 Vite dev server 或 WebView（与 Web/Tauri 版的 `bun run tauri:dev` 不同，它是单一原生窗口进程）：
-
-```bash
-src-tauri/target/debug/reqora-gpui    # 或在 src-tauri/ 下 ./target/debug/reqora-gpui
-```
-
 Release 打包（`cargo build --release -p reqora-gpui` 后封装为可分发安装包，产物默认落在 `dist-gpui/`）：
 
 ```bash
 cd src-tauri && cargo build --release -p reqora-gpui --offline && cd ..
 node scripts/build-gpui-release.mjs --skip-build     # macOS: Reqora-GPUI-<version>-<arch>.dmg 与 .zip
-                                                      # Windows/Linux: Reqora-GPUI-<version>-x64.zip / reqora-gpui-<version>-<arch>.zip
+                                                      # Windows: Reqora-GPUI-<version>-<arch>-setup.exe（NSIS 安装包；加 --portable-zip 另出便携 .zip）
+                                                      # Linux: reqora-gpui-<version>-<arch>.zip
 # 或一步完成（构建 + 打包）：node scripts/build-gpui-release.mjs
 # 一键发布时同时产出 GPUI 包：node scripts/release.mjs --gpui
 ```
 
-macOS 的 `.app` 与 DMG 由系统自带 `hdiutil` 生成，无需 `create-dmg` / `appdmg`；若已配置 `APPLE_SIGNING_IDENTITY` 会调用 `codesign`，否则与 Tauri 版一样产出**未签名、未公证**的安装包（首次打开需按上方「签名提示」放行）。若先执行 `node scripts/stage-bundle-assets.mjs --strict`，MCP / skills / `reqora-send` sidecar 会一并打进安装包的 `Contents/Resources/bundle-assets/`（zip 包在 `resources/`；GPUI 版解包后需自行放到 `~/.reqora/` 才能被当前引擎读取）。GPUI 版暂不接入 Tauri 的 Windows-only `update.json` 自更新链路，只支持版本检查。
+macOS 的 `.app` 与 DMG 由系统自带 `hdiutil` 生成，无需 `create-dmg` / `appdmg`；若已配置 `APPLE_SIGNING_IDENTITY` 会调用 `codesign`，否则与 Tauri 版一样产出**未签名、未公证**的安装包（首次打开需按上方「签名提示」放行）。Windows 安装包由 NSIS 3（`makensis`）根据 `scripts/gpui-windows.nsi` 生成，按用户安装到 `%LOCALAPPDATA%\Programs\Reqora GPUI`（无需管理员权限），并创建开始菜单 / 桌面快捷方式与卸载项；`makensis` 查找顺序为 `MAKENSIS` 环境变量 → `PATH` → `C:\Program Files (x86)\NSIS\makensis.exe`，缺失时会明确报错。Windows 版未做代码签名，SmartScreen 首次提示属预期行为。若先执行 `node scripts/stage-bundle-assets.mjs --strict`，MCP / skills / `reqora-send` sidecar 会一并打进安装包的 `Contents/Resources/bundle-assets/`、Windows 安装目录的 `resources/` 或 zip 的 `resources/`（GPUI 版解包后需自行放到 `~/.reqora/` 才能被当前引擎读取）。GPUI 版暂不接入 Tauri 的 Windows-only `update.json` 自更新链路，只支持版本检查。
 
 常用门禁命令：
 

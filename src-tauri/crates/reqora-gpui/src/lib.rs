@@ -17,4 +17,5 @@ pub mod transfer;
 pub mod engine;
 pub mod git_native;
 pub mod i18n;
+pub mod instance_lock;
 pub mod redact;

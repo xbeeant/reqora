@@ -37,7 +37,7 @@ pub fn empty_param_meta() -> Value {
 pub fn doc_of(draft: &Value) -> Value {
     let mut doc = empty_doc();
     if let Some(stored) = draft.get("doc").and_then(Value::as_object) {
-        let target = doc.as_object_mut().expect("doc object");
+        let Some(target) = doc.as_object_mut() else { return doc };
         for (key, value) in stored {
             if key == "paramMeta" {
                 if value.is_object() {

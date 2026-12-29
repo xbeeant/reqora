@@ -743,22 +743,6 @@ fn diff_table(
     section.child(table)
 }
 
-fn select_box(
-    cx: &Cx<'_>,
-    current_label: impl Into<String>,
-    target: ContextMenuTarget,
-    x: f32,
-    y: f32,
-) -> Div {
-    let p = palette(cx.mode);
-    clickable(cx,
-        div().h(px(30.)).px(px(9.)).flex().items_center().justify_between().gap(px(8.))
-            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
-            .child(label(current_label.into(), 11., p.ink))
-            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
-        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y))
-}
-
 fn compare_view(cx: &Cx<'_>, envs: &[Value], target: &Value) -> Div {
     let p = palette(cx.mode);
     let target_id = s(target, "id").to_string();
@@ -790,7 +774,7 @@ fn compare_view(cx: &Cx<'_>, envs: &[Value], target: &Value) -> Div {
             (id, if name.trim().is_empty() { cx.t("modals.env.unnamed") } else { name.to_string() })
         })
         .collect();
-    let picker = select_box(
+    let picker = super::widgets::select_box(
         cx,
         source_name,
         ContextMenuTarget::ModalSelect {

@@ -17,10 +17,22 @@ use super::Cx;
 use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
 use super::widgets::{
-    icon, icon_button, mini_badge, raw_label, raw_mono, raw_text, section_title, button, empty_state,
-    clickable, clickable_many, clickable_tip, clickable_tip_many, clickable_double, apply_click,
+    icon, icon_button, mini_badge, raw_label, raw_mono, raw_text, button, empty_state,
+    clickable, clickable_tip, clickable_tip_many, clickable_double, apply_click, apply_click_id,
     focus_visible, on_intent, label,
 };
+
+/// Web `TreeRows.tsx` drag feedback: the dragged row is dimmed while a hovered
+/// drop target shows a 2px insertion line above it.
+pub fn drag_row_opacity(snap: &crate::workspace::WorkspaceSnapshot, row_id: &str) -> f32 {
+    if snap.dragging.as_deref() == Some(row_id) { 0.5 } else { 1.0 }
+}
+
+pub fn drag_insertion_line(snap: &crate::workspace::WorkspaceSnapshot, row_id: &str) -> bool {
+    snap.dragging.is_some()
+        && snap.drag_hover.as_deref() == Some(row_id)
+        && snap.dragging.as_deref() != Some(row_id)
+}
 
 fn action_icon(p: &Palette, name: IconName) -> Div {
     div().w(px(24.)).h(px(24.)).flex().flex_shrink_0().items_center().justify_center().rounded(px(7.))
@@ -349,18 +361,31 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             .child(new_req).child(new_folder).child(auth_btn).child(delete_btn);
         let down = cx.dispatch.clone();
         let up = cx.dispatch.clone();
+        let hover = cx.dispatch.clone();
+        let dragging_active = cx.snap.dragging.is_some();
         let drag_payload = format!("col:{col_id}");
         let target_id = format!("col:{col_id}");
-        let head = div().flex().items_center().gap(px(1.))
+        let hover_target = target_id.clone();
+        let mut head = div().flex().items_center().gap(px(1.))
             .group(group_id)
             .child(head_cell)
             .child(actions)
+            .when(drag_row_opacity(cx.snap, &target_id) < 1., |el| el.opacity(0.5))
+            .on_mouse_move(move |_, _, _| {
+                if dragging_active && let Some(d) = &hover {
+                    d(Intent::SetDragHover(Some(hover_target.clone())));
+                }
+            })
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 if let Some(d) = &down { d(Intent::BeginDrag(drag_payload.clone())); }
             })
             .on_mouse_up(MouseButton::Left, move |_, _, _| {
                 if let Some(d) = &up { d(Intent::DropOn(target_id.clone())); }
             });
+        if drag_insertion_line(cx.snap, &format!("col:{col_id}")) {
+            head = head.child(div().absolute().top(px(-1.)).left_0().right_0().h(px(2.))
+                .bg(palette(cx.mode).brand[6]));
+        }
         tree = tree.child(div().mb(px(4.)).child(head));
         if collapsed { continue; }
 
@@ -499,9 +524,11 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
         .child(icon(if selected { IconName::SquareCheck } else { IconName::Square }, 10.,
             if selected { p.brand[5] } else { p.ink_faint }))
     };
+    let drag_id = format!("req:{id}");
     let mut row = div().flex().items_start().gap(px(6.))
         .pl(px(12. + folder_depth as f32 * 10.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
         .group(group_id.clone())
+        .when(drag_row_opacity(cx.snap, &drag_id) < 1., |el| el.opacity(0.5))
         .when(active, |el| el.bg(p.brand[0]))
         .when(selected && !active, |el| el.bg(p.surface_sunken))
         .when(!active, |el| el.hover(move |style| style.bg(hover_bg)))
@@ -525,8 +552,13 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
             move || request_row_action_intents("delete", &del_id),
         ));
     row = row.child(hover_actions);
+    if drag_insertion_line(cx.snap, &drag_id) {
+        row = row.child(div().absolute().top(px(-1.)).left_0().right_0().h(px(2.)).bg(p.brand[6]));
+    }
     let down = cx.dispatch.clone();
     let up = cx.dispatch.clone();
+    let hover = cx.dispatch.clone();
+    let dragging_active = cx.snap.dragging.is_some();
     let ctx = cx.dispatch.clone();
     let ctx_id = id.clone();
     let ctx_name = req_name;
@@ -535,12 +567,19 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
     let ctx_collection = cx.snap.snapshot.get("collections").and_then(Value::as_array)
         .and_then(|cols| cols.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(col_id)));
     let ctx_folders = ctx_collection.map(crate::ui::context_menu::folder_paths).unwrap_or_default();
-    let drag_payload = format!("req:{id}");
-    let target = format!("req:{id}");
-    apply_click(
+    let drag_payload = drag_id.clone();
+    let target = drag_id.clone();
+    let hover_target = drag_id;
+    apply_click_id(
         focus_visible(row.tab_index(0), &p),
+        format!("reqora-request-row:{id}"),
         on_intent(cx, move || Intent::SelectRequest(id.clone())),
     )
+    .on_mouse_move(move |_, _, _| {
+        if dragging_active && let Some(d) = &hover {
+            d(Intent::SetDragHover(Some(hover_target.clone())));
+        }
+    })
     .on_mouse_down(MouseButton::Right, move |event, _, _| {
         crate::ui::context_menu::dispatch_open(&ctx,
             crate::ui::context_menu::ContextMenuTarget::TreeRequest {
@@ -817,14 +856,6 @@ fn history_list(cx: &Cx<'_>) -> Div {
     col.child(list_scroll(cx, body))
 }
 
-#[allow(dead_code)]
-fn _keep(cx: &Cx<'_>) -> Div {
-    let p = palette(cx.mode);
-    let _ = section_title("", &p);
-    let _ = mini_badge("", &p);
-    let _ = clickable_many(cx, div(), Vec::new);
-    div()
-}
 
 #[cfg(test)]
 mod sidebar_tests {
@@ -874,9 +905,10 @@ mod sidebar_tests {
             request_name: "接口 1".into(), folder: "".into(),
             folders: (0..20).map(|i| format!("group-{}/sub-{}", i % 5, i % 4)).collect(),
         };
+        let menu_scroll = gpui_kit::ScrollHandle::default();
         let _ = crate::ui::context_menu::overlay(&cx, Some(&crate::ui::context_menu::ContextMenu {
             target: menu, x: 40., y: 40., highlight: None,
-        }));
+        }), &menu_scroll);
     }
 
     #[test]

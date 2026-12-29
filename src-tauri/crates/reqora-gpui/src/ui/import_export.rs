@@ -40,22 +40,6 @@ fn mode(cx: &Cx<'_>) -> String {
     if value.is_empty() { "import".into() } else { value }
 }
 
-fn select_box(
-    cx: &Cx<'_>,
-    current_label: impl Into<String>,
-    target: ContextMenuTarget,
-    x: f32,
-    y: f32,
-) -> Div {
-    let p = palette(cx.mode);
-    clickable(cx,
-        div().h(px(30.)).px(px(9.)).flex().items_center().justify_between().gap(px(8.))
-            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
-            .child(label(current_label.into(), 11., p.ink))
-            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
-        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y))
-}
-
 fn tab_segment(cx: &Cx<'_>, current: &str) -> Div {
     let p = palette(cx.mode);
     let items = [("import", cx.t("modals.importExport.tabImport")), ("export", cx.t("modals.importExport.tabExport"))];
@@ -345,7 +329,7 @@ fn import_view(cx: &Cx<'_>) -> Div {
     let (target_id, collection_options) = target_collections(cx);
     let target_name = collection_options.iter().find(|(id, _)| *id == target_id)
         .map(|(_, name)| name.clone()).unwrap_or_else(|| cx.t("modals.importExport.newCollectionOption"));
-    let collection_picker = select_box(
+    let collection_picker = super::widgets::select_box(
         cx,
         target_name,
         ContextMenuTarget::ModalSelect {
@@ -378,7 +362,7 @@ fn import_view(cx: &Cx<'_>) -> Div {
     };
     let folder_label = folder_options.iter().find(|(id, _)| *id == folder_choice)
         .map(|(_, label)| label.clone()).unwrap_or_else(|| cx.t("modals.importExport.folder.keepOption"));
-    let folder_picker = select_box(
+    let folder_picker = super::widgets::select_box(
         cx,
         folder_label,
         ContextMenuTarget::ModalSelect {

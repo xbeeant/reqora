@@ -3,6 +3,7 @@ name = "reqora-gpui"
 version = "0.0.4"
 edition = "2024"
 license = "MIT"
+build = "build.rs"
 
 [dependencies]
 gpui-kit = "=1.0.0"
@@ -19,8 +20,13 @@ base64 = { workspace = true }
 ring = { workspace = true }
 reqora = { path = "../.." }
 tauri = { version = "2", features = [] }
+libc = "0.2"
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"
 
 [dev-dependencies]
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = { workspace = true }
 

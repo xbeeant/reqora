@@ -12,6 +12,7 @@ use crate::state::{DesktopSnapshot, Intent, OpenTab, SideView, Snapshot};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -27,6 +28,22 @@ const MAX_BODY_CHARS: usize = 512 * 1024;
 
 fn now_ms() -> u64 {
     reqora_lib::logging::now_millis()
+}
+
+/// Latest real window viewport (bits of f32, 0 = not measured yet). Used by
+/// the serial worker to clamp context menus to the actual window instead of a
+/// hardcoded default size.
+static VIEWPORT_WIDTH: AtomicU32 = AtomicU32::new(0);
+static VIEWPORT_HEIGHT: AtomicU32 = AtomicU32::new(0);
+
+fn current_viewport() -> (f32, f32) {
+    let w = f32::from_bits(VIEWPORT_WIDTH.load(Ordering::Relaxed));
+    let h = f32::from_bits(VIEWPORT_HEIGHT.load(Ordering::Relaxed));
+    if w.is_finite() && h.is_finite() && w > 0. && h > 0. {
+        (w, h)
+    } else {
+        (1536., 975.)
+    }
 }
 
 /// A clonable handle that enqueues intents into the single workspace queue.
@@ -47,11 +64,6 @@ impl SenderHandle {
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
-        if let Intent::OpenContextMenu(target, x, y) = &intent {
-            let mut menu = crate::ui::context_menu::ContextMenu { target: (**target).clone(), x: *x, y: *y, highlight: None };
-            menu.clamp(1536., 975.);
-            state.pending_context_menu = Some(menu);
-        }
         state.queue.push_back(Task { generation, intent });
         condvar.notify_one();
         Ok(())
@@ -82,6 +94,9 @@ pub struct WorkspaceSnapshot {
     pub send_menu_open: bool,
     /// Right-click context menu open state (mirrors Web `treeMenu` / `menu`).
     pub context_menu_open: bool,
+    /// Single source of truth for the active context menu: position, target and
+    /// keyboard highlight travel together in the published snapshot.
+    pub context_menu: Option<crate::ui::context_menu::ContextMenu>,
     pub modal: String,
     pub search_query: String,
     pub logs: Vec<String>,
@@ -117,6 +132,7 @@ pub log_sources: Vec<String>,
     pub runtime: Value,
     pub lang: String,
     pub dragging: Option<String>,
+    pub drag_hover: Option<String>,
     pub dragging_tab: Option<String>,
     pub resolved_url: String,
     pub missing_variables: Vec<String>,
@@ -150,6 +166,10 @@ pub log_sources: Vec<String>,
     /// Last on-disk `workspace_rev` baseline used for CAS saves and external
     /// change polling (window focus + 2s timer, matching the Web store).
     pub workspace_rev: Option<i64>,
+    /// Transient flag: the published snapshot has unflushed persisted changes.
+    pub autosave_dirty: bool,
+    /// First rendered line of the virtualized response body window.
+    pub response_line_offset: usize,
     /// True only after a workspace snapshot loaded successfully. Blocks
     /// autosave/force-overwrite after a failed load or project switch.
     pub loaded: bool,
@@ -185,6 +205,7 @@ impl Default for WorkspaceSnapshot {
         Self {
             generation: 0,
             context_menu_open: false,
+            context_menu: None,
             snapshot: {
                 let mut snapshot = json!({
                     "version": 1, "collections": [], "environments": [], "seeded": false,
@@ -223,6 +244,7 @@ impl Default for WorkspaceSnapshot {
             runtime: Value::Null,
             lang: "zh".into(),
             dragging: None,
+            drag_hover: None,
             dragging_tab: None,
             resolved_url: String::new(),
             missing_variables: Vec::new(),
@@ -247,6 +269,8 @@ impl Default for WorkspaceSnapshot {
             load_error: None,
             disk_base: None,
             workspace_rev: None,
+            autosave_dirty: false,
+            response_line_offset: 0,
             loaded: false,
             external_epoch: 0,
             sync_mode: "local".into(),
@@ -327,12 +351,17 @@ struct Task {
 }
 
 struct Shared {
-    snapshot: WorkspaceSnapshot,
+    /// Published snapshot behind an Arc: render and subscribers clone the Arc
+    /// (O(1)) instead of deep-cloning the whole workspace on every frame.
+    snapshot: Arc<WorkspaceSnapshot>,
     generation: Generation,
     published: Generation,
     queue: VecDeque<Task>,
-    subscribers: Vec<Sender<WorkspaceSnapshot>>,
-    pending_context_menu: Option<crate::ui::context_menu::ContextMenu>,
+    subscribers: Vec<Sender<Arc<WorkspaceSnapshot>>>,
+    /// Real window viewport for clamping context menus (updated on render).
+    viewport: (f32, f32),
+    /// A debounced autosave timer is already scheduled for this worker.
+    autosave_timer: bool,
     closed: bool,
 }
 
@@ -345,12 +374,13 @@ impl Workspace {
     pub fn start() -> Self {
         let shared = Arc::new((
             Mutex::new(Shared {
-                snapshot: WorkspaceSnapshot::default(),
+                snapshot: Arc::new(WorkspaceSnapshot::default()),
                 generation: 0,
                 published: 0,
                 queue: VecDeque::new(),
                 subscribers: Vec::new(),
-                pending_context_menu: None,
+                viewport: (1536., 975.),
+                autosave_timer: false,
                 closed: false,
             }),
             Condvar::new(),
@@ -382,29 +412,36 @@ impl Workspace {
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
-        if let Intent::OpenContextMenu(target, x, y) = &intent {
-            let mut menu = crate::ui::context_menu::ContextMenu { target: (**target).clone(), x: *x, y: *y, highlight: None };
-            menu.clamp(1536., 975.);
-            state.pending_context_menu = Some(menu);
-        }
         state.queue.push_back(Task { generation, intent });
         condvar.notify_one();
     }
 
-    pub fn snapshot(&self) -> WorkspaceSnapshot {
-        self.shared.0.lock().map(|s| s.snapshot.clone()).unwrap_or_default()
+    pub fn snapshot(&self) -> Arc<WorkspaceSnapshot> {
+        self.shared.0.lock()
+            .map(|s| s.snapshot.clone())
+            .unwrap_or_else(|_| Arc::new(WorkspaceSnapshot::default()))
     }
 
-    /// Take a pointer-positioned context menu emitted by the worker.
-    pub fn take_context_menu(&self) -> Option<crate::ui::context_menu::ContextMenu> {
-        self.shared.0.lock().ok()?.pending_context_menu.take()
+    /// Update the real viewport used to clamp context menus.
+    pub fn set_viewport(&self, width: f32, height: f32) {
+        if width.is_finite() && height.is_finite() && width > 0. && height > 0. {
+            VIEWPORT_WIDTH.store(width.to_bits(), Ordering::Relaxed);
+            VIEWPORT_HEIGHT.store(height.to_bits(), Ordering::Relaxed);
+            if let Ok(mut state) = self.shared.0.lock() {
+                state.viewport = (width, height);
+            }
+        }
+    }
+
+    pub fn viewport(&self) -> (f32, f32) {
+        current_viewport()
     }
 
     pub fn generation(&self) -> Generation {
         self.shared.0.lock().map(|s| s.generation).unwrap_or(0)
     }
 
-    pub fn subscribe(&self) -> Receiver<WorkspaceSnapshot> {
+    pub fn subscribe(&self) -> Receiver<Arc<WorkspaceSnapshot>> {
         let (tx, rx) = channel();
         if let Ok(mut state) = self.shared.0.lock() {
             let _ = tx.send(state.snapshot.clone());
@@ -452,7 +489,6 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             if task.generation < state.published {
                 return Some((task, None, false));
             }
-            let snapshot_before = state.snapshot.clone();
             let starts_send = matches!(
                 &task.intent,
                 Intent::SendRequest(_) | Intent::SendCurrent | Intent::SendCurrentDownload
@@ -460,29 +496,33 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             // A send that arrives while one is already in flight is applied as
             // a no-op inline (its guard sees `is_sending`); only the first one
             // is spawned as a heavy task.
-            let starts_sync = sync_op_is_blocking(&task.intent) && !snapshot_before.git_busy;
-            let spawn_heavy = (starts_send && !snapshot_before.is_sending) || starts_sync;
+            let starts_sync = sync_op_is_blocking(&task.intent) && !state.snapshot.git_busy;
+            let spawn_heavy = (starts_send && !state.snapshot.is_sending) || starts_sync;
+            // Heavy tasks run against the pre-flag snapshot so their own guard
+            // (`is_sending` / `git_busy`) does not see the pre-published busy flag.
+            let base = spawn_heavy.then(|| (*state.snapshot).clone());
             if starts_send {
-                state.snapshot.is_sending = true;
-                let inflight = state.snapshot.clone();
-                state.subscribers.retain(|tx| tx.send(inflight.clone()).is_ok());
+                Arc::make_mut(&mut state.snapshot).is_sending = true;
+                let published = state.snapshot.clone();
+                state.subscribers.retain(|tx| tx.send(published.clone()).is_ok());
             }
             if starts_sync {
                 // Publish the busy flag before the blocking sync starts so the
                 // status bar shows "同步进行中" while git runs off-worker.
-                state.snapshot.git_busy = true;
-                let inflight = state.snapshot.clone();
-                state.subscribers.retain(|tx| tx.send(inflight.clone()).is_ok());
+                Arc::make_mut(&mut state.snapshot).git_busy = true;
+                let published = state.snapshot.clone();
+                state.subscribers.retain(|tx| tx.send(published.clone()).is_ok());
             }
-            Some((task, Some(snapshot_before), spawn_heavy))
+            Some((task, base, spawn_heavy))
         }).await;
-        let Some((task, Some(previous), heavy)) = queued else { continue };
+        let Some((task, base, heavy)) = queued else { continue };
         if heavy && is_heavy(&task.intent) {
             // Long-running send/protocol/run work leaves the state worker: it
             // runs on the shared runtime against a private snapshot clone and
             // re-enters the single-writer queue as `WorkerDone`, preserving
             // monotonic generation ordering.
             let shared2 = shared.clone();
+            let previous = base.unwrap_or_default();
             let base = previous.clone();
             let sync_offload = sync_op_is_blocking(&task.intent);
             let cancellable = matches!(
@@ -522,13 +562,84 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             });
             continue;
         }
-        let next = apply(task.generation, previous, task.intent).await;
+        let previous = {
+            let (lock, _) = &*shared;
+            let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            (*state.snapshot).clone()
+        };
+        let next = apply_inner(task.generation, previous, task.intent, PersistMode::Debounced).await;
         let (lock, _) = &*shared;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        state.snapshot = next.clone();
+        state.snapshot = Arc::new(next);
         state.published = task.generation;
-        state.subscribers.retain(|tx| tx.send(next.clone()).is_ok());
+        let published = state.snapshot.clone();
+        state.subscribers.retain(|tx| tx.send(published.clone()).is_ok());
+        // Debounce disk writes: coalesce a burst of keystrokes into a single
+        // save, while keeping the in-memory published snapshot immediate.
+        if state.snapshot.autosave_dirty && !state.autosave_timer && !state.closed {
+            state.autosave_timer = true;
+            let sender = SenderHandle(shared.clone());
+            let timer_shared = shared.clone();
+            tokio::spawn(async move {
+                smol::Timer::after(std::time::Duration::from_millis(AUTOSAVE_DEBOUNCE_MS)).await;
+                {
+                    let (lock, _) = &*timer_shared;
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.autosave_timer = false;
+                }
+                let _ = sender.send(Intent::FlushAutosave);
+            });
+        }
     }
+}
+
+/// Debounce window for autosaving draft edits (Web coalesces row writes too).
+const AUTOSAVE_DEBOUNCE_MS: u64 = 350;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PersistMode {
+    /// Persist synchronously at the end of `apply` (used by direct unit tests
+    /// and heavy-task result snapshots).
+    Immediate,
+    /// Mark the snapshot dirty and let the worker's debounced timer flush it.
+    Debounced,
+}
+
+/// O(1) dirty-path check: pure UI/view intents never mutate the persisted
+/// snapshot, so keystrokes only flag `autosave_dirty` instead of cloning and
+/// deep-comparing the whole workspace on every event.
+fn intent_touches_snapshot(intent: &Intent) -> bool {
+    !matches!(
+        intent,
+        Intent::SetView(_)
+            | Intent::SetDetailTab(_)
+            | Intent::SetEditorTab(_)
+            | Intent::SetResponseTab(_)
+            | Intent::SetSettingsTab(_)
+            | Intent::OpenContextMenu(..)
+            | Intent::CloseContextMenu
+            | Intent::SetContextMenuHighlight(_)
+            | Intent::CloseOtherTabs(_)
+            | Intent::CloseTabsWhere(..)
+            | Intent::CloseAllTabs
+            | Intent::OpenModal(_)
+            | Intent::CloseModal
+            | Intent::SetModalField(..)
+            | Intent::ResetModalField(_)
+            | Intent::SetSearchQuery(_)
+            | Intent::SetFindQuery(_)
+            | Intent::ToggleSelectRequest(_)
+            | Intent::BeginDrag(_)
+            | Intent::DropOn(_)
+            | Intent::BeginTabDrag(_)
+            | Intent::DropOnTab(_)
+            | Intent::CancelSend(_)
+            | Intent::CheckExternalChanges(_)
+            | Intent::FlushAutosave
+            | Intent::ScrollResponseLines(..)
+            | Intent::ResetResponseLineWindow
+            | Intent::SetDragHover(_)
+    )
 }
 
 /// Intents whose `apply` performs network/process I/O long enough to stall the
@@ -570,6 +681,9 @@ fn sync_op_is_blocking(intent: &Intent) -> bool {
 /// result fields are taken from the completed task; the persisted snapshot is
 /// merged three-way (base -> result) so concurrent user edits win on conflict.
 fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, result: &WorkspaceSnapshot) {
+    if state.response != base.response {
+        state.response_line_offset = 0;
+    }
     state.response = result.response.clone();
     state.is_sending = result.is_sending;
     state.protocol_result = result.protocol_result.clone();
@@ -599,11 +713,7 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     state.history_stats = result.history_stats.clone();
     state.history_next_cursor = result.history_next_cursor.clone();
     state.history_diff = result.history_diff.clone();
-    if result.logs.len() >= state.logs.len() {
-        state.logs = result.logs.clone();
-        state.log_times.resize(state.logs.len(), 0);
-        state.log_sources.resize(state.logs.len(), "http".into());
-    }
+    merge_console_logs(state, result);
     state.toast = result.toast.clone();
     if result.error.is_some() {
         state.error = result.error.clone();
@@ -624,6 +734,32 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     } else {
         merge_json_three_way(&mut state.snapshot, &base.snapshot, &result.snapshot);
     }
+}
+
+/// Merge console logs produced by a heavy task with concurrent user log lines,
+/// keeping `logs` / `log_times` / `log_sources` aligned by index. The task's
+/// timestamps and sources are preserved instead of being reset to defaults.
+fn merge_console_logs(state: &mut WorkspaceSnapshot, result: &WorkspaceSnapshot) {
+    let common = state.logs.iter().zip(&result.logs).take_while(|(a, b)| a == b).count();
+    let mut logs = state.logs.clone();
+    let mut times = state.log_times.clone();
+    let mut sources = state.log_sources.clone();
+    times.resize(logs.len(), 0);
+    sources.resize(logs.len(), "http".into());
+    for (index, line) in result.logs.iter().enumerate().skip(common) {
+        logs.push(line.clone());
+        times.push(result.log_times.get(index).copied().unwrap_or_else(now_ms));
+        sources.push(result.log_sources.get(index).cloned().unwrap_or_else(|| "http".into()));
+    }
+    if logs.len() > MAX_LOGS {
+        let drop = logs.len() - MAX_LOGS;
+        logs.drain(..drop);
+        times.drain(..drop);
+        sources.drain(..drop);
+    }
+    state.logs = logs;
+    state.log_times = times;
+    state.log_sources = sources;
 }
 
 /// Merge a completed offloaded Git sync task (`SyncWorkerDone`). Sync only
@@ -1184,10 +1320,12 @@ pub fn split_ratio_of(first: f32, total: f32) -> f32 {
 
 fn persist_ui_setting(state: &mut WorkspaceSnapshot, key: &str, value: Value) {
     if !state.snapshot.is_object() { state.snapshot = json!({}); }
-    let settings = state.snapshot.as_object_mut().expect("snapshot object")
-        .entry("settings").or_insert_with(|| json!({}));
+    let Some(root) = state.snapshot.as_object_mut() else { return };
+    let settings = root.entry("settings").or_insert_with(|| json!({}));
     if !settings.is_object() { *settings = json!({}); }
-    settings.as_object_mut().expect("settings object").insert(key.into(), value);
+    if let Some(settings) = settings.as_object_mut() {
+        settings.insert(key.into(), value);
+    }
 }
 
 fn active_tab(state: &WorkspaceSnapshot) -> Option<&OpenTab> {
@@ -1232,7 +1370,11 @@ fn field_mut<'a>(value: &'a mut Value, key: &str, default: impl FnOnce() -> Valu
     if !value.is_object() {
         *value = json!({});
     }
-    value.as_object_mut().expect("object").entry(key.to_string()).or_insert_with(default)
+    if !value.is_object() { *value = json!({}); }
+    match value {
+        Value::Object(obj) => obj.entry(key.to_string()).or_insert_with(default),
+        _ => field_mut(value, key, default),
+    }
 }
 
 fn ensure_arrays(snapshot: &mut Value) {
@@ -1264,8 +1406,11 @@ fn ensure_arrays(snapshot: &mut Value) {
                     for revision in list {
                         let request_id = revision.get("requestId").and_then(Value::as_str).unwrap_or_default().to_string();
                         if request_id.is_empty() { continue; }
-                        map.entry(request_id).or_insert_with(|| Value::Array(Vec::new()))
-                            .as_array_mut().expect("array").push(revision.clone());
+                        let entry = map.entry(request_id).or_insert_with(|| Value::Array(Vec::new()));
+                        if !entry.is_array() { *entry = Value::Array(Vec::new()); }
+                        if let Some(list) = entry.as_array_mut() {
+                            list.push(revision.clone());
+                        }
                     }
                 }
             obj.insert("revisions".into(), Value::Object(map));
@@ -1855,7 +2000,7 @@ fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> 
             if collections.is_empty() {
                 collections.push(json!({ "id": "col-default", "name": "默认集合", "items": [] }));
             }
-            let collection = collections.first_mut().expect("collection");
+            let Some(collection) = collections.first_mut() else { return Ok(String::new()); };
             if let Some(obj) = collection.as_object_mut() {
                 obj.entry("items").or_insert_with(|| json!([]));
             }
@@ -1874,6 +2019,53 @@ fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> 
         state.tab_drafts.insert(active, state.draft.clone());
     }
     Ok(id)
+}
+
+/// Dispatch ⌘S by `active_tab.kind`, mirroring Web `App.tsx`: history and
+/// revision tabs are read-only snapshots, case tabs save into `snapshot.cases`
+/// (never into `collections`), and request tabs save into `collections`.
+fn save_active_tab(state: &mut WorkspaceSnapshot) -> Result<String, String> {
+    let active = state.active_tab.clone();
+    let kind = active.as_deref()
+        .and_then(|id| state.tabs.iter().find(|tab| tab.id == id))
+        .map(|tab| tab.kind.clone());
+    match kind.as_deref() {
+        Some("history" | "revision") => Ok(String::new()),
+        Some("case") => {
+            let case_id = active.as_deref()
+                .and_then(|id| id.strip_prefix("case:"))
+                .unwrap_or_default()
+                .to_string();
+            if case_id.is_empty() {
+                return Err("用例标签缺少用例 ID".into());
+            }
+            if state.tabs.iter().any(|tab| tab.id == active.as_deref().unwrap_or("") && tab.frozen) {
+                return Err("当前标签页为只读冻结状态，请取消冻结后保存".into());
+            }
+            let mut request = state.draft.clone();
+            request["updatedAt"] = json!(0);
+            let mut found = false;
+            if let Some(cases) = state.snapshot.get_mut("cases").and_then(Value::as_array_mut)
+                && let Some(case) = cases.iter_mut().find(|row| {
+                    row.get("id").and_then(Value::as_str) == Some(case_id.as_str())
+                }) {
+                    case["request"] = request;
+                    case["updatedAt"] = json!(now_ms());
+                    found = true;
+                }
+            if !found {
+                return Err(format!("未找到用例 {case_id}"));
+            }
+            if let Some(id) = active.as_deref() {
+                state.tab_drafts.insert(id.to_string(), state.draft.clone());
+                if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == id) {
+                    tab.dirty = false;
+                }
+            }
+            Ok(case_id)
+        }
+        _ => save_active_request(state),
+    }
 }
 
 fn state_toast_and_log(state: &mut WorkspaceSnapshot, level: &str, text: impl Into<String>) {
@@ -2541,16 +2733,12 @@ fn upsert_mcp_server(
     if !state.snapshot.is_object() {
         state.snapshot = json!({});
     }
-    let servers_val = state
-        .snapshot
-        .as_object_mut()
-        .expect("snapshot object")
-        .entry("mcpServers")
-        .or_insert_with(|| json!([]));
+    let Some(root) = state.snapshot.as_object_mut() else { return Err("工作区快照格式错误".into()) };
+    let servers_val = root.entry("mcpServers").or_insert_with(|| json!([]));
     if !servers_val.is_array() {
         *servers_val = json!([]);
     }
-    let servers = servers_val.as_array_mut().expect("servers array");
+    let Some(servers) = servers_val.as_array_mut() else { return Ok(()) };
     let old_name = editing.unwrap_or_default().trim();
     if conflict {
         let old_index = if old_name.is_empty() {
@@ -3417,7 +3605,7 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 let index = cols.iter().position(|col| {
                     col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())
                 }).unwrap_or(0);
-                let col = cols.get_mut(index).expect("collection");
+                let Some(col) = cols.get_mut(index) else { return; };
                 let items = field_mut(col, "items", || json!([]));
                 if let Some(items) = items.as_array_mut() {
                     items.push(json!({
@@ -5812,9 +6000,10 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
     if key == "lang" {
         let next = if value == "en" { "en" } else { "zh" };
         state.lang = next.to_string();
-        let settings = state.snapshot.as_object_mut()
+        if !state.snapshot.is_object() { state.snapshot = json!({}); }
+        let Some(settings) = state.snapshot.as_object_mut()
             .map(|obj| obj.entry("settings").or_insert_with(|| json!({})))
-            .expect("snapshot object");
+        else { return; };
         if !settings.is_object() {
             *settings = json!({});
         }
@@ -5844,9 +6033,10 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
             "reasoningPath" => config.reasoning_path = value.to_string(),
             _ => return,
         }
-        let settings = state.snapshot.as_object_mut()
+        if !state.snapshot.is_object() { state.snapshot = json!({}); }
+        let Some(settings) = state.snapshot.as_object_mut()
             .map(|obj| obj.entry("settings").or_insert_with(|| json!({})))
-            .expect("snapshot object");
+        else { return; };
         if !settings.is_object() {
             *settings = json!({});
         }
@@ -5860,9 +6050,10 @@ fn update_settings(state: &mut WorkspaceSnapshot, key: &str, value: &str) {
         "scriptTimeoutMs", "maxResponseBytes", "maxRequestBodyBytes", "inlineBodyBytes",
         "maxBodySpoolBytes", "maxWorkspaceBytes", "autoSyncMinutes",
     ];
-    let settings = state.snapshot.as_object_mut()
+    if !state.snapshot.is_object() { state.snapshot = json!({}); }
+    let Some(settings) = state.snapshot.as_object_mut()
         .map(|obj| obj.entry("settings").or_insert_with(|| json!({})))
-        .expect("snapshot object");
+    else { return; };
     if !settings.is_object() {
         *settings = json!({});
     }
@@ -6599,18 +6790,17 @@ async fn refresh_history(state: &mut WorkspaceSnapshot) {
     }
 }
 
-fn draft_auth_object(draft: &mut Value) -> &mut serde_json::Map<String, Value> {
-    if !draft.get("auth").is_some_and(Value::is_object)
-        && let Some(root) = draft.as_object_mut()
-    {
-        root.insert("auth".into(), json!({}));
-    }
-    draft.get_mut("auth").and_then(Value::as_object_mut).expect("auth object")
+fn draft_auth_object(draft: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
+    if !draft.is_object() { *draft = json!({}); }
+    let root = draft.as_object_mut()?;
+    let auth = root.entry("auth").or_insert_with(|| json!({}));
+    if !auth.is_object() { *auth = json!({}); }
+    auth.as_object_mut()
 }
 
 fn store_oauth2_token(state: &mut WorkspaceSnapshot, token: reqora_core::service::auth::OAuth2TokenState) {
     modify_draft(state, |draft| {
-        let obj = draft_auth_object(draft);
+        let Some(obj) = draft_auth_object(draft) else { return };
         obj.insert("accessToken".into(), json!(token.access_token));
         obj.insert("refreshToken".into(), json!(token.refresh_token));
         obj.insert("tokenType".into(), json!(token.token_type));
@@ -6658,7 +6848,7 @@ async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             match authorize_url(&cfg, &state_id, Some(&challenge)) {
                 Ok(url) => {
                     modify_draft(state, |draft| {
-                        let obj = draft_auth_object(draft);
+                        let Some(obj) = draft_auth_object(draft) else { return };
                         obj.insert("codeVerifier".into(), json!(verifier));
                         obj.insert("state".into(), json!(state_id));
                         obj.insert("pkce".into(), json!(true));
@@ -8058,12 +8248,45 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     }
 }
 
-async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
+/// Apply one intent to a private snapshot and return the next snapshot.
+/// Exposed for deterministic event-level tests.
+pub async fn apply(generation: Generation, state: WorkspaceSnapshot, intent: Intent) -> WorkspaceSnapshot {
+    apply_inner(generation, state, intent, PersistMode::Immediate).await
+}
+
+async fn apply_inner(
+    generation: Generation,
+    mut state: WorkspaceSnapshot,
+    intent: Intent,
+    mode: PersistMode,
+) -> WorkspaceSnapshot {
     state.generation = generation;
     state.error = None;
-    let before = state.snapshot.clone();
+    // Immediate mode (tests / heavy tasks) keeps the baseline clone; the UI
+    // path uses an O(1) dirty-path check and only compares on autosave flush.
+    let before = (mode == PersistMode::Immediate).then(|| state.snapshot.clone());
+    let snapshot_dirty = intent_touches_snapshot(&intent);
     let mut persist = true;
     match intent {
+        Intent::ScrollResponseLines(delta, total) => {
+            persist = false;
+            let max_offset = total.saturating_sub(crate::ui::response::RESPONSE_WINDOW_LINES);
+            let next = (state.response_line_offset as i64 + delta as i64).clamp(0, max_offset as i64);
+            state.response_line_offset = next as usize;
+        }
+        Intent::ResetResponseLineWindow => {
+            persist = false;
+            state.response_line_offset = 0;
+        }
+        Intent::FlushAutosave => {
+            persist = false;
+            if state.loaded && state.conflict.is_none() && state.autosave_dirty {
+                state.autosave_dirty = false;
+                if state.disk_base.as_ref() != Some(&state.snapshot) {
+                    save_snapshot_checked(&mut state);
+                }
+            }
+        }
         Intent::WorkerDone(base, result) => {
             merge_worker_result(&mut state, &base, &result);
         }
@@ -8278,9 +8501,17 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             persist = false;
         }
         Intent::SaveRequest => {
-            match save_active_request(&mut state) {
+            let is_case = state.active_tab.as_deref()
+                .and_then(|id| state.tabs.iter().find(|tab| tab.id == id))
+                .is_some_and(|tab| tab.kind == "case");
+            match save_active_tab(&mut state) {
+                Ok(id) if id.is_empty() => {}
                 Ok(id) => {
-                    state_toast_and_log(&mut state, "ok", format!("请求已保存 ({id})"));
+                    state_toast_and_log(&mut state, "ok", if is_case {
+                        format!("用例已保存 ({id})")
+                    } else {
+                        format!("请求已保存 ({id})")
+                    });
                 }
                 Err(error) => {
                     let message = crate::redact::redact_free_text(&error);
@@ -8335,11 +8566,23 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 init_settings_draft(&mut state);
             }
         }
-        Intent::OpenContextMenu(_, _, _) => {
+        Intent::OpenContextMenu(target, x, y) => {
+            let (width, height) = current_viewport();
+            let mut menu = crate::ui::context_menu::ContextMenu {
+                target: *target, x, y, highlight: None,
+            };
+            menu.clamp(width, height);
+            state.context_menu = Some(menu);
             state.context_menu_open = true;
         }
         Intent::CloseContextMenu => {
             state.context_menu_open = false;
+            state.context_menu = None;
+        }
+        Intent::SetContextMenuHighlight(highlight) => {
+            if let Some(menu) = state.context_menu.as_mut() {
+                menu.highlight = highlight;
+            }
         }
         Intent::CloseOtherTabs(keep) => {
             let ids: Vec<String> = state.tabs.iter()
@@ -8350,6 +8593,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 close_tab(&mut state, &id, false);
             }
             state.context_menu_open = false;
+            state.context_menu = None;
         }
         Intent::CloseTabsWhere(side, index) => {
             let ids: Vec<String> = match side.as_str() {
@@ -8361,6 +8605,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 close_tab(&mut state, &id, false);
             }
             state.context_menu_open = false;
+            state.context_menu = None;
         }
         Intent::CloseAllTabs => {
             let ids: Vec<String> = state.tabs.iter().map(|tab| tab.id.clone()).collect();
@@ -8368,6 +8613,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 close_tab(&mut state, &id, false);
             }
             state.context_menu_open = false;
+            state.context_menu = None;
         }
         Intent::OpenModal(name) => {
             if name == "update-checker" {
@@ -8636,7 +8882,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         }
         Intent::SaveAndCloseTab(id) => {
             if state.active_tab.as_deref() == Some(id.as_str()) {
-                let _ = save_active_request(&mut state);
+                let _ = save_active_tab(&mut state);
             }
             close_tab(&mut state, &id, true);
         }
@@ -8729,11 +8975,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 }
                 // The form-data type select flips between text and file cells.
                 if field == "type" && body_supports_rows {
-                    let items = body
-                        .as_object_mut()
-                        .expect("object")
-                        .entry("items")
-                        .or_insert_with(|| json!([]));
+                    let Some(items) = body.as_object_mut()
+                        .map(|obj| obj.entry("items").or_insert_with(|| json!([])))
+                    else { return state; };
                     if !items.is_array() {
                         *items = json!([]);
                     }
@@ -8756,11 +9000,9 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 if !body_supports_rows && !placeholder {
                     return state;
                 }
-                let items = body
-                    .as_object_mut()
-                    .expect("object")
-                    .entry("items")
-                    .or_insert_with(|| json!([]));
+                let Some(items) = body.as_object_mut()
+                    .map(|obj| obj.entry("items").or_insert_with(|| json!([])))
+                else { return state; };
                 if !items.is_array() {
                     *items = json!([]);
                 }
@@ -9308,11 +9550,18 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
                 commit_draft(&mut state, draft);
             }
         }
-        Intent::BeginDrag(id) => { state.dragging = Some(id); }
+        Intent::BeginDrag(id) => {
+            state.dragging = Some(id);
+            state.drag_hover = None;
+        }
+        Intent::SetDragHover(target) => {
+            state.drag_hover = target.filter(|_| state.dragging.is_some());
+        }
         Intent::DropOn(target) => {
             if let Some(from) = state.dragging.take() {
                 apply_drop(&mut state, &from, &target);
             }
+            state.drag_hover = None;
         }
         Intent::BeginTabDrag(id) => { state.dragging_tab = Some(id); }
         Intent::DropOnTab(target) => {
@@ -9327,7 +9576,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             }
         }
         Intent::BeginTabRename(id) => {
-            if let Some(tab) = state.tabs.iter().find(|tab| tab.id == id) {
+            if let Some(tab) = state.tabs.iter().find(|tab| tab.id == id && !tab.frozen) {
                 state.modal_fields.insert("tab.rename".into(), tab.name.clone());
                 state.renaming_tab = Some(id);
             }
@@ -9340,7 +9589,7 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         Intent::CommitTabRename => {
             if let Some(tab_id) = state.renaming_tab.take() {
                 let name = state.modal_fields.remove("tab.rename").unwrap_or_default().trim().to_string();
-                if !name.is_empty() {
+                if !name.is_empty() && !state.tabs.iter().any(|tab| tab.id == tab_id && tab.frozen) {
                     if let Some(tab) = state.tabs.iter_mut().find(|tab| tab.id == tab_id) {
                         tab.name = name.clone();
                     }
@@ -9366,19 +9615,16 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
             state.modal_fields.remove("tab.rename");
         }
     }
-    if persist && state.loaded && state.snapshot != before && state.conflict.is_none() {
-        let snapshot = state.snapshot.clone();
-        match crate::engine::save_workspace_checked(&snapshot, state.workspace_rev, false) {
-            Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
-                state.workspace_rev = Some(rev.rev);
-                state.disk_base = Some(snapshot);
+    match mode {
+        PersistMode::Immediate => {
+            if persist && state.loaded && before.as_ref() != Some(&state.snapshot) && state.conflict.is_none() {
+                state.autosave_dirty = false;
+                save_snapshot_checked(&mut state);
             }
-            Ok(reqora_lib::storage::SaveResult::Conflict(_)) => enter_external_conflict(&mut state),
-            Err(error) => {
-                let message = crate::redact::redact_free_text(&error);
-                state.error = Some(message.clone());
-                push_log(&mut state, format!("工作区保存失败: {message}"));
-                toast(&mut state, "error", format!("工作区保存失败: {message}"));
+        }
+        PersistMode::Debounced => {
+            if persist && snapshot_dirty && state.loaded && state.conflict.is_none() {
+                state.autosave_dirty = true;
             }
         }
     }
@@ -9386,6 +9632,23 @@ async fn apply(generation: Generation, mut state: WorkspaceSnapshot, intent: Int
         state.error = Some(crate::redact::redact_free_text(&error));
     }
     state
+}
+
+fn save_snapshot_checked(state: &mut WorkspaceSnapshot) {
+    let snapshot = state.snapshot.clone();
+    match crate::engine::save_workspace_checked(&snapshot, state.workspace_rev, false) {
+        Ok(reqora_lib::storage::SaveResult::Saved(rev)) => {
+            state.workspace_rev = Some(rev.rev);
+            state.disk_base = Some(snapshot);
+        }
+        Ok(reqora_lib::storage::SaveResult::Conflict(_)) => enter_external_conflict(state),
+        Err(error) => {
+            let message = crate::redact::redact_free_text(&error);
+            state.error = Some(message.clone());
+            push_log(state, format!("工作区保存失败: {message}"));
+            toast(state, "error", format!("工作区保存失败: {message}"));
+        }
+    }
 }
 
 /// Apply a sidebar drag/drop. Drag identifiers are prefixed with `col:` or
@@ -9549,7 +9812,7 @@ pub fn placeholder_row_id(rows: &[Value]) -> String {
     (0usize..)
         .map(|n| format!("{ADD_ROW_ID_PREFIX}{n}"))
         .find(|id| !used.contains(&id.as_str()))
-        .expect("unused placeholder id exists")
+        .unwrap_or_else(|| format!("{ADD_ROW_ID_PREFIX}{}", now_ms()))
 }
 
 fn set_draft_array_item(draft: &mut Value, path: &str, item: Value) {
@@ -9573,9 +9836,9 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
     if let Some(last) = parts.last() {
         if *last == "__add_row" {
             let key = if value == "headers" { "headers" } else { "query" };
-            let arr = draft.as_object_mut()
+            let Some(arr) = draft.as_object_mut()
                 .map(|obj| obj.entry(key).or_insert_with(|| json!([])))
-                .expect("object");
+            else { return; };
             if let Some(rows) = arr.as_array_mut() {
                 rows.push(json!({ "id": format!("row-{}", rows.len()), "key": "", "value": "", "enabled": true }));
             }
@@ -10359,7 +10622,7 @@ mod tests {
             }
         }
         let snap = settled.expect("loopback send must complete on the managed runtime");
-        let response = snap.response.expect("response");
+        let response = snap.response.clone().expect("response");
         assert_eq!(response["status"], 200);
         assert_eq!(response["body"], "{\"ok\":true}");
         assert!(!snap.is_sending, "WorkerDone must clear is_sending");
@@ -11283,7 +11546,7 @@ mod p0_tests {
         let elapsed = cancel_at.elapsed();
         let snapshot = settled.expect("cancelled response must settle before the slow server replies");
         assert!(elapsed < Duration::from_secs(2), "cancel should abort promptly, took {elapsed:?}");
-        assert_eq!(snapshot.response.unwrap()["errorCode"], "cancelled");
+        assert_eq!(snapshot.response.as_ref().unwrap()["errorCode"], "cancelled");
     }
 }
 
@@ -13093,5 +13356,140 @@ mod editor_p0_tests {
         DRAFT.get_or_init(|| json!({
             "assertions": [{ "id": "a1", "expression": "status == 200", "enabled": true }]
         }))
+    }
+}
+
+#[cfg(test)]
+mod p1_p2_regression_tests {
+    use super::*;
+    use crate::state::{Intent, OpenTab};
+    use crate::ui::context_menu::ContextMenuTarget;
+
+    fn case_state() -> WorkspaceSnapshot {
+        let mut state = WorkspaceSnapshot::default();
+        state.snapshot["cases"] = json!([{
+            "id": "k1", "name": "登录用例",
+            "request": { "id": "r1", "name": "登录", "method": "POST", "url": "https://api.test/old" }
+        }]);
+        state.snapshot["collections"] = json!([{ "id": "col-default", "name": "默认集合", "items": [] }]);
+        state.tabs.push(OpenTab {
+            id: "case:k1".into(), kind: "case".into(), name: "登录用例".into(),
+            method: "POST".into(), dirty: true, frozen: false,
+        });
+        state.active_tab = Some("case:k1".into());
+        state.draft = json!({ "id": "r1", "name": "登录", "method": "POST", "url": "https://api.test/new" });
+        state
+    }
+
+    #[test]
+    fn cmd_s_on_case_tab_writes_case_request_not_collections() {
+        let state = smol::block_on(apply(1, case_state(), Intent::SaveRequest));
+        assert_eq!(state.snapshot["cases"][0]["request"]["url"], "https://api.test/new");
+        assert_eq!(state.snapshot["cases"][0]["request"]["updatedAt"], 0);
+        assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(0));
+        assert!(!state.tabs[0].dirty);
+        assert!(state.toast.as_ref().and_then(|t| t["text"].as_str()).is_some_and(|t| t.contains("用例已保存")));
+    }
+
+    #[test]
+    fn cmd_s_on_history_and_revision_tabs_is_a_noop() {
+        for kind in ["history", "revision"] {
+            let mut state = case_state();
+            state.tabs[0].kind = kind.into();
+            let before = state.snapshot.clone();
+            let next = smol::block_on(apply(1, state, Intent::SaveRequest));
+            assert_eq!(next.snapshot, before, "{kind} tab must never write collections");
+        }
+    }
+
+    #[test]
+    fn frozen_tab_cannot_be_renamed() {
+        let mut state = case_state();
+        state.tabs[0].frozen = true;
+        let next = smol::block_on(apply(1, state, Intent::BeginTabRename("case:k1".into())));
+        assert!(next.renaming_tab.is_none());
+        assert_eq!(next.tabs[0].name, "登录用例");
+    }
+
+    #[test]
+    fn merge_worker_result_keeps_aligned_log_times_and_sources() {
+        let mut state = WorkspaceSnapshot {
+            logs: vec!["a".into(), "b".into()],
+            log_times: vec![1, 2],
+            log_sources: vec!["http".into(), "http".into()],
+            ..Default::default()
+        };
+        let result = WorkspaceSnapshot {
+            logs: vec!["a".into(), "b".into(), "ws frame".into()],
+            log_times: vec![1, 2, 987],
+            log_sources: vec!["http".into(), "http".into(), "ws".into()],
+            ..Default::default()
+        };
+        let base = WorkspaceSnapshot::default();
+        merge_worker_result(&mut state, &base, &result);
+        assert_eq!(state.logs.len(), 3);
+        assert_eq!(state.log_times, vec![1, 2, 987]);
+        assert_eq!(state.log_sources, vec!["http", "http", "ws"]);
+    }
+
+    #[test]
+    fn debounced_mode_flags_dirty_without_serializing_then_flushes() {
+        let mut state = WorkspaceSnapshot::default();
+        state.loaded = true;
+        state.disk_base = Some(state.snapshot.clone());
+        let next = smol::block_on(apply_inner(1, state, Intent::SetUrl("https://api.test/x".into()), PersistMode::Debounced));
+        assert!(next.autosave_dirty, "debounced mode must mark dirty");
+        assert_eq!(next.disk_base, Some(next.snapshot.clone()), "no disk write before debounce flush");
+        let flushed = smol::block_on(apply_inner(2, next, Intent::FlushAutosave, PersistMode::Debounced));
+        assert!(!flushed.autosave_dirty);
+    }
+
+    #[test]
+    fn pure_ui_intents_do_not_mark_snapshot_dirty() {
+        assert!(!intent_touches_snapshot(&Intent::SetView("history".into())));
+        assert!(!intent_touches_snapshot(&Intent::SetContextMenuHighlight(Some(0))));
+        assert!(intent_touches_snapshot(&Intent::SetUrl("https://api.test".into())));
+        assert!(intent_touches_snapshot(&Intent::CommitTabRename));
+    }
+
+    #[test]
+    fn context_menu_state_is_single_sourced_and_clamped_to_viewport() {
+        let target = ContextMenuTarget::MethodPicker { current: "GET".into() };
+        let menu = smol::block_on(apply(1, WorkspaceSnapshot::default(),
+            Intent::OpenContextMenu(Box::new(target), 99999., 99999.)));
+        assert!(menu.context_menu_open);
+        let open = menu.context_menu.as_ref().expect("menu in snapshot");
+        let (w, h) = current_viewport();
+        assert!(open.x <= w - 112. - 8. && open.y <= h - 224. - 8.);
+        let highlighted = smol::block_on(apply(2, menu, Intent::SetContextMenuHighlight(Some(3))));
+        assert_eq!(highlighted.context_menu.as_ref().and_then(|m| m.highlight), Some(3));
+        let closed = smol::block_on(apply(3, highlighted, Intent::CloseContextMenu));
+        assert!(!closed.context_menu_open);
+        assert!(closed.context_menu.is_none());
+    }
+
+    #[test]
+    fn drag_hover_and_response_line_window_are_exposed_and_clamped() {
+        let s1 = smol::block_on(apply(1, WorkspaceSnapshot::default(), Intent::BeginDrag("req:r1".into())));
+        assert_eq!(s1.dragging.as_deref(), Some("req:r1"));
+        let s2 = smol::block_on(apply(2, s1, Intent::SetDragHover(Some("req:r2".into()))));
+        assert!(crate::ui::sidebar::drag_row_opacity(&s2, "req:r1") < 1.);
+        assert!(crate::ui::sidebar::drag_insertion_line(&s2, "req:r2"));
+        let s3 = smol::block_on(apply(3, s2, Intent::DropOn("req:r2".into())));
+        assert!(s3.dragging.is_none() && s3.drag_hover.is_none());
+        let s4 = smol::block_on(apply(4, s3, Intent::ScrollResponseLines(9999, 3000)));
+        assert_eq!(s4.response_line_offset, 3000 - crate::ui::response::RESPONSE_WINDOW_LINES);
+        let s5 = smol::block_on(apply(5, s4, Intent::ScrollResponseLines(-9999, 3000)));
+        assert_eq!(s5.response_line_offset, 0);
+        assert_eq!(crate::ui::response::response_line_window(0, 3000), (0, 200));
+    }
+
+    #[test]
+    fn published_snapshot_is_shared_by_arc() {
+        let mut workspace = Workspace::start();
+        let a = workspace.snapshot();
+        let b = workspace.snapshot();
+        assert!(Arc::ptr_eq(&a, &b), "render must share the published Arc, not deep clone");
+        workspace.close();
     }
 }

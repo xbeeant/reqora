@@ -456,6 +456,16 @@ pub enum Intent {
     /// Pointer-anchored right-click context menu: open / close.
     OpenContextMenu(Box<crate::ui::context_menu::ContextMenuTarget>, f32, f32),
     CloseContextMenu,
+    /// Keyboard highlight index inside the open context menu.
+    SetContextMenuHighlight(Option<usize>),
+    /// Debounced autosave flush emitted by the workspace worker.
+    FlushAutosave,
+    /// Virtualized response body line window: scroll delta in lines and total
+    /// line count so the worker can clamp the offset.
+    ScrollResponseLines(i32, usize),
+    ResetResponseLineWindow,
+    /// Currently hovered sidebar drop target while a drag is in progress.
+    SetDragHover(Option<String>),
     /// Tab context menu batch actions.
     CloseOtherTabs(String),
     CloseTabsWhere(String, usize),

@@ -208,12 +208,12 @@ fn is_random_looking(token: &str) -> bool {
 fn scrub_value_tokens(value: &str) -> String {
     long_token_re()
         .replace_all(value, |caps: &Captures| {
-            let matched = caps.get(0).expect("match");
+            let Some(matched) = caps.get(0) else { return String::new(); };
             let token = matched.as_str();
             if !is_random_looking(token) {
                 return token.to_string();
             }
-            if matched.start() > 0 && value.as_bytes()[matched.start() - 1] == b'/' {
+            if matched.start() > 0 && value.as_bytes().get(matched.start() - 1) == Some(&b'/') {
                 return token.to_string();
             }
             "<redacted-secret>".to_string()
@@ -427,9 +427,10 @@ fn walk(value: &Value, key_hint: &str) -> Value {
                         && record.get("key").and_then(Value::as_str).is_some_and(|row_key| sensitive_name().is_match(row_key))));
             let db_config = is_db_config(record);
             let mut result = serde_json::Map::new();
+            let empty_map = serde_json::Map::new();
             for (key, raw) in record {
                 let next = if (key == "soap" || key == "mqtt") && raw.is_object() {
-                    redact_transport(raw.as_object().expect("object"))
+                    redact_transport(raw.as_object().unwrap_or(&empty_map))
                 } else if key == "auth" && raw.as_object().is_some_and(|a| a.get("type").is_some_and(Value::is_string)) {
                     redact_auth(raw)
                 } else if db_config && key == "url" {

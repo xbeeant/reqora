@@ -37,6 +37,9 @@ jobs:
       - name: Verify generated contract artifacts
         shell: bash
         run: bun run contract:check
+      - name: Verify generated GPUI i18n dictionary
+        shell: bash
+        run: bun run i18n:gpui:check
       - name: Typecheck
         shell: bash
         run: bun run typecheck
@@ -101,9 +104,20 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf
+      - name: Cargo fmt gate (new GPUI modules)
+        shell: bash
+        # The legacy GPUI/workspace sources predate rustfmt; newly introduced
+        # modules and event-level tests are kept rustfmt-clean from day one.
+        run: |
+          rustfmt --edition 2024 --check \
+            src-tauri/crates/reqora-gpui/src/instance_lock.rs \
+            src-tauri/crates/reqora-gpui/tests/events.rs
       - name: Cargo tests
         shell: bash
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - name: GPUI event-level tests (TestApp)
+        shell: bash
+        run: cargo test --manifest-path src-tauri/Cargo.toml -p reqora-gpui --test events
       - name: Cargo clippy
         shell: bash
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings

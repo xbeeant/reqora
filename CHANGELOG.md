@@ -2,19 +2,44 @@
 
 本文件记录 Reqora（「驿」）的重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 风格（按版本倒序、以类别分组），版本号采用[语义化版本](https://semver.org/lang/zh-CN/)。
 
-> **首个发布版本 0.0.1**，与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`server/build.gradle.kts` 四处保持一致。发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，下载与校验见发布页。
+> 当前版本 **0.0.4**，在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/crates/reqora-gpui/Cargo.toml`、`server/build.gradle.kts` 及 `Cargo.lock` 中保持一致；首个发布版本为 [0.0.1]。发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，下载与校验见发布页。
 
 ## [Unreleased]
 
 ### Added
 
+- **GPUI 原生桌面版（`reqora-gpui` 0.0.4）**：以 Rust + GPUI 实现原生单窗口工作台，与 Tauri 壳共用 `reqora-core` 发送链和本地存储，支持接口调试、用例/场景/套件、协议工具、文档、同步与设置中心；启动通过单实例锁避免多进程同时写同一工作区。
+- GPUI 事件级测试（`tests/events.rs` 使用 `TestApp` 驱动指针/键盘事件）与无障碍/焦点管理支持。
 - 前端 Biome 静态检查（`bun run lint`）与 i18n 门禁接入 CI；Rust workspace 启用 Clippy 基线。
 - TS 与 Rust 模板解析共享 golden vectors 对称性测试，文档改为如实描述双实现边界（见 `docs/ARCHITECTURE.md`）。
 
 ### Changed
 
+- GPUI 版 ⌘S 按 `active_tab.kind` 分派（case 写回用例、history/revision 只读），启动布局等待工作区加载完成，右键菜单收敛为单一状态源，自动保存改为 debounce + 脏路径检测，发布快照改为 Arc 共享，响应体行渲染改为虚拟窗口。
 - 发布工作流在构建前重跑 contract / typecheck / lint / i18n / 单测 / 供应链门禁；发布时把产物、当前版本的 CHANGELOG 条目与自动生成的提交说明一并写入 GitHub Release。
 - `src/lib/transfer.ts`、`src-tauri/src/storage.rs` 与四个巨型 React 组件按职责拆分，对外 API 不变。
+
+## [0.0.4] - 2026-12-28
+
+GPUI 原生桌面版（0.0.4）：在 Tauri 2 桌面壳之外新增基于 Rust + [GPUI](https://www.gpui.org) 的无 WebView 原生窗口 `src-tauri/crates/reqora-gpui`，与 Tauri 壳共享 cargo workspace、`reqora-core` 请求引擎与工作区数据格式。本版本按 [Web → GPUI 对照台账](docs/visual-ref/PARITY_LEDGER.md) 对齐入口、交互与文案，并补齐独立发布链路。
+
+### Added
+
+- **GPUI 原生桌面窗口**：直接运行单进程二进制，无需 Vite dev server 或 WebView；覆盖请求编辑与 8 个子标签、响应 11 个标签、用例 / 场景 / 套件 / 模型 / 文档 / 历史详情页、协议面板（WS / TCP / MQTT / SOAP / gRPC / MCP）与 Mock、设置中心 11 个内面板、环境变量管理、导入导出、原生 Git 同步与外部写入监听（2 秒 + 聚焦）。
+- **交互与双语对齐**：Tree / Folder / Collection / Tab 右键菜单、顶栏项目与环境选择、侧栏就地搜索与 240–440px 可拖拽持久化分隔条、请求行复制 / 删除与文件夹行新建子文件夹 hover 入口、URL `{{` 变量补全下拉、全量 zh/en 词典（由 `scripts/generate-i18n.mjs` 从 Web `src/i18n/ns/**` 生成 `web_i18n.json`，GPUI 专有文案由 `gpui_i18n.json` 补齐）及顶栏语言切换。
+- **GPUI 发布链路**：`scripts/build-gpui-release.mjs` 构建并封装 macOS `.app` / `.dmg` / `.zip`（系统自带 `hdiutil`，可选 `APPLE_SIGNING_IDENTITY` 签名）与 Windows / Linux `.zip`，可随包打入 MCP / skills / `reqora-send` 资源；`release.mjs --gpui` 与 `release.yml` 纳入版本一致性校验、macOS universal 合成与产物上传。
+
+### Changed
+
+- **GPUI 更新通道（当前状态）**：GPUI 版暂不提供自动更新安装器，也不复用 Tauri 的 Windows-only `update.json` 链路，仅保留现有 Ed25519 版本检查；升级需从 Releases 页面重新下载安装包。这是当前状态的有意取舍，后续如需自动更新另行设计。
+- **诚实能力边界**：行级云端同步、后台定时轮询与部分仍需行内编辑的复杂表单未伪装为等价实现，继续以台账与错误提示标明边界；三端同一发送链与 `reqora.run.v1` 证据口径保持一致。
+- **工程门禁**：Rust CI 增加 `cargo fmt --check`，供应链 CI 预装 `cargo-audit` 以避免审计被跳过，i18n 生成与一致性检查可重复执行。
+
+### Fixed
+
+- 修复 GPUI 滚动根因（`ScrollExt` 写入 `Interactivity::base_style.overflow` 并绑定 `ElementId`），补齐响应面板、原始报文、历史详情垂直滚动与长文本自动换行。
+- 修复接口删除 / 复制 / 移动目录及右键菜单当前目录勾选与滚动、侧栏与详情区布局遮挡、窄侧栏截断、断词截断、重复标签与接口名 / 描述 / 文件夹名换行（`whitespace_normal` + `line_clamp(2)`）。
+- 修复控制台标题 / 自动滚动 / tooltip 与英文模式下的原始 i18n key、URL 输入焦点与方法选择器点击命中、环境变量 KV 表格折叠与私密策略对齐、以及发布 `--gpui` 产物被清空的问题。
 
 ## [0.0.1] - 2026-11-15
 

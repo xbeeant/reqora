@@ -220,7 +220,7 @@ pub fn materialize_assertion(row: &Value) -> Value {
         obj.insert("value".into(), Value::String(parsed.value));
     }
     {
-        let obj = out.as_object_mut().expect("object");
+        let Some(obj) = out.as_object_mut() else { return out };
         obj.entry("enabled").or_insert(json!(true));
         obj.entry("name").or_insert(json!(""));
         if expression.trim().is_empty() || has_source {
@@ -814,5 +814,21 @@ mod tests {
         assert_eq!(scalar.len(), 2);
         assert_eq!(scalar[1]["name"], "根值");
         assert_eq!(scalar[1]["value"], "42");
+    }
+
+    #[test]
+    fn materialize_assertion_handles_non_object_and_legacy_expression_input() {
+        for invalid in [Value::Null, json!(42), json!("status eq 200"), json!([])] {
+            let materialized = materialize_assertion(&invalid);
+            assert_eq!(materialized["enabled"], true);
+            assert_eq!(materialized["source"], "status");
+            assert_eq!(materialized["op"], "eq");
+        }
+        let legacy = materialize_assertion(&json!({ "expression": "status == 201" }));
+        assert_eq!(legacy["source"], "status");
+        assert_eq!(legacy["value"], "201");
+        let unparseable = materialize_assertion(&json!({ "expression": "status eq 201" }));
+        assert!(unparseable.get("source").is_none());
+        assert_eq!(unparseable["expression"], "status eq 201");
     }
 }

@@ -343,14 +343,22 @@ pub fn filter_variable_suggestions(
     starts.into_iter().chain(includes).take(limit).collect()
 }
 
+fn clamp_char_boundary(value: &str, offset: usize) -> usize {
+    let mut offset = offset.min(value.len());
+    while offset > 0 && !value.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
 pub fn apply_completion(value: &str, trigger: &CompletionTrigger, insert: &str) -> (String, usize) {
-    let before = &value[..trigger.start.min(value.len())];
-    let after = if trigger.end <= value.len() { &value[trigger.end..] } else { "" };
-    let mut next = String::with_capacity(before.len() + insert.len() + after.len());
-    next.push_str(before);
+    let start = clamp_char_boundary(value, trigger.start);
+    let end = clamp_char_boundary(value, trigger.end.max(start));
+    let mut next = String::with_capacity(start + insert.len() + value.len() - end);
+    next.push_str(&value[..start]);
     next.push_str(insert);
-    next.push_str(after);
-    (next, before.len() + insert.len())
+    next.push_str(&value[end..]);
+    (next, start + insert.len())
 }
 
 pub fn completion_key_action(key: &str, ctrl_or_cmd: bool, alt: bool) -> CompletionKeyAction {
@@ -440,6 +448,17 @@ mod tests {
         assert_eq!(next, "https://api.test/{{userId}}/suffix");
         assert_eq!(caret, "https://api.test/{{userId}}".len());
         assert_eq!(&next[..caret], "https://api.test/{{userId}}");
+    }
+
+    #[test]
+    fn apply_completion_clamps_invalid_multibyte_trigger_offsets() {
+        // "中文" occupies bytes 0..6, so 2 and 5 are not char boundaries.
+        let trigger = CompletionTrigger { start: 3, end: 5, query: String::new() };
+        let (next, caret) = apply_completion("中文!", &trigger, "{{x}}");
+        assert_eq!(next, "中{{x}}文!");
+        assert_eq!(&next[..caret], "中{{x}}");
+        let reversed = CompletionTrigger { start: 9, end: 1, query: String::new() };
+        assert_eq!(apply_completion("中文", &reversed, "!"), ("中文!".into(), 7));
     }
 
     #[test]

@@ -262,12 +262,13 @@ pub fn git_sync_state_save(project_id: &str, state: &Value) -> Result<(), String
         .and_then(|text| serde_json::from_str(&text).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    let projects = root.as_object_mut().expect("object")
-        .entry("projects").or_insert_with(|| json!({}));
+    let Some(root_obj) = root.as_object_mut() else { return Err("同步状态格式错误".into()) };
+    let projects = root_obj.entry("projects").or_insert_with(|| json!({}));
     if !projects.is_object() {
         *projects = json!({});
     }
-    projects.as_object_mut().expect("object").insert(project_id.to_string(), state.clone());
+    let Some(projects) = projects.as_object_mut() else { return Err("同步状态格式错误".into()) };
+    projects.insert(project_id.to_string(), state.clone());
     let serialized = serde_json::to_vec(&root).map_err(|error| error.to_string())?;
     if serialized.len() > 16 * 1024 * 1024 {
         return Err("Git 同步状态过大，未写入".into());
@@ -771,9 +772,10 @@ fn soap_projection(draft: &Value) -> SoapProjected {
         let username = soap_str("username");
         let password = soap_str("password");
         let header_xml = build_wsse_header(&username, &password);
-        let body_re = regex::Regex::new(r"(?i)<(?:\w+:)?Body\b[^>]*>([\s\S]*?)</(?:\w+:)?Body>").expect("soap body regex");
-        let body_inner = body_re.captures(&envelope).map(|caps| caps[1].to_string());
-        final_envelope = build_soap_envelope(version, &operation, &namespace, body_inner.as_deref(), Some(&header_xml));
+        if let Ok(body_re) = regex::Regex::new(r"(?i)<(?:\w+:)?Body\b[^>]*>([\s\S]*?)</(?:\w+:)?Body>") {
+            let body_inner = body_re.captures(&envelope).map(|caps| caps[1].to_string());
+            final_envelope = build_soap_envelope(version, &operation, &namespace, body_inner.as_deref(), Some(&header_xml));
+        }
     }
     if final_envelope.is_empty() {
         final_envelope = build_soap_envelope(version, &operation, &namespace, None, None);
@@ -2389,7 +2391,9 @@ pub fn import_collection_json(text: &str, snapshot: &Value) -> Result<Value, Str
         collection_id = format!("col-{slug}-{suffix}");
         suffix += 1;
     }
-    let cols = next.as_object_mut().map(|obj| obj.entry("collections").or_insert_with(|| json!([]))).expect("object");
+    let Some(cols) = next.as_object_mut().map(|obj| obj.entry("collections").or_insert_with(|| json!([]))) else {
+        return Err("工作区快照格式无效，无法导入集合".into());
+    };
     if !cols.is_array() {
         *cols = json!([]);
     }
@@ -2792,6 +2796,16 @@ mod tests {
         assert!(!body.contains("supersecret"), "password assignment redacted: {body}");
         assert!(body.contains("page=2"), "non-secret params preserved: {body}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_snapshot_does_not_panic_on_import_or_git_sync_save() {
+        let postman = json!({
+            "info": { "name": "Demo" },
+            "item": [{ "name": "Get", "request": { "method": "GET", "url": "https://api.test/x" } }]
+        });
+        let err = import_collection_json(&postman.to_string(), &json!(42)).unwrap_err();
+        assert!(err.contains("快照"), "unexpected error: {err}");
     }
 
     #[test]

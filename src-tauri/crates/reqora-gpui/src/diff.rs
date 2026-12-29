@@ -357,18 +357,18 @@ pub fn compare_responses(before: Option<&Value>, after: Option<&Value>) -> Optio
     let after_json = (!binary).then(|| serde_json::from_str::<Value>(&after_text).ok()).flatten();
     let json_mode = before_json.as_ref().is_some_and(Value::is_object)
         && after_json.as_ref().is_some_and(Value::is_object);
-    let (body_before, body_after) = if json_mode {
+    let (body_before, body_after) = if let (Some(before_json), Some(after_json)) = (before_json.as_ref(), after_json.as_ref()) {
         (
-            serde_json::to_string_pretty(before_json.as_ref().expect("checked")).unwrap_or(before_text),
-            serde_json::to_string_pretty(after_json.as_ref().expect("checked")).unwrap_or(after_text),
+            serde_json::to_string_pretty(before_json).unwrap_or(before_text),
+            serde_json::to_string_pretty(after_json).unwrap_or(after_text),
         )
     } else {
         (before_text, after_text)
     };
     let body = diff_text(&body_before, &body_after, MAX_LINES);
     let headers = diff_text(&header_text(before), &header_text(after), MAX_LINES);
-    let (fields, fields_truncated) = if json_mode {
-        diff_json(before_json.as_ref().expect("checked"), after_json.as_ref().expect("checked"))
+    let (fields, fields_truncated) = if let (Some(before_json), Some(after_json)) = (before_json.as_ref(), after_json.as_ref()) {
+        diff_json(before_json, after_json)
     } else {
         (Vec::new(), false)
     };

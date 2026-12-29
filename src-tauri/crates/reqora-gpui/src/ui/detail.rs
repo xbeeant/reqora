@@ -13,8 +13,8 @@ use super::widgets::ScrollExt;
 use super::Cx;
 use gpui_kit::assets::IconName;
 use super::widgets::{
-    button, clickable, clickable_many, copy_clickable, empty_state, field, hoverable, icon, label, mono, pill,
-    raw_label, raw_mono, section_title, status_pill, wrap,
+    button, clickable, clickable_many, copy_clickable, empty_state, field, icon, label, mono, pill,
+    raw_label, raw_mono, status_pill,
 };
 
 fn parse_u64(cx: &Cx<'_>, key: &str, default: u64) -> u64 {
@@ -45,52 +45,6 @@ fn small_action(cx: &Cx<'_>, text: &str, intents: Vec<Intent>) -> Div {
         move || intents.clone())
 }
 
-fn request_doc_markdown(draft: &Value) -> String {
-    let name = draft.get("name").and_then(Value::as_str).unwrap_or("未命名请求");
-    let method = draft.get("method").and_then(Value::as_str).unwrap_or("GET");
-    let url = draft.get("url").and_then(Value::as_str).unwrap_or("");
-    let mut out = format!("# {name}\n\n`{method} {url}`\n\n");
-    let headers = draft.get("headers").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !headers.is_empty() {
-        out.push_str("## 请求头\n\n| 名称 | 值 |\n| --- | --- |\n");
-        for header in headers {
-            if !header.get("enabled").and_then(Value::as_bool).unwrap_or(true) { continue; }
-            let key = header.get("key").and_then(Value::as_str).unwrap_or("");
-            let value = header.get("value").and_then(Value::as_str).unwrap_or("");
-            if key.is_empty() { continue; }
-            out.push_str(&format!("| `{key}` | `{}` |\n", value.replace('|', "\\|")));
-        }
-        out.push('\n');
-    }
-    let query = draft.get("query").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !query.is_empty() {
-        out.push_str("## 查询参数\n\n| 名称 | 值 |\n| --- | --- |\n");
-        for row in query {
-            let key = row.get("key").and_then(Value::as_str).unwrap_or("");
-            let value = row.get("value").and_then(Value::as_str).unwrap_or("");
-            if !key.is_empty() {
-                out.push_str(&format!("| `{key}` | `{value}` |\n"));
-            }
-        }
-        out.push('\n');
-    }
-    let body = draft.get("body").cloned().unwrap_or(Value::Null);
-    let kind = body.get("type").and_then(Value::as_str).unwrap_or("none");
-    if kind != "none" {
-        out.push_str(&format!("## 请求体（{kind}）\n\n```json\n{}\n```\n\n",
-            body.get("content").and_then(Value::as_str)
-                .or_else(|| body.get("query").and_then(Value::as_str))
-                .unwrap_or("")));
-    }
-    let assertions = draft.get("assertions").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !assertions.is_empty() {
-        out.push_str("## 断言\n\n");
-        for row in assertions {
-            out.push_str(&format!("- `{}`\n", crate::assertion_tools::assertion_label(&row)));
-        }
-    }
-    out
-}
 
 fn signed(delta: i64) -> String {
     if delta >= 0 { format!("+{delta}") } else { delta.to_string() }
@@ -741,13 +695,3 @@ pub fn detail_content(cx: &Cx<'_>) -> Div {
     .bg(p.surface)
 }
 
-#[allow(dead_code)]
-fn _keep(cx: &Cx<'_>) -> Div {
-    let _ = section_title("", &palette(cx.mode));
-    let _ = wrap("", 10., palette(cx.mode).ink_faint);
-    let _ = status_pill(200, cx.mode);
-    let _ = hoverable(div(), &palette(cx.mode));
-    let _ = request_doc_markdown(&Value::Null);
-    let _ = field(cx, "", "");
-    div()
-}

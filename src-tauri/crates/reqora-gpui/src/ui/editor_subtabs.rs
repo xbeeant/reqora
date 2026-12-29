@@ -57,32 +57,11 @@ fn attach_picker(
 /// Bordered form select rendered as a button that opens the shared picker.
 fn picker_box(
     cx: &Cx<'_>,
-    current: impl Into<String>,
+    current: impl Into<gpui_kit::SharedString>,
     target: ContextMenuTarget,
     height: f32,
-    mono: bool,
 ) -> Div {
-    let p = palette(cx.mode);
-    let current: String = current.into();
-    let label = if mono {
-        widgets::raw_mono(current, 11., p.ink)
-    } else {
-        widgets::raw_label(current, 11., p.ink)
-    };
-    let el = div()
-        .h(px(height))
-        .w_full()
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(6.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .child(label)
-        .child(widgets::icon(IconName::ChevronDown, 12., p.ink_faint));
+    let el = widgets::select_box_trigger(cx, current, height, false);
     attach_picker(el, cx.dispatch.clone(), target)
 }
 
@@ -109,7 +88,7 @@ fn button_enabled(
     primary: bool,
     enabled: bool,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Div {
+) -> gpui_kit::AnyElement {
     if enabled {
         widgets::wb_button(
             cx,
@@ -119,9 +98,11 @@ fn button_enabled(
             label,
             make,
         )
+        .into_any_element()
     } else {
         let p = palette(cx.mode);
         let raw: SharedString = label.into();
+        let aria: SharedString = raw.clone();
         let (bg, fg) = if primary {
             (p.brand[5], gpui_kit::rgb(0xFFFFFF))
         } else {
@@ -144,6 +125,10 @@ fn button_enabled(
             el = el.border_1().border_color(p.border);
         }
         el.child(widgets::raw_label(raw, 12., fg))
+            .id(id)
+            .role(gpui_kit::Role::Button)
+            .aria_label(aria)
+            .into_any_element()
     }
 }
 
@@ -987,7 +972,6 @@ pub fn assertion_editor(cx: &Cx<'_>, results: &[Value]) -> Div {
                 current: selected.to_string(),
             },
             28.,
-            false,
         );
         toolbar = toolbar
             .child(div().w(px(180.)).flex_shrink_0().child(picker))
@@ -1107,7 +1091,6 @@ pub fn assertion_editor(cx: &Cx<'_>, results: &[Value]) -> Div {
                     current: source.clone(),
                 },
                 32.,
-                false,
             );
             let source_path = crate::assertion_tools::source_path_label(&source);
             let path_cell = if no_path {
@@ -1133,7 +1116,6 @@ pub fn assertion_editor(cx: &Cx<'_>, results: &[Value]) -> Div {
                     current: op,
                 },
                 32.,
-                false,
             );
             let value_cell = if !needs_value {
                 disabled_rule_box(&value, &cx.t("testing.assert.value.none"), true, &p)
@@ -2513,7 +2495,6 @@ pub fn bulk_edit_body(cx: &Cx<'_>) -> Div {
             current: case_style_raw,
         },
         32.,
-        false,
     );
     let mode_options: Vec<(String, String)> = [
         ("replace", "request.bulk.mode.replace"),
@@ -2537,7 +2518,6 @@ pub fn bulk_edit_body(cx: &Cx<'_>) -> Div {
             current: mode_raw,
         },
         32.,
-        false,
     );
     let controls = div()
         .flex()

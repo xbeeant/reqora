@@ -15,7 +15,7 @@ use super::widgets::ScrollExt;
 use gpui_kit::assets::IconName;
 use super::widgets::{
     icon,
-    area_box, button, chip, clickable, clickable_many, field, hint_card, icon_button,
+    area_box, button, chip, clickable, field, hint_card, icon_button,
     input_box, label, mini_badge, raw_label, raw_mono, raw_text, section_title,
     status_pill, styled_input, table_cell_input, text, url_input, wb_button, wb_button_shape,
     wb_copy_button, BtnKind,
@@ -686,7 +686,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 .map(|(_, label_text)| label_text.clone()).unwrap_or_else(|| "None".into());
             col = col.child(div().max_w(px(280.)).flex().flex_col().gap(px(4.))
                 .child(label(t("request.editor.auth.type.label"), 10., p.ink_faint))
-                .child(select_box(cx, type_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
+                .child(super::widgets::select_box(cx, type_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
                     field: "auth.type".into(), title: t("request.editor.auth.type.label"),
                     options: type_options, current: kind.clone(),
                 }, 360., 230.)));
@@ -711,7 +711,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                         .child(auth_field(cx, "Value", "auth.value", "{{apiKey}}"))
                         .child(div().w(px(140.)).flex().flex_col().gap(px(4.))
                             .child(label(t("request.editor.auth.apiKey.location"), 10., p.ink_faint))
-                            .child(select_box(cx, loc_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
+                            .child(super::widgets::select_box(cx, loc_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
                                 field: "auth.location".into(), title: t("request.editor.auth.apiKey.location"),
                                 options: loc_options, current: location,
                             }, 470., 250.))));
@@ -915,22 +915,6 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
     col
 }
 
-fn select_box(
-    cx: &Cx<'_>,
-    current_label: impl Into<String>,
-    target: crate::ui::context_menu::ContextMenuTarget,
-    x: f32,
-    y: f32,
-) -> Div {
-    let p = palette(cx.mode);
-    clickable(cx,
-        div().h(px(30.)).px(px(9.)).flex().items_center().justify_between().gap(px(8.))
-            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
-            .child(label(current_label.into(), 11., p.ink))
-            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
-        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn auth_select_box(
     cx: &Cx<'_>,
@@ -947,7 +931,7 @@ fn auth_select_box(
     let field = field.to_string();
     div().w(px(220.)).flex().flex_col().gap(px(4.))
         .child(label(title, 10., p.ink_faint))
-        .child(select_box(cx, current_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
+        .child(super::widgets::select_box(cx, current_label, crate::ui::context_menu::ContextMenuTarget::DraftSelect {
             field, title: picker_title, options, current,
         }, x, y))
 }
@@ -1012,10 +996,3 @@ pub fn clickable_row(cx: &Cx<'_>, text: impl Into<gpui_kit::SharedString>, make:
         make)
 }
 
-#[allow(dead_code)]
-fn _keep_imports(cx: &Cx<'_>) -> Div {
-    let _ = clickable_many(cx, div(), std::vec::Vec::new);
-    let _ = input_box(cx, "", "", 30.);
-    let _ = area_box(cx, "", 80.);
-    div()
-}

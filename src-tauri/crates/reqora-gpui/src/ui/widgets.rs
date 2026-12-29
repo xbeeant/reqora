@@ -5,8 +5,8 @@ use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::{ScrollbarAxis, ScrollableElement};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Div, ElementId, FontWeight, SharedString,
-    Window, div, hsla, px,
+    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Div, ElementId, FontWeight, Role,
+    SharedString, StatefulInteractiveElement, Window, div, hsla, px,
 };
 use serde_json::Value;
 
@@ -111,7 +111,7 @@ pub fn close_icon(cx: &Cx<'_>, size: f32, color: gpui_kit::Rgba) -> Div {
 
 /// Focus-visible ring (Web `:focus-visible` equivalent) for keyboard-focused
 /// containers. Painted as a 2px brand ring outside the element border.
-pub fn focus_visible(element: Div, p: &Palette) -> Div {
+pub fn focus_visible<T: gpui_kit::InteractiveElement>(element: T, p: &Palette) -> T {
     let ring = p.brand[4];
     element.focus(move |style| {
         style
@@ -151,7 +151,7 @@ pub fn elevation(mode: ThemeMode) -> Vec<BoxShadow> {
     ]
 }
 
-pub fn surface_shadow(element: Div, mode: ThemeMode) -> Div {
+pub fn surface_shadow<T: gpui_kit::Styled>(element: T, mode: ThemeMode) -> T {
     element.shadow(elevation(mode))
 }
 
@@ -163,7 +163,7 @@ pub fn modal_shadow_styles(mode: ThemeMode) -> Vec<BoxShadow> {
     ]
 }
 
-pub fn modal_shadow(element: Div, mode: ThemeMode) -> Div {
+pub fn modal_shadow<T: gpui_kit::Styled>(element: T, mode: ThemeMode) -> T {
     element.shadow(modal_shadow_styles(mode))
 }
 
@@ -330,7 +330,7 @@ pub fn raw_text(text: impl Into<SharedString>, size: f32, color: gpui_kit::Rgba,
     div().text_size(px(size)).text_color(color).font_weight(weight).child(raw)
 }
 
-pub fn hoverable(element: Div, p: &Palette) -> Div {
+pub fn hoverable<T: gpui_kit::InteractiveElement>(element: T, p: &Palette) -> T {
     use gpui_kit::StyleRefinement;
     let hover_color = p.hover;
     element.hover(move |style| StyleRefinement {
@@ -339,9 +339,23 @@ pub fn hoverable(element: Div, p: &Palette) -> Div {
     })
 }
 
-pub fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
+pub fn apply_click<T: gpui_kit::InteractiveElement>(mut element: T, handler: Option<ClickFn>) -> T {
     if let Some(handler) = handler {
-        element.interactivity().element_id = Some(next_widget_id());
+        element.interactivity().element_id.get_or_insert_with(next_widget_id);
+        element.interactivity().on_click(
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| handler(),
+        );
+    }
+    element
+}
+
+/// Click handler with an explicit, stable `ElementId`. Prefer this for rows
+/// generated inside loops: render-order ids shift when rows are inserted or
+/// reordered, so GPUI's pending mouse-down state would attach to the wrong row.
+pub fn apply_click_id(mut element: Div, id: impl Into<ElementId>, handler: Option<ClickFn>) -> Div {
+    if let Some(handler) = handler {
+        let _ = next_widget_id();
+        element.interactivity().element_id = Some(id.into());
         element.interactivity().on_click(
             move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| handler(),
         );
@@ -350,8 +364,8 @@ pub fn apply_click(mut element: Div, handler: Option<ClickFn>) -> Div {
 }
 
 /// Click handler that can inspect the `App` (clipboard, focus, ...).
-pub fn apply_click_app(mut element: Div, handler: impl Fn(&mut gpui_kit::App) + 'static) -> Div {
-    element.interactivity().element_id = Some(next_widget_id());
+pub fn apply_click_app<T: gpui_kit::InteractiveElement>(mut element: T, handler: impl Fn(&mut gpui_kit::App) + 'static) -> T {
+    element.interactivity().element_id.get_or_insert_with(next_widget_id);
     element.interactivity().on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, app: &mut gpui_kit::App| {
         handler(app);
     });
@@ -359,11 +373,11 @@ pub fn apply_click_app(mut element: Div, handler: impl Fn(&mut gpui_kit::App) + 
 }
 
 /// Click handler that can inspect the mouse event (double clicks).
-pub fn apply_click_event(
-    mut element: Div,
+pub fn apply_click_event<T: gpui_kit::InteractiveElement>(
+    mut element: T,
     handler: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::App) + 'static,
-) -> Div {
-    element.interactivity().element_id = Some(next_widget_id());
+) -> T {
+    element.interactivity().element_id.get_or_insert_with(next_widget_id);
     element.interactivity().on_click(move |event: &gpui_kit::ClickEvent, _: &mut Window, app: &mut gpui_kit::App| {
         handler(event, app);
     });
@@ -371,11 +385,11 @@ pub fn apply_click_event(
 }
 
 /// Click handler that can inspect both the `Window` (focus, caret) and `App`.
-pub fn apply_click_window(
-    mut element: Div,
+pub fn apply_click_window<T: gpui_kit::InteractiveElement>(
+    mut element: T,
     handler: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-) -> Div {
-    element.interactivity().element_id = Some(next_widget_id());
+) -> T {
+    element.interactivity().element_id.get_or_insert_with(next_widget_id);
     element.interactivity().on_click(move |event: &gpui_kit::ClickEvent, window: &mut Window, app: &mut gpui_kit::App| {
         handler(event, window, app);
     });
@@ -396,8 +410,11 @@ pub fn clickable_tip_window(
     let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
     let ring = p.brand[4];
+    let aria_tip: SharedString = tip.clone();
     element
         .id(id)
+        .role(Role::Button)
+        .aria_label(aria_tip)
         .tab_index(0)
         .hover(move |style| gpui_kit::StyleRefinement {
             background: Some(gpui_kit::Fill::Color(hover.into())),
@@ -462,8 +479,11 @@ pub fn clickable_tip(
     let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
     let ring = p.brand[4];
+    let aria_tip: SharedString = tip.clone();
     element
         .id(id)
+        .role(Role::Button)
+        .aria_label(aria_tip)
         .tab_index(0)
         .hover(move |style| gpui_kit::StyleRefinement {
             background: Some(gpui_kit::Fill::Color(hover.into())),
@@ -492,8 +512,11 @@ pub fn clickable_tip_many(
     let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
     let ring = p.brand[4];
+    let aria_tip: SharedString = tip.clone();
     element
         .id(id)
+        .role(Role::Button)
+        .aria_label(aria_tip)
         .tab_index(0)
         .hover(move |style| gpui_kit::StyleRefinement {
             background: Some(gpui_kit::Fill::Color(hover.into())),
@@ -522,6 +545,8 @@ pub fn clickable_double(
     let ring = p.brand[4];
     element
         .id(id)
+        .role(Role::Button)
+        .aria_label("双击重命名")
         .tab_index(0)
         .hover(move |style| gpui_kit::StyleRefinement {
             background: Some(gpui_kit::Fill::Color(hover.into())),
@@ -612,6 +637,96 @@ fn btn_palette(kind: BtnKind, p: &Palette) -> BtnPalette {
     }
 }
 
+/// Shared `<select>` trigger used by the editor, env manager, import/export
+/// and settings panes. Opens the pointer-anchored picker in one click.
+pub fn select_box(
+    cx: &Cx<'_>,
+    current_label: impl Into<String>,
+    target: crate::ui::context_menu::ContextMenuTarget,
+    x: f32,
+    y: f32,
+) -> Div {
+    let p = palette(cx.mode);
+    clickable(
+        cx,
+        div().h(px(30.)).px(px(9.)).flex().items_center().justify_between().gap(px(8.))
+            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+            .child(label(current_label.into(), 11., p.ink))
+            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
+        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y),
+    )
+}
+
+/// Full-width tall variant used by the settings center.
+pub fn select_box_full(
+    cx: &Cx<'_>,
+    current_label: impl Into<String>,
+    target: crate::ui::context_menu::ContextMenuTarget,
+    x: f32,
+    y: f32,
+) -> Div {
+    let p = palette(cx.mode);
+    clickable(
+        cx,
+        div().h(px(32.)).w_full().flex().items_center().justify_between().gap(px(8.))
+            .rounded(px(6.)).border_1().border_color(p.border).bg(p.surface_muted)
+            .px(px(10.))
+            .child(raw_text(current_label.into(), 11.5, p.ink, FontWeight::NORMAL))
+            .child(icon(IconName::ChevronDown, 12., p.ink_faint)),
+        move || Intent::OpenContextMenu(Box::new(target.clone()), x, y),
+    )
+}
+
+/// Form `<select>` trigger shared by editor sub-tab pickers (M1). The caller
+/// attaches the pointer-anchored picker via `attach_picker` so the menu opens
+/// at the click position. `mono` switches the label to the raw mono face.
+pub fn select_box_trigger(
+    cx: &Cx<'_>,
+    current: impl Into<SharedString>,
+    height: f32,
+    mono: bool,
+) -> Div {
+    let p = palette(cx.mode);
+    let current: SharedString = current.into();
+    let label = if mono {
+        raw_mono(current, 11., p.ink)
+    } else {
+        raw_label(current, 11., p.ink)
+    };
+    div()
+        .h(px(height))
+        .w_full()
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.surface)
+        .child(label)
+        .child(icon(IconName::ChevronDown, 12., p.ink_faint))
+}
+
+/// N5: clamp a desired modal/panel width against the real viewport so small
+/// windows never clip or overflow the dialog. Desktop sizes are untouched.
+pub fn clamp_modal_width(cx: &Cx<'_>, desired: f32) -> f32 {
+    let available = (cx.window_width - 32.).max(280.);
+    desired.min(available).max(240.)
+}
+
+/// N5: clamp a desired modal/panel height against the real viewport.
+pub fn clamp_modal_height(cx: &Cx<'_>, desired: f32) -> f32 {
+    let available = (cx.window_height - 48.).max(220.);
+    desired.min(available).max(180.)
+}
+
+/// N5: viewport-clamped popup extent (context menus / pickers).
+pub fn clamp_popup_extent(viewport: f32, desired: f32, margin: f32) -> f32 {
+    desired.min((viewport - margin * 2.).max(28.))
+}
+
 /// `.wb-btn`: h34, radius 7, px 14, gap 6, 12px/600.
 pub fn wb_button(
     cx: &Cx<'_>,
@@ -620,7 +735,7 @@ pub fn wb_button(
     icon_name: Option<IconName>,
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     wb_button_shape(cx, id, kind, icon_name, text, None, false, false, None, make)
 }
 
@@ -638,7 +753,7 @@ pub fn wb_button_shape(
     only_right_radius: bool,
     border_left: Option<gpui_kit::Rgba>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     let p = palette(cx.mode);
     let c = btn_palette(kind, &p);
     let raw: SharedString = text.into();
@@ -646,8 +761,6 @@ pub fn wb_button_shape(
     let id: ElementId = id.into();
     #[cfg(test)]
     BUTTON_IDS.with(|ids| ids.borrow_mut().push(format!("{id:?}")));
-    #[cfg(not(test))]
-    let _ = id;
     let (tl, tr, bl, br) = if only_left_radius {
         (7., 0., 7., 0.)
     } else if only_right_radius {
@@ -672,7 +785,10 @@ pub fn wb_button_shape(
         .text_color(c.fg)
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .line_height(px(16.));
+        .line_height(px(16.))
+        .id(id)
+        .role(Role::Button)
+        .aria_label(text.clone());
     if let Some(border) = c.border {
         el = el.border_1().border_color(border);
     }
@@ -704,11 +820,11 @@ pub fn wb_copy_button(
     icon_name: IconName,
     text: impl Into<SharedString>,
     content: String,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     let p = palette(cx.mode);
     let raw: SharedString = text.into();
     let text: SharedString = localize_text(&raw).into();
-    let _ = id.into();
+    let id: ElementId = id.into();
     let safe = crate::redact::redact_free_text(&content);
     let el = div()
         .h(px(34.))
@@ -727,7 +843,10 @@ pub fn wb_copy_button(
         .font_weight(FontWeight::SEMIBOLD)
         .line_height(px(16.))
         .child(icon(icon_name, 14., p.ink_soft))
-        .child(text);
+        .child(text.clone())
+        .id(id)
+        .role(Role::Button)
+        .aria_label(text);
     let hover_bg = p.hover;
     let hover_fg = p.ink;
     apply_click_app(
@@ -747,7 +866,7 @@ pub fn button(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     wb_button(cx, id, BtnKind::Ghost, None, text, make)
 }
 
@@ -756,7 +875,7 @@ pub fn primary_button(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     wb_button(cx, id, BtnKind::Primary, None, text, make)
 }
 
@@ -765,7 +884,7 @@ pub fn danger_button(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     make: impl Fn() -> Intent + Send + Sync + 'static,
-) -> Div {
+) -> gpui_kit::Stateful<Div> {
     wb_button(cx, id, BtnKind::Danger, None, text, make)
 }
 
@@ -789,6 +908,8 @@ pub fn icon_button(
     let hover_bg = p.hover;
     let hover_fg = p.ink;
     let ring = p.brand[4];
+    let id: ElementId = id.into();
+    let a11y_label: SharedString = tip.clone().unwrap_or_else(|| format!("{name:?}").into());
     let base = div()
         .w(px(dim))
         .h(px(dim))
@@ -804,10 +925,13 @@ pub fn icon_button(
             let fg = if active { active_fg } else { hover_fg };
             style.bg(bg).text_color(fg)
         })
-        .child(icon(name, icon_size, fg));
+        .child(icon(name, icon_size, fg))
+        .id(id)
+        .role(Role::Button)
+        .aria_label(a11y_label);
     if let Some(tip) = tip {
         let handler = on_intent(cx, make);
-        base.id(id.into())
+        base
             .focus(move |style| style.border_color(ring).shadow(vec![
                 BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
             ]))
@@ -926,8 +1050,10 @@ pub fn styled_input(
 ) -> Div {
     let p = palette(cx.mode);
     cx.inputs.get(id).map(|state| {
+        let aria_label = if placeholder.is_empty() { id.to_string() } else { placeholder.to_string() };
         let mut input = Input::new(state)
             .id(format!("in-{id}"))
+            .aria_label(aria_label)
             .h(px(height))
             .px(px(pad_x))
             .text_size(px(size))
@@ -979,7 +1105,7 @@ pub fn area_box(cx: &Cx<'_>, id: &str, height: f32) -> Div {
     cx.textareas.get(id).map(|state| {
         div().h(px(height)).px(px(8.)).py(px(4.)).rounded(px(6.))
             .border_1().border_color(p.border).bg(p.code_bg)
-            .child(Textarea::new(state).h(px(height - 10.)).w_full().text_size(px(11.)))
+            .child(Textarea::new(state).aria_label(id.to_string()).h(px(height - 10.)).w_full().text_size(px(11.)))
     }).unwrap_or_else(|| {
         div().h(px(height)).p(px(8.)).rounded(px(6.))
             .border_1().border_color(p.border).bg(p.code_bg)
@@ -996,8 +1122,10 @@ pub fn field(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
 pub fn table_cell_input(cx: &Cx<'_>, id: &str, placeholder: &str) -> Div {
     let p = palette(cx.mode);
     cx.inputs.get(id).map(|state| {
+        let aria_label = if placeholder.is_empty() { id.to_string() } else { placeholder.to_string() };
         let input = Input::new(state)
             .id(format!("in-{id}"))
+            .aria_label(aria_label)
             .h(px(36.))
             .px(px(8.))
             .text_size(px(12.))
@@ -1126,6 +1254,19 @@ pub fn any_child(element: Div) -> AnyElement {
     element.into_any_element()
 }
 
+/// Attach an ARIA role and label to a stateful element. GPUI only exposes
+/// accessibility roles on `Stateful<E>` (elements carrying an `ElementId`), so
+/// dialogs, menus and overlays use this helper to expose the AccessKit tree.
+pub fn with_accessibility(
+    element: Div,
+    id: impl Into<ElementId>,
+    role: gpui_kit::Role,
+    label: impl Into<SharedString>,
+) -> AnyElement {
+    use gpui_kit::StatefulInteractiveElement as _;
+    element.id(id).role(role).aria_label(label).into_any_element()
+}
+
 /// Scroll styling that keeps the concrete `Div` type (so callers can keep
 /// building `Div` trees). `gpui-component`'s scrollbar wrapper changes the type
 /// to `Scrollable<Div>`.
@@ -1151,6 +1292,23 @@ pub trait ScrollExt: gpui_kit::InteractiveElement + Sized {
         interactivity.element_id.get_or_insert_with(|| {
             gpui_kit::ElementId::CodeLocation(*std::panic::Location::caller())
         });
+        interactivity.base_style.overflow.x = Some(gpui_kit::Overflow::Scroll);
+        self
+    }
+
+    /// Explicit stable scroll id for containers created inside loops: a shared
+    /// code-location id would make every row share one scroll offset and trip
+    /// duplicate a11y node assertions.
+    fn scroll_y_id(mut self, id: impl Into<ElementId>) -> Self {
+        let interactivity = self.interactivity();
+        interactivity.element_id = Some(id.into());
+        interactivity.base_style.overflow.y = Some(gpui_kit::Overflow::Scroll);
+        self
+    }
+
+    fn scroll_x_id(mut self, id: impl Into<ElementId>) -> Self {
+        let interactivity = self.interactivity();
+        interactivity.element_id = Some(id.into());
         interactivity.base_style.overflow.x = Some(gpui_kit::Overflow::Scroll);
         self
     }
@@ -1207,6 +1365,21 @@ mod visual_widget_tests {
 
     fn noop_click() -> ClickFn {
         std::sync::Arc::new(|| {})
+    }
+
+    #[test]
+    fn explicit_stable_ids_survive_reordering_and_scroll_loops() {
+        let a = apply_click_id(div(), "row:r1", Some(noop_click()));
+        let b = apply_click_id(div(), "row:r2", Some(noop_click()));
+        assert_eq!(element_id(&a), element_id(&apply_click_id(div(), "row:r1", Some(noop_click()))));
+        assert_ne!(element_id(&a), element_id(&b));
+        let mut s1 = div().scroll_y_id("scroll:r1");
+        let mut s2 = div().scroll_y_id("scroll:r2");
+        let first_id = s1.interactivity().element_id.clone();
+        assert_eq!(s1.interactivity().element_id, first_id);
+        assert_ne!(s1.interactivity().element_id, s2.interactivity().element_id);
+        assert_eq!(s1.interactivity().base_style.overflow.y, Some(gpui_kit::Overflow::Scroll));
+        assert_eq!(s2.interactivity().base_style.overflow.y, Some(gpui_kit::Overflow::Scroll));
     }
 
     #[test]

@@ -16,12 +16,17 @@
  *   macOS   : Reqora-GPUI-<version>-<arch>.dmg / Reqora-GPUI-<version>-<arch>.zip
  *             两种都基于同一个 Reqora.app（含图标、Info.plist、二进制与内置资源）；
  *             dmg 由系统自带 hdiutil 生成，无需 create-dmg / appdmg。
- *   Windows : Reqora-GPUI-<version>-x64.zip（含 Reqora-GPUI.exe 与内置资源）
+ *   Windows : Reqora-GPUI-<version>-<arch>-setup.exe（NSIS 安装包，主产物，
+ *             安装到 %LOCALAPPDATA%\Programs\Reqora GPUI，无需管理员权限）；
+ *             另可加 --portable-zip 同时产出 Reqora-GPUI-<version>-<arch>.zip 便携包。
  *   Linux   : reqora-gpui-<version>-<arch>.zip（含 reqora-gpui 与内置资源）
  *
  * 内置资源：把 src-tauri/bundle-assets/（若已由 stage-bundle-assets.mjs 生成）
- * 一并装进 .app/Contents/Resources/ 或 zip 的 resources/ 目录，使 GPUI 版与
- * Tauri 版分发同一套 MCP / skills / sidecar 资源。
+ * 一并装进 .app/Contents/Resources/、Windows 安装目录的 resources/ 或 zip 的
+ * resources/ 目录，使 GPUI 版与 Tauri 版分发同一套 MCP / skills / sidecar 资源。
+ *
+ * Windows 安装包需要 NSIS 3（makensis）。查找顺序：MAKENSIS 环境变量 →
+ * PATH → C:\Program Files (x86)\NSIS\makensis.exe；找不到会明确报错。
  *
  * 签名：仅当 macOS 存在有效 APPLE_SIGNING_IDENTITY 时才 codesign .app 并生成
  * 签名 DMG；否则产出未签名、未公证的 DMG（与 Tauri 版相同口径，需在发布说明中
@@ -86,6 +91,7 @@ if (has("--help")) {
   --target <triple>        cargo --target（默认宿主机架构）
   --arch <arch>            产物命名中的架构（macOS 默认从 --target 或进程推导）
   --dmg-volname <name>     DMG 卷名，默认 Reqora-GPUI
+  --portable-zip           Windows 额外产出便携 zip（默认只产出 NSIS setup.exe）
   --bundle-assets <dir>    内置资源目录，默认 src-tauri/bundle-assets
   --help                   显示本帮助`);
   process.exit(0);
@@ -102,6 +108,38 @@ const run = (label, command, cmdArgs, options = {}) => {
     console.error(`[gpui-release] ✗ ${label} 失败（exit=${result.status}）`);
     process.exit(result.status ?? 1);
   }
+};
+
+// Windows 安装包需要 NSIS 3 的 makensis。查找顺序：MAKENSIS 环境变量 → PATH
+// → 默认安装目录；缺失时明确报错而不是静默产出不可安装的 exe。
+const findMakensis = () => {
+  const candidates = [];
+  const envPath = process.env.MAKENSIS?.trim();
+  if (envPath) candidates.push(envPath);
+  if (process.platform === "win32") {
+    const where = spawnSync("where", ["makensis"], { encoding: "utf8" });
+    for (const line of (where.stdout ?? "").split(/\r?\n/)) {
+      const found = line.trim();
+      if (found) candidates.push(found);
+    }
+    candidates.push("C:\\Program Files (x86)\\NSIS\\makensis.exe");
+    candidates.push("C:\\Program Files\\NSIS\\makensis.exe");
+  } else {
+    const which = spawnSync("which", ["makensis"], { encoding: "utf8" });
+    const found = (which.stdout ?? "").trim();
+    if (found) candidates.push(found);
+  }
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    } catch {
+      // 忽略不可读的候选项
+    }
+  }
+  console.error(
+    "[gpui-release] ✗ 找不到 makensis（NSIS 3）。请先安装 NSIS，或用 MAKENSIS 环境变量指定 makensis.exe 的完整路径。",
+  );
+  process.exit(1);
 };
 
 const version = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
@@ -202,18 +240,43 @@ if (process.platform === "darwin") {
 
   rmSync(staging, { recursive: true, force: true });
 } else if (process.platform === "win32") {
-  const staging = path.join(outDir, `.stage-${version}`);
+  // Windows 主产物是 NSIS 安装包（setup.exe）；便携 zip 通过 --portable-zip 可选产出。
+  // 架构名沿用 Windows 习惯：x86_64 → x64，避免与 --arch x64 传入时不一致。
+  const winArch = arch === "x86_64" ? "x64" : arch;
+  const staging = path.join(outDir, `.stage-${version}-${winArch}`);
   mkdirSync(staging, { recursive: true });
   const stagedExe = path.join(staging, "Reqora-GPUI.exe");
   copyFileSync(binaryPath, stagedExe);
   if (hasBundleAssets) {
     cpSync(bundleAssets, path.join(staging, "resources"), { recursive: true });
   }
-  const zipName = `Reqora-GPUI-${version}-x64.zip`;
-  const zipPath = path.join(outDir, zipName);
-  const psCommand = `Compress-Archive -Path '${stagedExe.replaceAll("'", "''")}','${path.join(staging, "resources").replaceAll("'", "''")}' -DestinationPath '${zipPath}' -Force`;
-  run("打包 Windows zip", "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCommand]);
-  artifacts.push(zipPath);
+
+  const setupName = `Reqora-GPUI-${version}-${winArch}-setup.exe`;
+  const setupPath = path.join(outDir, setupName);
+  const makensis = findMakensis();
+  const nsiArgs = [
+    `/DVERSION=${version}`,
+    `/DSRCDIR=${staging}`,
+    `/DOUTFILE=${setupPath}`,
+    `/DICONFILE=${path.join(srcTa, "icons", "icon.ico")}`,
+  ];
+  if (hasBundleAssets) nsiArgs.push("/DWITH_RESOURCES=1");
+  nsiArgs.push(path.join(root, "scripts", "gpui-windows.nsi"));
+  run("生成 Windows 安装包 (NSIS)", makensis, nsiArgs);
+  artifacts.push(setupPath);
+
+  if (has("--portable-zip")) {
+    const zipName = `Reqora-GPUI-${version}-${winArch}.zip`;
+    const zipPath = path.join(outDir, zipName);
+    const zipInputs = [stagedExe];
+    if (hasBundleAssets) zipInputs.push(path.join(staging, "resources"));
+    const psPaths = zipInputs
+      .map((file) => `'${file.replaceAll("'", "''")}'`)
+      .join(",");
+    const psCommand = `Compress-Archive -Path ${psPaths} -DestinationPath '${zipPath.replaceAll("'", "''")}' -Force`;
+    run("打包 Windows 便携 zip", "powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", psCommand]);
+    artifacts.push(zipPath);
+  }
   rmSync(staging, { recursive: true, force: true });
 } else {
   const staging = path.join(outDir, `.stage-${version}`);

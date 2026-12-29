@@ -10,7 +10,7 @@ use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_pane
 use gpui_kit::prelude::*;
 use gpui_kit::Focusable;
 use gpui_kit::assets::IconName;
-use gpui_kit::{Context, Div, FontWeight, MouseButton, Window, actions, div, px};
+use gpui_kit::{Context, Div, FontWeight, MouseButton, Role, StatefulInteractiveElement, Window, actions, div, px};
 use serde_json::{Value, json};
 
 use crate::i18n::{Lang, localize_text};
@@ -19,7 +19,7 @@ use crate::theme::{ThemeMode, palette};
 use crate::variable_tools::{
     CompletionKeyAction, CompletionTrigger, VariableSuggestion, apply_completion,
     collect_variable_suggestions, completion_key_action, detect_trigger,
-    filter_variable_suggestions, move_highlight, utf16_column,
+    filter_variable_suggestions, move_highlight,
 };
 use crate::workspace::WorkspaceSnapshot;
 
@@ -909,7 +909,7 @@ pub fn view_display_label(cx: &Cx<'_>) -> String {
     }
 }
 
-pub fn topbar(cx: &Cx<'_>) -> Div {
+pub fn topbar(cx: &Cx<'_>) -> gpui_kit::Stateful<Div> {
     let p = palette(cx.mode);
     let project_name = cx.snap.project.get("title").and_then(Value::as_str)
         .or_else(|| cx.snap.project.get("name").and_then(Value::as_str))
@@ -928,6 +928,9 @@ pub fn topbar(cx: &Cx<'_>) -> Div {
     let env_x = cx.window_width - 260.;
     div().h(px(52.)).flex().items_center().gap(px(14.)).pl(px(14.)).pr(px(12.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface)
+        .id("reqora-topbar")
+        .role(Role::Toolbar)
+        .aria_label("Reqora")
         .child(div().flex().items_center().gap(px(10.))
             .child(widgets::brand_mark(30.))
             .child(div().flex().flex_col()
@@ -999,7 +1002,7 @@ pub fn tab_is_renaming(snap: &WorkspaceSnapshot, tab_id: &str) -> bool {
     snap.renaming_tab.as_deref() == Some(tab_id)
 }
 
-pub fn tabs(cx: &Cx<'_>) -> Div {
+pub fn tabs(cx: &Cx<'_>) -> gpui_kit::Stateful<Div> {
     let p = palette(cx.mode);
     let fallback: Vec<crate::state::OpenTab> = if cx.snap.tabs.is_empty() {
         vec![crate::state::OpenTab {
@@ -1015,7 +1018,10 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
     };
     let display_tabs: &[crate::state::OpenTab] = if fallback.is_empty() { &cx.snap.tabs } else { &fallback };
     let mut row = div().h(px(39.)).flex().items_stretch().flex_shrink_0()
-        .border_b_1().border_color(p.border).bg(p.surface_muted);
+        .border_b_1().border_color(p.border).bg(p.surface_muted)
+        .id("reqora-tab-list")
+        .role(Role::TabList)
+        .aria_label("标签页");
     for tab in display_tabs {
         let active = cx.snap.active_tab.as_deref() == Some(tab.id.as_str()) || !fallback.is_empty();
         let renaming = tab_is_renaming(cx.snap, &tab.id);
@@ -1038,12 +1044,17 @@ pub fn tabs(cx: &Cx<'_>) -> Div {
         let title = if renaming {
             div().w(px(132.)).child(widgets::input_box(cx, "tab.rename", "接口名称", 24.))
         } else {
-            div().flex().items_center().gap(px(6.))
-                .child(widgets::raw_text(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode), FontWeight::EXTRA_BOLD))
-                .child(widgets::raw_text(tab.name.clone(), 11.5, if active { p.ink } else { hover_faint },
-                    if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }))
-                .when(tab.dirty, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(p.warn)))
-                .when(tab.frozen, |el| el.child(widgets::pill("只读", p.ink_faint, p.surface)))
+            div().child(
+                div().flex().items_center().gap(px(6.))
+                    .id(format!("tab-title-text-{}", tab.id))
+                    .role(Role::Tab)
+                    .aria_label(format!("{} {}", tab.method, tab.name))
+                    .child(widgets::raw_text(tab.method.clone(), 9.5, crate::theme::method_color(&tab.method, cx.mode), FontWeight::EXTRA_BOLD))
+                    .child(widgets::raw_text(tab.name.clone(), 11.5, if active { p.ink } else { hover_faint },
+                        if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }))
+                    .when(tab.dirty, |el| el.child(div().w(px(5.)).h(px(5.)).rounded_full().bg(p.warn)))
+                    .when(tab.frozen, |el| el.child(widgets::pill("只读", p.ink_faint, p.surface))),
+            )
         };
         let double_dispatch = cx.dispatch.clone();
         let double_id = tab.id.clone();
@@ -1429,6 +1440,52 @@ pub fn status_sync_label(snap: &WorkspaceSnapshot) -> String {
     parts.join(" · ")
 }
 
+/// Web `App.tsx:243-280` tooltip for the status-bar sync indicator.
+pub fn status_sync_tooltip(snap: &WorkspaceSnapshot, lang: Lang) -> String {
+    let t = |key: &str| crate::i18n::t_for(lang, key);
+    if snap.sync_mode == "git" {
+        if snap.git_busy {
+            return t("sync.status.syncing");
+        }
+        if snap.git_last_sync_at > 0 {
+            let time = self::settings::fmt_time(snap.git_last_sync_at);
+            return t("sync.status.lastAt").replace("{time}", &time);
+        }
+        return if snap.git_dir.trim().is_empty() {
+            t("sync.status.noDir")
+        } else {
+            t("sync.status.never")
+        };
+    }
+    if snap.sync_mode == "cloud" {
+        let cloud = snap.snapshot.get("cloud");
+        let cloud_last_import = cloud.and_then(|c| c.get("lastImportAt")).and_then(Value::as_u64).unwrap_or(0);
+        let project_id = cloud.and_then(|c| c.get("projectId")).and_then(Value::as_str).unwrap_or("");
+        if snap.cloud_busy {
+            return t("shell.cloudSyncing");
+        }
+        if !project_id.is_empty() && cloud_last_import > 0 {
+            let time = self::settings::fmt_time(cloud_last_import);
+            return t("shell.cloudSyncAt").replace("{time}", &time);
+        }
+        if !project_id.is_empty() {
+            return t("shell.cloudSyncPending");
+        }
+        return t("shell.loggedInNotBound");
+    }
+    String::new()
+}
+
+/// Visible sync label mounted in the status bar, matching Web's conditional
+/// sync status span (`syncMode === "git"` or cloud logged in).
+pub fn status_bar_sync_text(snap: &WorkspaceSnapshot) -> Option<String> {
+    if snap.sync_mode == "git" || snap.sync_mode == "cloud" {
+        Some(status_sync_label(snap))
+    } else {
+        None
+    }
+}
+
 pub fn status_state_text(snap: &WorkspaceSnapshot) -> &'static str {
     if snap.is_sending { "发送中…" } else if snap.error.is_some() { "存在错误" } else { "已就绪" }
 }
@@ -1457,7 +1514,7 @@ pub fn status_view_kind_label(snap: &WorkspaceSnapshot, view: SideView) -> Strin
     format!("{view_label} · {kind}视图")
 }
 
-pub fn statusbar(cx: &Cx<'_>) -> Div {
+pub fn statusbar(cx: &Cx<'_>) -> gpui_kit::Stateful<Div> {
     let p = palette(cx.mode);
     let version = cx.snap.runtime.get("version").and_then(Value::as_str).unwrap_or(env!("CARGO_PKG_VERSION"));
     let status_text = localize_text(status_state_text(cx.snap));
@@ -1469,13 +1526,22 @@ pub fn statusbar(cx: &Cx<'_>) -> Div {
     let view_label = format!("{} · {}", view_display_label(cx), cx.t("shell.viewSuffix").replace("{kind}", &kind));
     let save_hint = cx.t("shell.shortcutSave").replace("{kind}", &kind);
     let halo: gpui_kit::Hsla = state_color.into();
+    let sync_text = status_bar_sync_text(cx.snap);
+    let sync_tip = status_sync_tooltip(cx.snap, cx.lang());
     div().h(px(26.)).flex_shrink_0().flex().items_center().gap(px(14.)).px(px(12.))
         .border_t_1().border_color(p.border).bg(p.surface)
+        .id("reqora-statusbar")
+        .role(Role::Status)
+        .aria_label("Reqora 状态")
         .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(state_color)
             .shadow(vec![gpui_kit::BoxShadow::new(px(0.), px(0.), halo.alpha(0.13)).spread_radius(px(3.))]))
         .child(widgets::raw_text(format!("Reqora {version} · {status_text}"), 10., p.ink_faint, FontWeight::NORMAL))
         .child(widgets::gpui_badge(cx))
         .when(cx.snap.is_sending, |el| el.child(widgets::send_pulse(&p)))
+        .when_some(sync_text, |el, text| el
+            .child(widgets::raw_label(text, 10., p.ink_faint)
+                .id("status-sync-label")
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_tip.clone()).build(window, cx))))
         .child(widgets::label(view_label, 10., p.ink_faint))
         .child(div().ml_auto().flex().items_center().gap(px(12.))
             .child(widgets::label(cx.t("shell.shortcutSend"), 10., p.ink_faint))
@@ -1502,11 +1568,20 @@ pub struct AppView {
     split_v: gpui_kit::Entity<ResizableState>,
     sidebar_split: gpui_kit::Entity<ResizableState>,
     focus_handle: gpui_kit::FocusHandle,
+    /// Id of the currently focused registered input (cached once per render
+    /// from `sync_inputs`, so keystroke handlers locate it in O(1)).
+    focused_input_id: Option<String>,
     applied_lang: Option<Lang>,
     var_highlight: usize,
     var_signature: String,
     var_dismissed: bool,
-    context_menu: Option<self::context_menu::ContextMenu>,
+    /// Persistent scroll state for the right-click / dropdown context menu.
+    /// Recreating this per render resets the offset on every frame, so long
+    /// menus (e.g. folder move targets) could not scroll.
+    context_menu_scroll: gpui_kit::ScrollHandle,
+    /// Identifies the menu instance that owns `context_menu_scroll`; when the
+    /// target or anchor changes, the scroll offset resets to the top.
+    context_menu_scroll_key: Option<String>,
     _keystroke_subscription: Option<gpui_kit::Subscription>,
     _activation_subscription: Option<gpui_kit::Subscription>,
 }
@@ -1562,6 +1637,40 @@ fn should_sync_input(sync: bool, focused: bool, context_changed: bool) -> bool {
     sync && (!focused || context_changed)
 }
 
+/// S2: layout values to apply on this render. Returns `None` while the
+/// workspace is still loading so the initial frame keeps its default geometry,
+/// and re-emits the values whenever an external reload changes them.
+pub fn persisted_layout_targets(
+    snap: &WorkspaceSnapshot,
+    applied_ratio: Option<f32>,
+    applied_sidebar: Option<f32>,
+) -> (Option<f32>, Option<f32>) {
+    if snap.loading {
+        return (None, None);
+    }
+    let ratio = crate::workspace::clamp_split_ratio(snap.split_ratio);
+    let sidebar = RAIL_WIDTH + sidebar_width(snap);
+    (
+        (applied_ratio != Some(ratio)).then_some(ratio),
+        (applied_sidebar != Some(sidebar)).then_some(sidebar),
+    )
+}
+
+/// Convert a UTF-8 byte offset from `InputState::cursor()` / `TextareaState::cursor()`
+/// into gpui-base's `Position` (line + Unicode scalar column). `position_to_offset`
+/// uses `char_to_byte_idx`, so passing a raw byte offset (textareas) or a UTF-16
+/// offset (single-line inputs) misplaces the caret after Chinese/emoji prefixes.
+pub fn caret_position(value: &str, byte_offset: usize) -> Position {
+    let mut offset = byte_offset.min(value.len());
+    while offset > 0 && !value.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let line = value[..offset].matches('\n').count() as u32;
+    let line_start = value[..offset].rfind('\n').map(|index| index + 1).unwrap_or(0);
+    let column = value[line_start..offset].chars().count() as u32;
+    Position::new(line, column)
+}
+
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace = crate::workspace::Workspace::start();
@@ -1584,7 +1693,8 @@ impl AppView {
         let weak = cx.weak_entity();
         let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = weak.update(cx, |view, cx| {
-                if !view.handle_picker_keystroke(event, cx)
+                if !view.handle_modal_focus_trap(event, window, cx)
+                    && !view.handle_picker_keystroke(event, cx)
                     && !view.handle_script_tab_keystroke(event, window, cx)
                 {
                     view.handle_var_keystroke(event, window, cx);
@@ -1606,11 +1716,13 @@ impl AppView {
             split_v,
             sidebar_split,
             focus_handle,
+            focused_input_id: None,
             applied_lang: None,
             var_highlight: 0,
             var_signature: String::new(),
             var_dismissed: false,
-            context_menu: None,
+            context_menu_scroll: gpui_kit::ScrollHandle::default(),
+            context_menu_scroll_key: None,
             _keystroke_subscription: Some(keystroke_subscription),
             _activation_subscription: None,
         }
@@ -1622,28 +1734,21 @@ impl AppView {
         cx: &Context<Self>,
         snap: &WorkspaceSnapshot,
     ) -> Option<VarMenu> {
-        let (id, value, caret, focused) = if let Some((id, entity)) = self.inputs.iter()
-            .find(|(id, entity)| {
-                var_completion_input(id)
-                    && entity.read(cx).focus_handle(cx).is_focused(window)
-            })
-        {
+        let id = self.focused_input_id.as_deref()?;
+        if !var_completion_input(id) {
+            return None;
+        }
+        let (value, caret, focused) = if let Some(entity) = self.inputs.get(id) {
             let state = entity.read(cx);
-            (id.clone(), state.value().to_string(), state.cursor(),
-                state.focus_handle(cx).is_focused(window))
-        } else if let Some((id, entity)) = self.textareas.iter()
-            .find(|(id, entity)| {
-                var_completion_input(id)
-                    && entity.read(cx).focus_handle(cx).is_focused(window)
-            })
-        {
-            let state = entity.read(cx);
-            (id.clone(), state.value().to_string(), state.cursor(),
+            (state.value().to_string(), state.cursor(),
                 state.focus_handle(cx).is_focused(window))
         } else {
-            return None;
+            let entity = self.textareas.get(id)?;
+            let state = entity.read(cx);
+            (state.value().to_string(), state.cursor(),
+                state.focus_handle(cx).is_focused(window))
         };
-        let signature = format!("{value}\0{caret}\0{focused}");
+        let signature = format!("{id}\0{value}\0{caret}\0{focused}");
         if self.var_signature != signature {
             self.var_signature = signature;
             self.var_highlight = 0;
@@ -1661,7 +1766,7 @@ impl AppView {
         }
         let highlight = self.var_highlight.min(suggestions.len() - 1);
         self.var_highlight = highlight;
-        Some(VarMenu { input_id: id, query: trigger.query.clone(), trigger, suggestions, highlight })
+        Some(VarMenu { input_id: id.to_string(), query: trigger.query.clone(), trigger, suggestions, highlight })
     }
 
     fn accept_var_completion(
@@ -1671,27 +1776,27 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (value, next) = if let Some(entity) = self.inputs.get(&menu.input_id).cloned() {
+        let next = if let Some(entity) = self.inputs.get(&menu.input_id).cloned() {
             let value = entity.read(cx).value().to_string();
             let (next, caret) = apply_completion(&value, &menu.trigger, insert);
-            let column = utf16_column(&next, caret);
+            let position = caret_position(&next, caret);
             entity.update(cx, |state, cx| {
                 state.set_value(next.clone(), window, cx);
-                state.set_cursor_position(Position::new(0, column), window, cx);
+                state.set_cursor_position(position, window, cx);
             });
-            (value, next)
+            next
         } else if let Some(entity) = self.textareas.get(&menu.input_id).cloned() {
             let value = entity.read(cx).value().to_string();
             let (next, caret) = apply_completion(&value, &menu.trigger, insert);
+            let position = caret_position(&next, caret);
             entity.update(cx, |state, cx| {
                 state.set_value(next.clone(), window, cx);
-                state.set_cursor_position(Position::new(0, caret as u32), window, cx);
+                state.set_cursor_position(position, window, cx);
             });
-            (value, next)
+            next
         } else {
             return;
         };
-        let _ = value;
         let intent = if menu.input_id == "url" {
             Intent::SetUrl(next)
         } else if menu.input_id == "body.content" {
@@ -1715,6 +1820,9 @@ impl AppView {
         }
         let modifiers = &event.keystroke.modifiers;
         if modifiers.platform || modifiers.control || modifiers.alt {
+            return false;
+        }
+        if !matches!(self.focused_input_id.as_deref(), Some("draft.preScript" | "draft.postScript")) {
             return false;
         }
         for (area_id, field) in [("draft.preScript", "preScript"), ("draft.postScript", "postScript")] {
@@ -1745,6 +1853,46 @@ impl AppView {
         false
     }
 
+    /// Focus handles of currently mounted modal inputs (inputs and textareas
+    /// are rebuilt from the active modal's specs on each context change).
+    fn modal_focus_handles(&self, cx: &Context<Self>) -> Vec<gpui_kit::FocusHandle> {
+        self.inputs.values()
+            .map(|entity| entity.read(cx).focus_handle(cx))
+            .chain(self.textareas.values()
+                .map(|entity| entity.read(cx).focus_handle(cx)))
+            .collect()
+    }
+
+    /// Modal focus trap: Tab / Shift-Tab cycle strictly inside the open modal
+    /// instead of escaping to the workbench behind the backdrop.
+    fn handle_modal_focus_trap(
+        &mut self,
+        event: &gpui_kit::KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let snap = self.workspace.snapshot();
+        if snap.modal.is_empty() || event.keystroke.key.as_str() != "tab" {
+            return false;
+        }
+        let handles = self.modal_focus_handles(cx);
+        if handles.is_empty() {
+            return false;
+        }
+        let current = handles.iter().position(|handle| handle.is_focused(window));
+        let shift = event.keystroke.modifiers.shift;
+        let next = match (current, shift) {
+            (Some(index), true) => (index + handles.len() - 1) % handles.len(),
+            (Some(index), false) => (index + 1) % handles.len(),
+            (None, true) => handles.len() - 1,
+            (None, false) => 0,
+        };
+        window.focus(&handles[next], cx);
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
     /// Keyboard navigation for topbar / editor picker dropdowns: Arrow keys,
     /// Home/End, Enter to commit and Escape to dismiss (Web listbox behavior).
     fn handle_picker_keystroke(
@@ -1752,18 +1900,24 @@ impl AppView {
         event: &gpui_kit::KeystrokeEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(menu) = self.context_menu.as_mut() else { return false };
         let snap = self.workspace.snapshot();
-        let count = self::context_menu::picker_action_count(&snap, &menu.target);
+        let Some(menu) = snap.context_menu.as_ref() else { return false };
+        let target = menu.target.clone();
+        let current = menu.highlight;
+        let count = self::context_menu::picker_action_count(&snap, &target);
         if count == 0 {
             return false;
         }
         let key = event.keystroke.key.as_str();
-        let current = menu.highlight;
+        let mut set_highlight = |view: &mut Self, next: Option<usize>| {
+            view.workspace.dispatch(Intent::SetContextMenuHighlight(next));
+            cx.stop_propagation();
+            cx.notify();
+            true
+        };
         match key {
             "escape" => {
                 self.workspace.dispatch(Intent::CloseContextMenu);
-                self.context_menu = None;
                 cx.stop_propagation();
                 cx.notify();
                 true
@@ -1773,38 +1927,21 @@ impl AppView {
                     Some(i) if i + 1 < count => i + 1,
                     _ => 0,
                 };
-                menu.highlight = Some(next);
-                cx.stop_propagation();
-                cx.notify();
-                true
+                set_highlight(self, Some(next))
             }
             "up" | "arrowup" => {
                 let next = match current {
                     Some(i) if i > 0 => i - 1,
                     _ => count - 1,
                 };
-                menu.highlight = Some(next);
-                cx.stop_propagation();
-                cx.notify();
-                true
+                set_highlight(self, Some(next))
             }
-            "home" => {
-                menu.highlight = Some(0);
-                cx.stop_propagation();
-                cx.notify();
-                true
-            }
-            "end" => {
-                menu.highlight = Some(count.saturating_sub(1));
-                cx.stop_propagation();
-                cx.notify();
-                true
-            }
+            "home" => set_highlight(self, Some(0)),
+            "end" => set_highlight(self, Some(count.saturating_sub(1))),
             "enter" => {
                 if let Some(index) = current {
-                    let intents = self::context_menu::picker_intents(&snap, &menu.target, index);
+                    let intents = self::context_menu::picker_intents(&snap, &target, index);
                     self.workspace.dispatch(Intent::CloseContextMenu);
-                    self.context_menu = None;
                     for intent in intents {
                         self.workspace.dispatch(intent);
                     }
@@ -1859,12 +1996,6 @@ impl AppView {
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>, snap: &WorkspaceSnapshot) {
         let specs = collect_input_specs(snap);
-        if let Some(menu) = self.workspace.take_context_menu() {
-            self.context_menu = Some(menu);
-        }
-        if !snap.context_menu_open && self.context_menu.is_some() {
-            self.context_menu = None;
-        }
         let sender = self.workspace.sender();
         let context = input_sync_context(snap);
         let context_changed = self.sync_context != context;
@@ -1873,6 +2004,7 @@ impl AppView {
         }
         let mut single_ids = HashSet::new();
         let mut multiline_ids = HashSet::new();
+        let mut focused_id: Option<String> = None;
         for mut spec in specs {
             let binding = spec.binding.clone();
             let spec_id = spec.id.clone();
@@ -1886,6 +2018,7 @@ impl AppView {
                         });
                     }
                     let focused = entity.read(cx).focus_handle(cx).is_focused(window);
+                    if focused { focused_id = Some(spec_id.clone()); }
                     if should_sync_input(spec.sync, focused, context_changed) {
                         let current = entity.read(cx).value().to_string();
                         if current != spec.value {
@@ -1926,6 +2059,7 @@ impl AppView {
                         });
                     }
                     let focused = entity.read(cx).focus_handle(cx).is_focused(window);
+                    if focused { focused_id = Some(spec_id.clone()); }
                     if should_sync_input(spec.sync, focused, context_changed) {
                         let current = entity.read(cx).value().to_string();
                         if current != spec.value {
@@ -1979,11 +2113,20 @@ impl AppView {
         self.input_subscriptions.retain(|id, _| single_ids.contains(id));
         self.textareas.retain(|id, _| multiline_ids.contains(id));
         self.textarea_subscriptions.retain(|id, _| multiline_ids.contains(id));
+        self.focused_input_id = focused_id;
         if context_changed && snap.renaming_tab.is_some()
             && let Some(entity) = self.inputs.get("tab.rename").cloned()
         {
             let handle = entity.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
+        }
+        if context_changed && !snap.modal.is_empty() {
+            let handles = self.modal_focus_handles(cx);
+            if !handles.iter().any(|handle| handle.is_focused(window))
+                && let Some(handle) = handles.first()
+            {
+                window.focus(handle, cx);
+            }
         }
     }
 }
@@ -2011,10 +2154,18 @@ impl Render for AppView {
         let viewport = window.viewport_size();
         let window_width: f32 = viewport.width.into();
         let window_height: f32 = viewport.height.into();
+        self.workspace.set_viewport(window_width, window_height);
         let horizontal_extent = (window_width - 318.).max(420.);
         let vertical_extent = (window_height - 252.).max(320.);
-        if self.applied_split_ratio.is_none() {
-            let ratio = crate::workspace::clamp_split_ratio(snap.split_ratio);
+        // S2: keep the render-order default geometry while `LoadWorkspace` is
+        // pending; apply the persisted split ratio / sidebar width once loaded,
+        // and re-apply when an external reload changes those values.
+        let (apply_ratio, apply_sidebar) = persisted_layout_targets(
+            &snap,
+            self.applied_split_ratio,
+            self.applied_sidebar_width,
+        );
+        if let Some(ratio) = apply_ratio {
             let split_h = self.split_h.clone();
             if split_h.read(cx).sizes().len() >= 2 && !split_h.read(cx).is_resizing() {
                 let desired = px(split_first_extent(ratio, horizontal_extent));
@@ -2028,8 +2179,7 @@ impl Render for AppView {
                 self.applied_split_ratio = Some(ratio);
             }
         }
-        if self.applied_sidebar_width.is_none() {
-            let desired = RAIL_WIDTH + sidebar_width(&snap);
+        if let Some(desired) = apply_sidebar {
             let sidebar_split = self.sidebar_split.clone();
             if sidebar_split.read(cx).sizes().len() >= 2 && !sidebar_split.read(cx).is_resizing() {
                 sidebar_split.update(cx, |state, cx| state.resize_panel(0, px(desired), window, cx));
@@ -2072,8 +2222,18 @@ impl Render for AppView {
         }
         let view = SideView::from(snap.view.as_str());
         let var_menu = self.compute_var_menu(window, cx, &snap);
+        // A new menu (different target or anchor) starts scrolled to the top;
+        // keeping the handle alive across renders lets the current menu scroll.
+        let menu_scroll_key = snap
+            .context_menu
+            .as_ref()
+            .map(|menu| format!("{:?}:{}:{}", menu.target, menu.x, menu.y));
+        if self.context_menu_scroll_key != menu_scroll_key {
+            self.context_menu_scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+            self.context_menu_scroll_key = menu_scroll_key;
+        }
         let render_cx = Cx {
-            snap: &snap,
+            snap: snap.as_ref(),
             mode,
             view,
             detail_tab: DetailTab::from(snap.detail_tab.as_str()),
@@ -2085,7 +2245,7 @@ impl Render for AppView {
             inputs: &self.inputs,
             textareas: &self.textareas,
             var_menu: var_menu.as_ref(),
-            context_menu: self.context_menu.as_ref(),
+            context_menu: snap.context_menu.as_ref(),
             window_width,
             window_height,
             split_h: Some(&self.split_h),
@@ -2151,8 +2311,7 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &EscapeAction, _: &mut Window, cx: &mut Context<Self>| {
                 let snap = this.workspace.snapshot();
-                if this.context_menu.is_some() {
-                    this.context_menu = None;
+                if snap.context_menu_open {
                     this.workspace.dispatch(Intent::CloseContextMenu);
                 } else if snap.renaming_tab.is_some() {
                     this.workspace.dispatch(Intent::CancelTabRename);
@@ -2211,7 +2370,11 @@ impl Render for AppView {
             .child(modals::load_overlay(&render_cx))
             .child(widgets::toast_bar(&render_cx))
             .child(modals::modal_overlay(&render_cx))
-            .children(self::context_menu::overlay(&render_cx, self.context_menu.as_ref()))
+            .children(self::context_menu::overlay(
+                &render_cx,
+                snap.context_menu.as_ref(),
+                &self.context_menu_scroll,
+            ))
     }
 }
 
