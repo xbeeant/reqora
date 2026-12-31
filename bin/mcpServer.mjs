@@ -42,6 +42,7 @@ import {
 } from "./requester.mjs";
 import { discoverEngineBin } from "./engineClient.mjs";
 import { mcpLogPath } from "./mcpLogger.mjs";
+import { codePointLength, truncateCodePoints } from "../src/lib/unicodeText.ts";
 
 const SERVER_INFO = { name: "reqora", title: "Reqora（驿）API 工作台", version: "0.0.4" };
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -104,10 +105,13 @@ function explainToolFailure(error, tool, logPath) {
 const isSensitiveKey = (key) =>
   SENSITIVE_HEADER.test(String(key ?? "")) || SECRET_NAME.test(String(key ?? ""));
 
-function maskValue(value, reveal) {
+export function maskValue(value, reveal) {
   if (reveal || typeof value !== "string") return value;
   if (!value || value.includes("***")) return value;
-  return value.length <= 8 ? "***" : `${value.slice(0, 3)}***${value.slice(-2)}`;
+  const chars = Array.from(value);
+  return chars.length <= 8
+    ? "***"
+    : `${chars.slice(0, 3).join("")}***${chars.slice(-2).join("")}`;
 }
 
 /** Mask secrets inside free text: JSON bodies, URL queries, scripts, logs. */
@@ -256,10 +260,10 @@ function findRequest(snapshot, ref) {
   return { request: found, collection: found.__collection };
 }
 
-function truncate(text, limit) {
+export function truncate(text, limit) {
   const value = String(text ?? "");
-  if (value.length <= limit) return { body: value, truncated: false };
-  return { body: value.slice(0, limit), truncated: true };
+  if (codePointLength(value) <= limit) return { body: value, truncated: false };
+  return { body: truncateCodePoints(value, limit), truncated: true };
 }
 
 /**

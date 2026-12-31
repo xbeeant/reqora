@@ -61,6 +61,22 @@ test("createMcpLogger：每行一条 JSON、换行不会伪造日志行、可 ta
   assert.equal(JSON.parse(lines[1]).message, "第一行\n第二行");
 });
 
+test("createMcpLogger：日志上限不会切开 emoji 代理对", () => {
+  const dir = temp();
+  const logger = createMcpLogger({ dir, echo: false });
+  logger.info("server.log", `${"a".repeat(7999)}😀tail`);
+
+  const message = JSON.parse(logger.tail()[0]).message;
+  assert.equal(message, `${"a".repeat(7999)}😀`);
+  assert.equal(
+    Array.from(message).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});
+
 test("createMcpLogger：超过上限时轮转，不因 .1 已存在而失败", () => {
   const dir = temp();
   const logger = createMcpLogger({ dir, echo: false });

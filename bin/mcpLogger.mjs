@@ -13,6 +13,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { truncateCodePoints } from "../src/lib/unicodeText.ts";
 
 const LOG_FILE_NAME = "reqora-mcp.log";
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -45,7 +46,7 @@ function format({ level, event, message, details }) {
     source: "mcp",
     level,
     event,
-    message: String(message ?? "").slice(0, 8000),
+    message: truncateCodePoints(String(message ?? ""), 8000),
     ...(details && typeof details === "object" ? details : {}),
   });
 }

@@ -29,6 +29,7 @@ import { EXPORT_FORMATS, renderExportAsync } from "../src/lib/exportFormats.ts";
 import { createRequester } from "./requester.mjs";
 import { evidenceDirectory } from "./evidenceFs.mjs";
 import { WorkspaceStore } from "./workspaceStore.mjs";
+import { formatReportName } from "../src/lib/cliReport.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -122,7 +123,7 @@ function report(title, rows) {
     printRow(
       [
         index + 1,
-        name.length > 32 ? `${name.slice(0, 31)}…` : name,
+        formatReportName(name),
         row.status ?? "ERR",
         row.skipped ? "—" : `${row.passed}✓${row.failed ? ` ${row.failed}✗` : ""}`,
         `${row.timeMs}ms`,

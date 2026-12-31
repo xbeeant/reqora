@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { closeEngine } from "../bin/engineClient.mjs";
-import { createMcpServer } from "../bin/mcpServer.mjs";
+import { createMcpServer, maskValue, truncate } from "../bin/mcpServer.mjs";
 import { WorkspaceStore } from "../bin/workspaceStore.mjs";
 import { MCP_TOOL_SUMMARY, MCP_WRITE_TOOL_NAMES } from "../src/lib/mcpToolCatalog.ts";
 
@@ -155,4 +155,25 @@ test("write tools are rejected without allow-write", async () => {
   const server = createMcpServer({ store, allowWrite: false });
   const result = await call(server, "reqora_create_collection", { name: "x" });
   assert.equal(result.isError, true);
+});
+
+test("MCP body limits and secret masks keep emoji intact", () => {
+  const secret = "🔑🔐secret-😀";
+  const masked = maskValue(secret, false);
+  assert.equal(masked, "🔑🔐s***-😀");
+  assert.equal(
+    Array.from(masked).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+
+  const body = `${"a".repeat(3)}😀tail`;
+  const clipped = truncate(body, 4);
+  assert.deepEqual(clipped, { body: `${"a".repeat(3)}😀`, truncated: true });
+  assert.deepEqual(truncate(`${"a".repeat(3)}😀`, 4), {
+    body: `${"a".repeat(3)}😀`,
+    truncated: false,
+  });
 });
