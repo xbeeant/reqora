@@ -269,6 +269,25 @@ test("migration never rolls unified values back to stale legacy keys", async () 
   assert.equal(data.has("reqora.mcp.expose.client"), false, "legacy mcpExpose keys must be cleaned up");
 });
 
+test("legacy mcpExpose keys fill only the fields missing from the unified config", async () => {
+  load({ version: 1, mcpExpose: { client: "cursor" } });
+  data.set("reqora.mcp.expose.command", "bun");
+  data.set("reqora.mcp.expose.args", "run mcp");
+  data.set("reqora.mcp.expose.write", "1");
+  data.set("reqora.mcp.expose.client", "vscode");
+  __testResetAppConfig();
+
+  assert.deepEqual(await getMcpExpose(), {
+    command: "bun",
+    args: "run mcp",
+    allowWrite: true,
+    client: "cursor",
+  });
+  const saved = JSON.parse(data.get(STORAGE_KEY));
+  assert.equal(saved.mcpExpose.command, "bun");
+  assert.equal(data.has("reqora.mcp.expose.command"), false);
+});
+
 test("a storage that throws during startup falls back without blocking app boot", async () => {
   const originalGetItem = globalThis.localStorage.getItem;
   globalThis.localStorage.getItem = () => {

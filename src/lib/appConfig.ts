@@ -385,24 +385,39 @@ function migrateLegacy(base: AppConfig): { changed: boolean; legacyKeys: string[
     }
   }
 
-  if (!base.mcpExpose) {
-    const command = store.getItem(LEGACY_MCP_KEYS[0]);
-    const args = store.getItem(LEGACY_MCP_KEYS[1]);
-    const write = store.getItem(LEGACY_MCP_KEYS[2]);
-    const secrets = store.getItem(LEGACY_MCP_KEYS[3]);
-    const env = store.getItem(LEGACY_MCP_KEYS[4]);
-    const client = store.getItem(LEGACY_MCP_KEYS[5]);
-    if ([command, args, write, secrets, env, client].some((v) => v !== null)) {
+  const legacyMcp = {
+    command: store.getItem(LEGACY_MCP_KEYS[0]),
+    args: store.getItem(LEGACY_MCP_KEYS[1]),
+    write: store.getItem(LEGACY_MCP_KEYS[2]),
+    secrets: store.getItem(LEGACY_MCP_KEYS[3]),
+    env: store.getItem(LEGACY_MCP_KEYS[4]),
+    client: store.getItem(LEGACY_MCP_KEYS[5]),
+  };
+  if (Object.values(legacyMcp).some((value) => value !== null)) {
+    if (!base.mcpExpose) {
       base.mcpExpose = {
-        command: command ?? undefined,
-        args: args ?? undefined,
-        allowWrite: write === "1",
-        revealSecrets: secrets === "1",
-        environment: env ?? undefined,
-        client: client ?? undefined,
+        command: legacyMcp.command ?? undefined,
+        args: legacyMcp.args ?? undefined,
+        allowWrite: legacyMcp.write === "1",
+        revealSecrets: legacyMcp.secrets === "1",
+        environment: legacyMcp.env ?? undefined,
+        client: legacyMcp.client ?? undefined,
       };
-      changed = true;
+    } else {
+      // 统一配置里已有的字段优先；旧键只补它还没写过的空位。
+      const expose = base.mcpExpose;
+      if (expose.command === undefined && legacyMcp.command !== null) expose.command = legacyMcp.command;
+      if (expose.args === undefined && legacyMcp.args !== null) expose.args = legacyMcp.args;
+      if (expose.allowWrite === undefined && legacyMcp.write !== null) {
+        expose.allowWrite = legacyMcp.write === "1";
+      }
+      if (expose.revealSecrets === undefined && legacyMcp.secrets !== null) {
+        expose.revealSecrets = legacyMcp.secrets === "1";
+      }
+      if (expose.environment === undefined && legacyMcp.env !== null) expose.environment = legacyMcp.env;
+      if (expose.client === undefined && legacyMcp.client !== null) expose.client = legacyMcp.client;
     }
+    changed = true;
   }
 
   if (base.sideView === undefined) {
