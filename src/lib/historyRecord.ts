@@ -23,6 +23,7 @@ import type {
   ScenarioStepResult,
   ScriptOutcome,
 } from "../types.ts";
+import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
 
 /** Max characters kept in any single string field (e.g. a response body). */
 export const HISTORY_BODY_LIMIT = 256 * 1024;
@@ -104,7 +105,7 @@ interface Bounded {
 }
 
 function truncateChars(value: string, limit: number): string {
-  return Array.from(value).slice(0, limit).join("");
+  return truncateCodePoints(value, limit);
 }
 
 function limitFor(path: string, aggressive: boolean): number {
@@ -118,7 +119,7 @@ function bounded(value: unknown, path: string, aggressive: boolean, depth = 0): 
   if (depth > 30) return { value: null, truncated: [`${path} (嵌套过深)`] };
   if (typeof value === "string") {
     const limit = limitFor(path, aggressive);
-    if (value.length > limit) {
+    if (codePointLength(value) > limit) {
       return { value: truncateChars(value, limit), truncated: [`${path} · 截断至 ${limit} 字符`] };
     }
     return { value, truncated: [] };

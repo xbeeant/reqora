@@ -214,6 +214,47 @@ test("OpenAPI 导出：私密 query 行不留 example，正文里的硬编码值
   assert.equal(secretParam.example, undefined, "但不带真实值");
 });
 
+test("OpenAPI 导出会清洗 raw / GraphQL / 响应样例和对象键中的私密值", () => {
+  const snapshot = withRequest(makeSnapshot());
+  const request = snapshot.collections[0].items[0];
+  request.body = {
+    type: "raw",
+    content: `raw-body ${PASSWORD} ${ACCOUNT}`,
+    contentType: "text/plain",
+  };
+  request.doc.responses = [
+    {
+      id: "res-1",
+      name: `200 ${PASSWORD}`,
+      status: 200,
+      description: "",
+      body: `{"token":"${ACCOUNT}"}`,
+      contentType: "application/json",
+      params: [],
+    },
+  ];
+  snapshot.collections[0].items.push(
+    normalizeRequest({
+      ...request,
+      id: "r2",
+      name: "GraphQL",
+      url: "{{baseUrl}}/graphql",
+      body: {
+        type: "graphql",
+        query: `query { secret(input: "${PASSWORD}") }`,
+        variables: `{"account":"${ACCOUNT}"}`,
+      },
+      doc: { ...request.doc, responses: [] },
+    }),
+  );
+
+  const exported = exportOpenApi(snapshot);
+  assert.ok(!exported.includes(PASSWORD), "raw / GraphQL 请求体泄漏私密值");
+  assert.ok(!exported.includes(ACCOUNT), "GraphQL 变量或响应样例泄漏私密值");
+  assert.match(exported, /\*\*\*/u);
+  assert.doesNotThrow(() => JSON.parse(exported), "清洗后仍应是合法 OpenAPI JSON");
+});
+
 test("PRIVATE_MASK 与脱敏链路使用同一个占位符", () => {
   assert.equal(PRIVATE_MASK, "***");
   assert.match(enforcePrivate({ private: true, value: PASSWORD }, privateContext(makeSnapshot())).value, /\*\*\*/u);

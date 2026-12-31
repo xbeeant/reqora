@@ -6,6 +6,7 @@ export function splitQuotedRow(line: string, separator: string): string[] {
   const cells: string[] = [];
   let current = "";
   let inQuotes = false;
+  let atCellStart = true;
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
     if (inQuotes) {
@@ -19,13 +20,16 @@ export function splitQuotedRow(line: string, separator: string): string[] {
       } else {
         current += char;
       }
-    } else if (char === '"') {
-      inQuotes = true;
     } else if (char === separator) {
       cells.push(current);
       current = "";
+      atCellStart = true;
+    } else if (atCellStart && char === '"') {
+      inQuotes = true;
+      atCellStart = false;
     } else {
       current += char;
+      if (char.trim() !== "") atCellStart = false;
     }
   }
   cells.push(current);

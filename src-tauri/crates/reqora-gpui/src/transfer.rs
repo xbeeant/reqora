@@ -332,6 +332,11 @@ fn yaml_lines(text: &str) -> Result<Vec<YLine>, String> {
         }
         lines.push(YLine { indent, text });
     }
+    if text.ends_with('\n')
+        && let Some(parent) = block_parent
+    {
+        lines.push(YLine { indent: parent + 1, text: String::new() });
+    }
     Ok(lines)
 }
 
@@ -438,6 +443,25 @@ fn unquote_yaml(value: &str) -> String {
     trimmed.to_string()
 }
 
+fn fold_yaml_parts(parts: &[String]) -> String {
+    let mut folded = parts.first().cloned().unwrap_or_default();
+    for index in 1..parts.len() {
+        let part = &parts[index];
+        if part.is_empty() {
+            folded.push('\n');
+        } else if parts[index - 1].is_empty() {
+            folded.push_str(part);
+        } else if part.starts_with(' ') || parts[index - 1].starts_with(' ') {
+            folded.push('\n');
+            folded.push_str(part);
+        } else {
+            folded.push(' ');
+            folded.push_str(part);
+        }
+    }
+    folded
+}
+
 fn parse_yaml_scalar(raw: &str) -> Value {
     let mut quote: Option<char> = None;
     let mut comment_at = None;
@@ -486,6 +510,8 @@ fn parse_yaml_scalar(raw: &str) -> Value {
     }
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
         let inner = &trimmed[1..trimmed.len() - 1];
+        let inner = inner.trim_end();
+        let inner = inner.strip_suffix(',').unwrap_or(inner);
         if inner.trim().is_empty() {
             return Value::Array(Vec::new());
         }
@@ -495,6 +521,8 @@ fn parse_yaml_scalar(raw: &str) -> Value {
     }
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
         let inner = &trimmed[1..trimmed.len() - 1];
+        let inner = inner.trim_end();
+        let inner = inner.strip_suffix(',').unwrap_or(inner);
         let mut map = Map::new();
         if !inner.trim().is_empty() {
             for part in split_top_level(inner, ',') {
@@ -582,7 +610,7 @@ impl YamlParser {
                         format!("{}{}", " ".repeat(line.indent.saturating_sub(base_indent)), line.text)
                     }
                 }).collect();
-                Value::String(if folded { parts.join(" ") } else { parts.join("\n") })
+                Value::String(if folded { fold_yaml_parts(&parts) } else { parts.join("\n") })
             } else {
                 parse_yaml_scalar(&rest)
             };
@@ -4032,6 +4060,24 @@ mod tests {
         let parsed = parse_yaml(text).expect("yaml parses");
         assert_eq!(parsed["description"], "# Heading\n\nsecond\tline");
         assert_eq!(parsed["next"], 1);
+    }
+
+    #[test]
+    fn yaml_folded_blocks_and_flow_trailing_commas_preserve_data() {
+        let parsed = parse_yaml(
+            "message: >\n  first\n  continued\n\n  paragraph\n    indented\n  final\n\
+             values: [\"line\\nbreak\", 'it''s', 2,]\n\
+             map: {a: 1, \"quoted: key\": \"value\",}\n",
+        )
+        .expect("yaml parses");
+        assert_eq!(
+            parsed["message"],
+            "first continued\nparagraph\n  indented\nfinal"
+        );
+        assert_eq!(parsed["values"], json!(["line\nbreak", "it's", 2]));
+        assert_eq!(parsed["map"], json!({"a": 1, "quoted: key": "value"}));
+        let eof = parse_yaml("message: >\n  first\n  final\n").expect("yaml parses");
+        assert_eq!(eof["message"], "first final\n");
     }
 
     #[test]

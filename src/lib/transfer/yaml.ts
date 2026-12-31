@@ -157,7 +157,21 @@ function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string
           ? ""
           : `${" ".repeat(Math.max(0, line.indent - baseIndent))}${line.content}`,
       );
-      out[key] = valueRaw.startsWith(">") ? parts.join(" ") : parts.join("\n");
+      if (valueRaw.startsWith(">")) {
+        let folded = parts[0] ?? "";
+        for (let index = 1; index < parts.length; index += 1) {
+          const part = parts[index];
+          if (part === "") folded += "\n";
+          else if (parts[index - 1] === "") folded += part;
+          else if (part.startsWith(" ") || parts[index - 1].startsWith(" ")) {
+            folded += `\n${part}`;
+          }
+          else folded += ` ${part}`;
+        }
+        out[key] = folded;
+      } else {
+        out[key] = parts.join("\n");
+      }
     } else {
       out[key] = parseYamlScalar(valueRaw);
     }
@@ -233,32 +247,47 @@ function parseYamlFlow(input: string): unknown {
   const parseKey = (): string => {
     skipWs();
     const c = input[i];
-    if (c === "'" || c === '"') {
-      i++;
-      const start = i;
-      while (i < input.length && input[i] !== c) i++;
-      const key = input.slice(start, i);
-      i++;
-      return key;
-    }
+    if (c === "'" || c === '"') return parseQuoted(c);
     const start = i;
     while (i < input.length && !/[:},\]]/.test(input[i])) i++;
     return input.slice(start, i).trim();
   };
   const parseQuoted = (quote: string): string => {
+    const start = i;
     i++;
-    let out = "";
-    while (i < input.length && input[i] !== quote) {
-      if (input[i] === "\\" && quote === '"' && i + 1 < input.length) {
-        out += input[i + 1];
-        i += 2;
-      } else {
-        out += input[i];
-        i++;
+    if (quote === '"') {
+      while (i < input.length) {
+        if (input[i] === "\\") {
+          i += 2;
+        } else if (input[i] === '"') {
+          i++;
+          const raw = input.slice(start, i);
+          try {
+            return JSON.parse(raw);
+          } catch {
+            throw fail();
+          }
+        } else {
+          i++;
+        }
       }
+      throw fail();
     }
-    i++;
-    return out;
+    let out = "";
+    while (i < input.length) {
+      if (input[i] === "'") {
+        if (input[i + 1] === "'") {
+          out += "'";
+          i += 2;
+          continue;
+        }
+        i++;
+        return out;
+      }
+      out += input[i];
+      i++;
+    }
+    throw fail();
   };
   const parseValue = (): unknown => {
     skipWs();
@@ -281,6 +310,11 @@ function parseYamlFlow(input: string): unknown {
         skipWs();
         if (input[i] === ",") {
           i++;
+          skipWs();
+          if (input[i] === "}") {
+            i++;
+            return obj;
+          }
           continue;
         }
         if (input[i] === "}") {
@@ -303,6 +337,11 @@ function parseYamlFlow(input: string): unknown {
         skipWs();
         if (input[i] === ",") {
           i++;
+          skipWs();
+          if (input[i] === "]") {
+            i++;
+            return arr;
+          }
           continue;
         }
         if (input[i] === "]") {

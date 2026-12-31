@@ -49,16 +49,57 @@ function lowerHaystack(text: string): string {
   return lower;
 }
 
-function isWordChar(char: string | undefined): boolean {
-  if (char === undefined) return false;
-  const code = char.charCodeAt(0);
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95 ||
-    (code >= 0x4e00 && code <= 0x9fff)
-  );
+const WORD_CHAR = /^[\p{L}\p{N}_]$/u;
+
+function isWordCharBefore(text: string, index: number): boolean {
+  if (index <= 0) return false;
+  const low = text.charCodeAt(index - 1);
+  const start =
+    low >= 0xdc00 &&
+    low <= 0xdfff &&
+    index >= 2 &&
+    text.charCodeAt(index - 2) >= 0xd800 &&
+    text.charCodeAt(index - 2) <= 0xdbff
+      ? index - 2
+      : index - 1;
+  const code = text.codePointAt(start);
+  return code !== undefined && WORD_CHAR.test(String.fromCodePoint(code));
+}
+
+function isWordCharAt(text: string, index: number): boolean {
+  if (index < 0 || index >= text.length) return false;
+  const code = text.codePointAt(index);
+  return code !== undefined && WORD_CHAR.test(String.fromCodePoint(code));
+}
+
+interface LoweredHaystack {
+  text: string;
+  starts: Uint32Array | null;
+  ends: Uint32Array | null;
+}
+
+function loweredWithOffsets(text: string): LoweredHaystack {
+  const lower = lowerHaystack(text);
+  if (lower.length === text.length) {
+    return { text: lower, starts: null, ends: null };
+  }
+
+  const starts = new Uint32Array(lower.length);
+  const ends = new Uint32Array(lower.length);
+  let loweredOffset = 0;
+  let sourceOffset = 0;
+  for (const char of text) {
+    const sourceEnd = sourceOffset + char.length;
+    const foldedLength = char.toLowerCase().length;
+    for (let index = 0; index < foldedLength; index += 1) {
+      if (loweredOffset + index >= lower.length) break;
+      starts[loweredOffset + index] = sourceOffset;
+      ends[loweredOffset + index] = sourceEnd;
+    }
+    loweredOffset += foldedLength;
+    sourceOffset = sourceEnd;
+  }
+  return { text: lower, starts, ends };
 }
 
 /**
@@ -68,7 +109,10 @@ function isWordChar(char: string | undefined): boolean {
 export function findTextMatches(text: string, query: string, options: FindOptions = {}): TextMatch[] {
   const needle = options.caseSensitive ? query : query.toLowerCase();
   if (!needle) return [];
-  const haystack = options.caseSensitive ? text : lowerHaystack(text);
+  const lowered = options.caseSensitive
+    ? { text, starts: null, ends: null }
+    : loweredWithOffsets(text);
+  const haystack = lowered.text;
   const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_LIMIT, 10_000));
   const matches: TextMatch[] = [];
   let from = 0;
@@ -76,9 +120,11 @@ export function findTextMatches(text: string, query: string, options: FindOption
   let line = 1;
   let lineStart = 0;
   while (matches.length < limit) {
-    const start = haystack.indexOf(needle, from);
-    if (start < 0) break;
-    const end = start + needle.length;
+    const loweredStart = haystack.indexOf(needle, from);
+    if (loweredStart < 0) break;
+    const loweredEnd = loweredStart + needle.length;
+    const start = lowered.starts?.[loweredStart] ?? loweredStart;
+    const end = lowered.ends?.[loweredEnd - 1] ?? loweredEnd;
     // Advance the line cursor only once, never re-scan from the beginning.
     for (let i = scanned; i < start; i += 1) {
       if (text[i] === "\n") {
@@ -89,7 +135,7 @@ export function findTextMatches(text: string, query: string, options: FindOption
     scanned = start;
     if (
       options.wholeWord !== true ||
-      (!isWordChar(text[start - 1]) && !isWordChar(text[end]))
+      (!isWordCharBefore(text, start) && !isWordCharAt(text, end))
     ) {
       const nextNewline = text.indexOf("\n", end);
       const lineEnd = nextNewline < 0 ? text.length : nextNewline;
@@ -104,7 +150,7 @@ export function findTextMatches(text: string, query: string, options: FindOption
         ),
       });
     }
-    from = start + 1;
+    from = loweredStart + 1;
   }
   return matches;
 }

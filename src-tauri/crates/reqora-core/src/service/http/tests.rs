@@ -520,7 +520,14 @@ async fn cookie_jar_captures_and_replays_across_requests() {
 
     let mut second = spec(format!("http://{address}/me"));
     second.use_cookies = Some(true);
-    http.execute(second, "rid-c2").await.unwrap();
+    let second_response = http.execute(second, "rid-c2").await.unwrap();
+    assert!(
+        second_response
+            .raw_request
+            .lines()
+            .any(|line| line.to_ascii_lowercase().starts_with("cookie:") && line.contains("sid=xyz789")),
+        "raw request snapshot must include the jar-added Cookie header"
+    );
     server.join().unwrap();
 
     let header = seen_cookie_header.lock().unwrap().clone();
@@ -537,4 +544,47 @@ async fn use_cookies_false_skips_the_jar() {
     http.execute(request, "rid-c3").await.unwrap();
     assert!(http.cookies.lock().unwrap().list().is_empty());
     server.join().unwrap();
+}
+
+#[tokio::test]
+async fn redirect_cookies_are_replayed_within_the_same_chain() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = Arc::clone(&seen);
+    let server = thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let cookie = head
+                .lines()
+                .find(|line| line.to_ascii_lowercase().starts_with("cookie:"))
+                .unwrap_or("")
+                .to_string();
+            seen_clone.lock().unwrap().push(cookie);
+            let response = if attempt == 0 {
+                "HTTP/1.1 302 Found\r\nLocation: /next\r\nSet-Cookie: sid=redirected; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let mut request = spec(format!("http://{address}/start"));
+    request.follow_redirects = Some(true);
+    request.use_cookies = Some(true);
+    let response = service().execute(request, "rid-redirect-cookie").await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.url, format!("http://{address}/next"));
+    server.join().unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].to_ascii_lowercase().contains("cookie:"));
+    assert!(seen[1].contains("sid=redirected"), "redirect lost Set-Cookie: {seen:?}");
 }

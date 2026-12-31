@@ -60,32 +60,75 @@ function unquote(cell: string): string {
   return cell;
 }
 
-function nonEmptyLines(text: string): string[] {
-  return text
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
+function nonEmptyLines(text: string, separators: string): string[] {
+  const lines: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let atCellStart = true;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (inQuotes) {
+      current += char;
+      if (char === '"') {
+        if (text[index + 1] === '"') {
+          current += '"';
+          index += 1;
+        } else {
+          inQuotes = false;
+        }
+      }
+    } else if (char === "\r" || char === "\n") {
+      if (char === "\r" && text[index + 1] === "\n") index += 1;
+      lines.push(current);
+      current = "";
+      atCellStart = true;
+    } else if (separators.includes(char)) {
+      current += char;
+      atCellStart = true;
+    } else if (atCellStart && char === '"') {
+      inQuotes = true;
+      atCellStart = false;
+      current += char;
+    } else {
+      current += char;
+      if (char.trim() !== "") atCellStart = false;
+    }
+  }
+  lines.push(current);
+  return lines
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith("//"));
 }
 
-/** First KV delimiter outside a quoted cell. Whichever appears first wins. */
-function firstKeyValueSeparator(line: string): { index: number; separator: string } | null {
+function firstUnquoted(line: string, separators: readonly string[]): { index: number; separator: string } | null {
   let inQuotes = false;
+  let atCellStart = true;
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
-    if (char === '"') {
-      if (inQuotes && line[index + 1] === '"') {
+    if (inQuotes) {
+      if (char === '"' && line[index + 1] === '"') {
         index += 1;
         continue;
       }
-      inQuotes = !inQuotes;
+      if (char === '"') inQuotes = false;
       continue;
     }
-    if (!inQuotes && (char === ":" || char === "=" || char === "\t")) {
+    if (separators.includes(char)) {
       return { index, separator: char };
     }
+    if (atCellStart && char === '"') {
+      inQuotes = true;
+      atCellStart = false;
+      continue;
+    }
+    if (char.trim() !== "") atCellStart = false;
   }
   return null;
+}
+
+/** First KV delimiter outside a quoted cell. Whichever appears first wins. */
+function firstKeyValueSeparator(line: string): { index: number; separator: string } | null {
+  return firstUnquoted(line, [":", "=", "\t"]);
 }
 
 function bounded(rows: BulkRow[]): { rows: BulkRow[]; truncated: boolean } {
@@ -96,7 +139,7 @@ function bounded(rows: BulkRow[]): { rows: BulkRow[]; truncated: boolean } {
 
 function parseKeyValueText(text: string): BulkParseResult {
   const rows: BulkRow[] = [];
-  for (const line of nonEmptyLines(text)) {
+  for (const line of nonEmptyLines(text, ":=\t")) {
     const split = firstKeyValueSeparator(line);
     const rawKey = split ? line.slice(0, split.index) : line;
     const rawValue = split ? line.slice(split.index + 1) : "";
@@ -180,8 +223,8 @@ function parseJsonText(text: string): BulkParseResult {
  */
 function parseWithDescription(text: string): BulkParseResult {
   const rows: BulkRow[] = [];
-  for (const line of nonEmptyLines(text)) {
-    const separator = line.includes("\t") ? "\t" : ":";
+  for (const line of nonEmptyLines(text, ":\t")) {
+    const separator = firstUnquoted(line, [":", "\t"])?.separator ?? ":";
     const cells = splitQuoted(line, separator);
     const key = cells[0] ?? "";
     if (!key.trim()) continue;
@@ -261,7 +304,7 @@ export function serializeBulkRows(rows: BulkRow[], format: BulkFormat): string {
   return rows
     .filter((item) => item.key.trim())
     .map((item) => {
-      const key = escapeCell(item.key.trim(), ":");
+      const key = escapeCell(item.key.trim(), format === "desc" ? ":\t" : ":=\t");
       const value = escapeCell(item.value, valueDelimiters);
       if (format === "desc" && item.description.trim()) {
         return `${key}: ${value}: ${escapeCell(item.description.trim(), ":")}`;

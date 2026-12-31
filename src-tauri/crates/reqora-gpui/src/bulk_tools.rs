@@ -116,6 +116,7 @@ pub fn split_quoted_row(line: &str, separator: char) -> Vec<String> {
     let mut cells = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
+    let mut at_cell_start = true;
     let mut index = 0;
     while index < chars.len() {
         let ch = chars[index];
@@ -130,12 +131,17 @@ pub fn split_quoted_row(line: &str, separator: char) -> Vec<String> {
             } else {
                 current.push(ch);
             }
-        } else if ch == '"' {
-            in_quotes = true;
         } else if ch == separator {
             cells.push(std::mem::take(&mut current));
+            at_cell_start = true;
+        } else if at_cell_start && ch == '"' {
+            in_quotes = true;
+            at_cell_start = false;
         } else {
             current.push(ch);
+            if !ch.is_whitespace() {
+                at_cell_start = false;
+            }
         }
         index += 1;
     }
@@ -157,37 +163,92 @@ fn unquote(cell: &str) -> String {
     }
 }
 
-fn non_empty_lines(text: &str) -> Vec<String> {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split('\n')
+fn non_empty_lines(text: &str, separators: &[char]) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut at_cell_start = true;
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if in_quotes {
+            current.push(ch);
+            if ch == '"' {
+                if chars.get(index + 1) == Some(&'"') {
+                    current.push('"');
+                    index += 2;
+                    continue;
+                }
+                in_quotes = false;
+            }
+        } else if ch == '\r' || ch == '\n' {
+            if ch == '\r' && chars.get(index + 1) == Some(&'\n') {
+                index += 1;
+            }
+            lines.push(std::mem::take(&mut current));
+            at_cell_start = true;
+        } else if separators.contains(&ch) {
+            current.push(ch);
+            at_cell_start = true;
+        } else if at_cell_start && ch == '"' {
+            in_quotes = true;
+            at_cell_start = false;
+            current.push(ch);
+        } else {
+            current.push(ch);
+            if !ch.is_whitespace() {
+                at_cell_start = false;
+            }
+        }
+        index += 1;
+    }
+    lines.push(current);
+    lines
+        .into_iter()
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
         .collect()
 }
 
-/// First KV delimiter outside a quoted cell. Whichever appears first wins.
-fn first_key_value_separator(line: &str) -> Option<(usize, char)> {
+fn first_unquoted_separator(line: &str, separators: &[char]) -> Option<(usize, char)> {
     let chars: Vec<char> = line.chars().collect();
     let mut in_quotes = false;
+    let mut at_cell_start = true;
     let mut index = 0;
     while index < chars.len() {
         let ch = chars[index];
-        if ch == '"' {
-            if in_quotes && chars.get(index + 1) == Some(&'"') {
-                index += 2;
-                continue;
+        if in_quotes {
+            if ch == '"' {
+                if chars.get(index + 1) == Some(&'"') {
+                    index += 2;
+                    continue;
+                }
+                in_quotes = false;
             }
-            in_quotes = !in_quotes;
             index += 1;
             continue;
         }
-        if !in_quotes && (ch == ':' || ch == '=' || ch == '\t') {
+        if separators.contains(&ch) {
             return Some((index, ch));
+        }
+        if at_cell_start && ch == '"' {
+            in_quotes = true;
+            at_cell_start = false;
+            index += 1;
+            continue;
+        }
+        if !ch.is_whitespace() {
+            at_cell_start = false;
         }
         index += 1;
     }
     None
+}
+
+/// First KV delimiter outside a quoted cell. Whichever appears first wins.
+fn first_key_value_separator(line: &str) -> Option<(usize, char)> {
+    first_unquoted_separator(line, &[':', '=', '\t'])
 }
 
 fn bounded(mut rows: Vec<BulkRow>) -> (Vec<BulkRow>, bool) {
@@ -201,7 +262,7 @@ fn bounded(mut rows: Vec<BulkRow>) -> (Vec<BulkRow>, bool) {
 
 fn parse_key_value_text(text: &str) -> BulkParseResult {
     let mut rows = Vec::new();
-    for line in non_empty_lines(text) {
+    for line in non_empty_lines(text, &[':', '=', '\t']) {
         let chars: Vec<char> = line.chars().collect();
         let (key, value) = if let Some((index, _)) = first_key_value_separator(&line) {
             (
@@ -302,8 +363,10 @@ fn parse_json_text(text: &str) -> BulkParseResult {
 /// `key:value:description` — the LAST column is always the description.
 fn parse_with_description(text: &str) -> BulkParseResult {
     let mut rows = Vec::new();
-    for line in non_empty_lines(text) {
-        let separator = if line.contains('\t') { '\t' } else { ':' };
+    for line in non_empty_lines(text, &[':', '\t']) {
+        let separator = first_unquoted_separator(&line, &[':', '\t'])
+            .map(|(_, separator)| separator)
+            .unwrap_or(':');
         let cells = split_quoted(&line, separator);
         let key = cells.first().cloned().unwrap_or_default();
         if key.trim().is_empty() {
@@ -409,7 +472,9 @@ pub fn serialize_bulk_rows(rows: &[BulkRow], format: BulkFormat) -> String {
     rows.iter()
         .filter(|item| !item.key.trim().is_empty())
         .map(|item| {
-            let key = escape_cell(item.key.trim(), &[':']);
+            let key_delimiters: &[char] =
+                if format == BulkFormat::Desc { &[':', '\t'] } else { &[':', '=', '\t'] };
+            let key = escape_cell(item.key.trim(), key_delimiters);
             let value = escape_cell(&item.value, value_delimiters);
             if format == BulkFormat::Desc && !item.description.trim().is_empty() {
                 format!(
@@ -551,6 +616,37 @@ mod tests {
     fn quoted_rows_split_quotes_and_separators() {
         assert_eq!(split_quoted_row("a,b,\"c,d\"", ','), vec!["a", "b", "c,d"]);
         assert_eq!(split_quoted_row("\"say \"\"hi\"\"\",x", ','), vec!["say \"hi\"", "x"]);
+        assert_eq!(split_quoted_row("a\"b,c", ','), vec!["a\"b", "c"]);
+    }
+
+    #[test]
+    fn quoted_multiline_cells_round_trip_without_swallowing_rows() {
+        let rows = vec![BulkRow {
+            key: "x=y\tz".into(),
+            value: "line 1\nline 2: colon\t tab".into(),
+            description: "note\twith tab".into(),
+        }];
+        for format in [BulkFormat::Kv, BulkFormat::Desc] {
+            let text = serialize_bulk_rows(&rows, format);
+            let parsed = parse_bulk_text(&text, format);
+            assert_eq!(parsed.rows.len(), 1);
+            assert_eq!(parsed.rows[0].key, rows[0].key);
+            assert_eq!(parsed.rows[0].value, rows[0].value);
+            if format == BulkFormat::Desc {
+                assert_eq!(parsed.rows[0].description, rows[0].description);
+            }
+        }
+
+        let kv = parse_bulk_text("a=foo\"bar\nb=2", BulkFormat::Kv);
+        assert_eq!(kv.rows.len(), 2);
+        assert_eq!(kv.rows[0].value, "foo\"bar");
+        assert_eq!(kv.rows[1].key, "b");
+        let desc = parse_bulk_text("note: a\"b: note\nnext: ok: next", BulkFormat::Desc);
+        assert_eq!(desc.rows[0].value, "a\"b");
+        assert_eq!(desc.rows[1].value, "ok");
+        let key_quote = parse_bulk_text("foo\"bar=baz", BulkFormat::Kv);
+        assert_eq!(key_quote.rows[0].key, "foo\"bar");
+        assert_eq!(key_quote.rows[0].value, "baz");
     }
 
     #[test]

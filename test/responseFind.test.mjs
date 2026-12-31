@@ -30,6 +30,25 @@ test("case sensitive and whole word options", () => {
   assert.equal(findTextMatches("中文 中文词 中文", "中文", { wholeWord: true }).length, 2);
 });
 
+test("case-insensitive offsets remain aligned when Unicode lowercasing changes length", () => {
+  const source = "İstanbul alice\nİ ALICE";
+  const matches = findTextMatches(source, "alice");
+  assert.deepEqual(matches.map((match) => [match.line, match.column, match.start, match.end]), [
+    [1, 9, 9, 14],
+    [2, 2, 17, 22],
+  ]);
+  assert.deepEqual(matches.map((match) => source.slice(match.start, match.end)), [
+    "alice",
+    "ALICE",
+  ]);
+});
+
+test("whole-word boundaries understand non-ASCII letters and astral code points", () => {
+  assert.equal(findTextMatches("écat cat", "cat", { wholeWord: true }).length, 1);
+  assert.equal(findTextMatches("𐐀cat cat", "cat", { wholeWord: true }).length, 1);
+  assert.equal(findTextMatches("cat😀", "cat", { wholeWord: true }).length, 1);
+});
+
 test("empty query, missing needle and offsets stay well-formed", () => {
   assert.deepEqual(findTextMatches(body, ""), []);
   assert.deepEqual(findTextMatches(body, "not-found"), []);

@@ -341,12 +341,14 @@ export async function runSteps(
     try {
       iterations = computeRepeatIterations(step.repeat, { ...baseVariables, ...scenarioVars });
     } catch (repeatError) {
-      results.push({
+      const failed: ScenarioStepResult = {
         ...emptyResult(step),
         ok: false,
         failed: 1,
         error: (repeatError as Error).message,
-      });
+      };
+      results.push(failed);
+      options.onStep?.(failed);
       if (!step.continueOnFailure) stopChain = true;
       continue;
     }

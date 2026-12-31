@@ -10,15 +10,14 @@ use crate::models::{
     ApiKeyLocation, AuthSpec, BodySpec, FormPart, KeyValue, RequestSpec, ResponseHeader,
     ResponsePayload, Variables,
 };
-use crate::service::cookies::CookieStore;
+use crate::service::cookies::{CookieStore, SharedCookieStore};
 use crate::service::template::resolve;
 use crate::service::timing::{
     wire_request, wire_response, TimedResolver, TimingLayer, TimingRecorder,
 };
 use base64::Engine;
 use reqwest::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderName,
-    HeaderValue, SET_COOKIE,
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderName, HeaderValue,
 };
 use reqwest::multipart::{Form, Part};
 use reqwest::redirect::Policy;
@@ -343,11 +342,13 @@ impl HttpService {
         // OAuth 2.0 may perform a network round-trip (token / refresh).
         let effects = resolve_auth_effects(&prepared.auth).await?;
         let recorder = TimingRecorder::new();
+        let cookie_enabled = spec.use_cookies.unwrap_or(true);
         let client = build_client(
             &prepared,
             &recorder,
             spec.http_version.as_deref().unwrap_or("auto"),
             &effects,
+            cookie_enabled.then(|| Arc::clone(&self.cookies)),
         )?;
 
         let mut header_map = HeaderMap::new();
@@ -369,20 +370,6 @@ impl HttpService {
                 ACCEPT_ENCODING,
                 HeaderValue::from_static("gzip, deflate, br, zstd"),
             );
-        }
-
-        // Cookie jar: attach matching cookies unless the request opts out or
-        // the user set an explicit Cookie header (their value wins).
-        if spec.use_cookies.unwrap_or(true)
-            && let Some(value) = self
-                .cookies
-                .lock()
-                .ok()
-                .and_then(|store| store.cookie_header(prepared.url.as_str()))
-            && !header_map.contains_key(COOKIE)
-            && let Ok(parsed) = HeaderValue::from_str(&value)
-        {
-            header_map.insert(COOKIE, parsed);
         }
 
         let mut request = client.request(prepared.method.clone(), prepared.url.clone());
@@ -510,7 +497,22 @@ impl HttpService {
         // the header map we just built and note the omitted body explicitly.
         let raw_request = {
             let built = request.try_clone().and_then(|item| item.build().ok());
-            let headers = built.as_ref().map(|item| item.headers()).unwrap_or(&header_map);
+            let mut snapshot_headers = built
+                .as_ref()
+                .map(|item| item.headers())
+                .unwrap_or(&header_map)
+                .clone();
+            if cookie_enabled
+                && !snapshot_headers.contains_key(COOKIE)
+                && let Some(value) = self
+                    .cookies
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.cookie_header(prepared.url.as_str()))
+                && let Ok(parsed) = HeaderValue::from_str(&value)
+            {
+                snapshot_headers.insert(COOKIE, parsed);
+            }
             let body = built
                 .as_ref()
                 .and_then(|item| item.body())
@@ -520,7 +522,7 @@ impl HttpService {
             let mut text = wire_request(
                 prepared.method.as_str(),
                 &prepared.url,
-                headers,
+                &snapshot_headers,
                 &format!("Reqora/{}", env!("CARGO_PKG_VERSION")),
                 "gzip, deflate, br, zstd",
                 body.as_deref(),
@@ -536,23 +538,6 @@ impl HttpService {
         let ttfb_ms = started.elapsed().as_millis() as u64;
         let protocol = protocol_label(response.version());
         let https = prepared.url.scheme() == "https";
-
-        // Capture Set-Cookie from the final response (after redirects) so the
-        // jar reflects what the answering host actually set. Failures here are
-        // silently ignored: cookies must never break the request itself.
-        if spec.use_cookies.unwrap_or(true) {
-            let set_cookies: Vec<String> = response
-                .headers()
-                .get_all(SET_COOKIE)
-                .iter()
-                .filter_map(|value| value.to_str().ok().map(|s| s.to_string()))
-                .collect();
-            if !set_cookies.is_empty()
-                && let Ok(mut store) = self.cookies.lock()
-            {
-                store.capture(response.url().as_str(), &set_cookies);
-            }
-        }
 
         let status = response.status();
         let status_text = status.canonical_reason().unwrap_or("").to_string();
@@ -1017,6 +1002,7 @@ fn build_client(
     recorder: &TimingRecorder,
     http_version: &str,
     effects: &AuthEffects,
+    cookie_store: Option<Arc<Mutex<CookieStore>>>,
 ) -> Result<Client, AppError> {
     let connect_secs = 10u64.min(prepared.timeout.as_secs());
     let total = if prepared.streaming {
@@ -1045,6 +1031,13 @@ fn build_client(
         // per-request TimingRecorder and surfaced in the response payload.
         .dns_resolver(Arc::new(TimedResolver::new(recorder.clone())))
         .connector_layer(TimingLayer::new(recorder.clone()));
+
+    // Installing the provider on the client makes reqwest attach matching
+    // cookies and capture Set-Cookie on every redirect hop, while still
+    // respecting an explicit Cookie header and Cross-Host credential rules.
+    if let Some(store) = cookie_store {
+        builder = builder.cookie_provider(Arc::new(SharedCookieStore::new(store)));
+    }
 
     // Explicit proxy override (settings → RequestSpec.proxyUrl). Invalid proxy
     // URLs fail fast here instead of silently bypassing the proxy.

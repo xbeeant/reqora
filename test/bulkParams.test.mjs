@@ -148,6 +148,41 @@ test("serialize: all three formats round-trip through their parser", () => {
   assert.equal(serializeBulkRows([], "json"), "{}");
 });
 
+test("serialize: 引号内的换行与分隔符可以完整往返", () => {
+  const rows = [
+    {
+      key: "x=y\tz",
+      value: "第一行\n第二行:含冒号\t含制表符",
+      description: "说明\t含制表符",
+    },
+  ];
+  for (const format of ["kv", "desc"]) {
+    const text = serializeBulkRows(rows, format);
+    const parsed = parseBulkText(text, format);
+    assert.equal(parsed.error, null);
+    assert.equal(parsed.rows.length, 1, `${format}: 多行单元格不应被拆成多行`);
+    assert.equal(parsed.rows[0].key, rows[0].key);
+    assert.equal(parsed.rows[0].value, rows[0].value);
+    if (format === "desc") {
+      assert.equal(parsed.rows[0].description, rows[0].description);
+    }
+  }
+});
+
+test("unquoted mid-cell quotes stay literal and do not swallow following rows", () => {
+  assert.deepEqual(rowsOf('a=foo"bar\nb=2'), [
+    { key: "a", value: 'foo"bar', description: "" },
+    { key: "b", value: "2", description: "" },
+  ]);
+  assert.deepEqual(rowsOf('note: a"b: 说明\nnext: ok: 下一条', "desc"), [
+    { key: "note", value: 'a"b', description: "说明" },
+    { key: "next", value: "ok", description: "下一条" },
+  ]);
+  assert.deepEqual(rowsOf('foo"bar=baz'), [
+    { key: 'foo"bar', value: "baz", description: "" },
+  ]);
+});
+
 test("itemsToBulkText drops blank rows and preserves values with colons", () => {
   const items = [
     kvRow("r1", "page", "1"),

@@ -73,6 +73,7 @@ pub enum SseMessage {
 struct Draft {
     data_lines: Vec<String>,
     data_bytes: usize,
+    raw_bytes: usize,
     event: String,
     id: String,
     raw_lines: Vec<String>,
@@ -83,6 +84,7 @@ pub struct SseParser {
     draft: Draft,
     seq: u64,
     first_line: bool,
+    after_cr: bool,
     /// NDJSON mode: every complete non-empty line is one frame (`event` =
     /// "ndjson"), instead of the SSE field/blank-line protocol.
     ndjson: bool,
@@ -97,6 +99,7 @@ impl SseParser {
             draft: Draft::default(),
             seq: 0,
             first_line: true,
+            after_cr: false,
             ndjson: false,
             truncated: false,
         }
@@ -117,7 +120,24 @@ impl SseParser {
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
         loop {
-            let Some(index) = self.buf.iter().position(|byte| *byte == b'\n') else {
+            // A CR is itself a complete line ending. If the next network
+            // chunk begins with LF, consume that LF as the second half of the
+            // same CRLF rather than as an empty line.
+            if self.after_cr && !self.buf.is_empty() {
+                if self.buf.first() == Some(&b'\n') {
+                    self.buf.remove(0);
+                }
+                self.after_cr = false;
+            }
+            let Some((index, delimiter)) = self
+                .buf
+                .iter()
+                .enumerate()
+                .find_map(|(index, byte)| match *byte {
+                    b'\r' | b'\n' => Some((index, *byte)),
+                    _ => None,
+                })
+            else {
                 // No complete line yet. Bound an endless line so one event can
                 // never grow beyond the configured limit.
                 if self.buf.len() > MAX_EVENT_DATA_BYTES {
@@ -126,10 +146,12 @@ impl SseParser {
                 }
                 break;
             };
-            let mut line: Vec<u8> = self.buf.drain(..=index).collect();
-            line.pop(); // trailing \n
-            if line.last() == Some(&b'\r') {
-                line.pop();
+            let line: Vec<u8> = self.buf.drain(..index).collect();
+            self.buf.remove(0);
+            self.after_cr = delimiter == b'\r';
+            if line.len() > MAX_EVENT_DATA_BYTES {
+                self.truncated = true;
+                continue;
             }
             if let Some(frame) = self.handle_line(line, at_ms) {
                 out.push(frame);
@@ -140,6 +162,7 @@ impl SseParser {
 
     /// Flush the final event when the stream ends without a trailing blank line.
     pub fn finish(&mut self, at_ms: u64) -> Option<SseFrame> {
+        self.after_cr = false;
         if !self.buf.is_empty() {
             let mut line = std::mem::take(&mut self.buf);
             if line.last() == Some(&b'\r') {
@@ -153,6 +176,7 @@ impl SseParser {
     }
 
     fn handle_line(&mut self, bytes: Vec<u8>, at_ms: u64) -> Option<SseFrame> {
+        let line_bytes = bytes.len();
         let mut text = String::from_utf8_lossy(&bytes).into_owned();
         if self.first_line {
             self.first_line = false;
@@ -185,7 +209,17 @@ impl SseParser {
         if text.is_empty() {
             return self.dispatch(at_ms);
         }
-        self.draft.raw_lines.push(text.clone());
+        if self
+            .draft
+            .raw_bytes
+            .saturating_add(line_bytes)
+            <= MAX_EVENT_DATA_BYTES
+        {
+            self.draft.raw_bytes += line_bytes;
+            self.draft.raw_lines.push(text.clone());
+        } else {
+            self.truncated = true;
+        }
         if text.starts_with(':') {
             return None;
         }
@@ -290,6 +324,29 @@ mod tests {
     }
 
     #[test]
+    fn handles_bare_cr_line_endings_across_chunks() {
+        let mut parser = SseParser::new();
+        let mut out = Vec::new();
+        out.extend(parser.push(b"data: one\r\rdata: two\r\r", 1));
+        out.extend(parser.push(b"data: three\r\r", 2));
+        assert_eq!(
+            out.iter().map(|frame| frame.data.as_str()).collect::<Vec<_>>(),
+            ["one", "two", "three"]
+        );
+        assert_eq!(out[2].at_ms, 2);
+        assert_eq!(out.len(), 3);
+        assert!(!parser.truncated);
+
+        // A CR at the end of one chunk followed by LF at the start of the next
+        // is one CRLF line ending, not a line ending plus an empty event.
+        let mut split_crlf = SseParser::new();
+        let mut combined = split_crlf.push(b"data: left\r", 0);
+        combined.extend(split_crlf.push(b"\ndata: right\r\r", 0));
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].data, "left\nright");
+    }
+
+    #[test]
     fn flushes_final_event_without_blank_line() {
         let mut parser = SseParser::new();
         assert!(parser.push(b"data: tail", 7).is_empty());
@@ -353,6 +410,36 @@ mod tests {
         let huge = vec![b'x'; MAX_EVENT_DATA_BYTES + 10];
         assert!(parser.push(&huge, 0).is_empty());
         assert!(parser.truncated);
+    }
+
+    #[test]
+    fn caps_oversized_complete_lines_and_ndjson_frames() {
+        let mut parser = SseParser::new();
+        let mut chunk = b"data: ".to_vec();
+        chunk.extend(std::iter::repeat_n(b'x', MAX_EVENT_DATA_BYTES));
+        chunk.extend_from_slice(b"\n\n");
+        assert!(parser.push(&chunk, 0).is_empty());
+        assert!(parser.truncated);
+
+        let mut ndjson = SseParser::new_ndjson();
+        let mut chunk = b"{\"x\":\"".to_vec();
+        chunk.extend(std::iter::repeat_n(b'x', MAX_EVENT_DATA_BYTES));
+        chunk.extend_from_slice(b"\"}\n");
+        assert!(ndjson.push(&chunk, 0).is_empty());
+        assert!(ndjson.truncated);
+    }
+
+    #[test]
+    fn caps_accumulated_raw_event_lines() {
+        let mut parser = SseParser::new();
+        let comment = format!(":{}\n", "x".repeat(MAX_EVENT_DATA_BYTES / 2));
+        let mut chunk = comment.repeat(3).into_bytes();
+        chunk.extend_from_slice(b"data: ok\n\n");
+        let frames = parser.push(&chunk, 0);
+        assert!(parser.truncated);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "ok");
+        assert!(frames[0].raw.len() <= MAX_EVENT_DATA_BYTES);
     }
 
     /// The frontend reads camelCase keys from every Channel message. Guard the

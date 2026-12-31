@@ -191,6 +191,26 @@ test("history truncation counts Unicode characters without splitting emoji", () 
   assert.equal([...record.response.rawResponse].length, HISTORY_RAW_LIMIT);
 });
 
+test("history truncation does not report a drop when UTF-16 units exceed the character limit", () => {
+  const emoji = "😀";
+  const exact = emoji.repeat(HISTORY_RAW_LIMIT);
+  const record = buildSingleRunRecord({
+    context,
+    kind: "api",
+    subjectId: "req-1",
+    subjectName: "emoji",
+    name: "emoji",
+    request,
+    response: { ...response, rawResponse: exact },
+    outcome,
+    error: null,
+    startedAt: context.at,
+    ok: true,
+  });
+  assert.equal(record.response.rawResponse, exact);
+  assert.ok(!record.truncated.some((line) => line.includes("response.rawResponse")));
+});
+
 test("scenario aggregates counts and keeps one response per step", () => {
   const stepResult = {
     stepId: "step-1", name: "下单", status: 201, ok: true, skipped: false,

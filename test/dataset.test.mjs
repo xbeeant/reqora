@@ -88,6 +88,16 @@ test("datasetToCsv：与 parseCsvDataset 往返一致（含转义）", () => {
   assert.deepEqual(parsed.columns, original.columns);
 });
 
+test("datasetToCsv：引号字段里的 CR / CRLF 原样往返，不被当成记录分隔符", () => {
+  const original = {
+    columns: ["name", "note"],
+    rows: [{ name: "Alice", note: "第一行\r\n第二行\r第三行" }],
+  };
+  const parsed = parseCsvDataset(datasetToCsv(original));
+  assert.equal(parsed.error, undefined);
+  assert.deepEqual(parsed.rows, original.rows);
+});
+
 test("normalizeScenario：dataSet 归一（丢弃无效行/空列）", () => {
   const scenario = normalizeScenario({
     id: "s1",

@@ -209,6 +209,24 @@ test("循环配置无效时该步失败并按策略中断", async () => {
   assert.equal(run.summary.failed, 1);
 });
 
+test("循环配置解析失败也会通知 onStep，证据采集不会漏掉失败步骤", async () => {
+  const { transport } = recorder();
+  const observed = [];
+  const run = await runSteps(
+    [step({ id: "s1", repeat: { over: "missing" } })],
+    {
+      cases: [caseItem],
+      transport,
+      onStep: (result) => observed.push(result),
+    },
+  );
+  assert.equal(run.steps.length, 1);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].stepId, "s1");
+  assert.equal(observed[0].ok, false);
+  assert.match(observed[0].error, /不存在/u);
+});
+
 test("continueOnFailure 让链路继续", async () => {
   const { transport } = recorder({}, { fail: true });
   const run = await runSteps(

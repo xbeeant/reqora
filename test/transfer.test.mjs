@@ -301,6 +301,24 @@ test("YAML 块标量保留 Markdown 标题、空行、Tab 与后续映射", () =
   });
 });
 
+test("YAML 折叠块保留段落换行，流式字符串转义和尾逗号正确往返", () => {
+  assert.deepEqual(
+    parseMinimalYaml(
+      "message: >\n  first line\n  continued\n\n  second paragraph\n    indented\n  final\n",
+    ),
+    { message: "first line continued\nsecond paragraph\n  indented\nfinal\n" },
+  );
+  assert.deepEqual(
+    parseMinimalYaml(
+      "values: [\"line\\nbreak\", 'it''s', 2,]\nmap: {a: 1, \"quoted: key\": \"value\",}\n",
+    ),
+    {
+      values: ["line\nbreak", "it's", 2],
+      map: { a: 1, "quoted: key": "value" },
+    },
+  );
+});
+
 test("importOpenApi 对解析不了的输入抛出带说明的错误", () => {
   assert.throws(() => importOpenApi("{oops"), /合法 JSON/);
   assert.throws(

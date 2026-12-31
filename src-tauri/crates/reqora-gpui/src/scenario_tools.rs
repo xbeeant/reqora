@@ -494,12 +494,11 @@ fn split_csv_line(line: &str) -> Vec<String> {
 }
 
 fn split_csv_records(text: &str) -> Result<Vec<String>, String> {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut records = Vec::new();
     let mut current = String::new();
     let mut quoted = false;
     let mut field_start = true;
-    let mut chars = normalized.chars().peekable();
+    let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         if quoted {
             current.push(ch);
@@ -519,7 +518,10 @@ fn split_csv_records(text: &str) -> Result<Vec<String>, String> {
         } else if ch == ',' {
             field_start = true;
             current.push(ch);
-        } else if ch == '\n' {
+        } else if ch == '\n' || ch == '\r' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
             if !current.trim().is_empty() {
                 records.push(std::mem::take(&mut current));
             } else {
@@ -746,6 +748,14 @@ mod tests {
         assert_eq!(columns, multiline_columns);
         assert_eq!(rows[0]["note"], "第一行\n第二行, \"引号\"");
         assert_eq!(rows[1]["name"], "Bob");
+
+        let carriage_columns = vec!["name".to_string(), "note".to_string()];
+        let carriage_rows = vec![json!({"name": "Alice", "note": "bare\rCR\r\nand CRLF"})];
+        let csv = dataset_to_csv(&carriage_columns, &carriage_rows);
+        let (columns, rows, warning) = parse_csv_dataset(&csv);
+        assert!(warning.is_none());
+        assert_eq!(columns, carriage_columns);
+        assert_eq!(rows[0]["note"], "bare\rCR\r\nand CRLF");
 
         let (_, _, error) = parse_csv_dataset("only-header");
         assert!(error.is_some());

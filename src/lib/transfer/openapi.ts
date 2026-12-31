@@ -595,6 +595,23 @@ function jsonOrString(s: string): unknown {
   }
 }
 
+function redactExportValue(
+  value: unknown,
+  safeText: (text: string) => string,
+): unknown {
+  if (typeof value === "string") return safeText(value);
+  if (Array.isArray(value)) return value.map((item) => redactExportValue(item, safeText));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, child]) => [
+        safeText(key),
+        redactExportValue(child, safeText),
+      ]),
+    );
+  }
+  return value;
+}
+
 /**
  * 把工作区全部接口导出为 OpenAPI 3.0 JSON（paths 平铺、{{baseUrl}} 前缀剥离、
  * JSON 请求体尝试 JSON.parse 后作为 schema.example、doc.paramMeta 写入 parameter
@@ -737,5 +754,8 @@ export function exportOpenApi(snapshot: WorkspaceSnapshot): string {
   if (baseUrl) result.servers = [{ url: baseUrl }];
   result.paths = paths;
   if (Object.keys(securitySchemes).length > 0) result.components = { securitySchemes };
-  return JSON.stringify(result, null, 2);
+  // Apply the privacy boundary to every string and object key in one final
+  // pass. This covers raw / GraphQL / response examples as future branches are
+  // added, instead of relying on each branch to remember safeText().
+  return JSON.stringify(redactExportValue(result, safeText), null, 2);
 }

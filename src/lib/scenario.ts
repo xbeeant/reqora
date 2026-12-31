@@ -226,17 +226,16 @@ function splitCsvLine(line: string): string[] {
 
 /** 按 CSV 记录拆分；引号字段内的换行保留为单元格内容。 */
 function splitCsvRecords(text: string): { records: string[]; error?: string } {
-  const normalized = text.replace(/\r\n?/g, "\n");
   const records: string[] = [];
   let current = "";
   let quoted = false;
   let fieldStart = true;
-  for (let index = 0; index < normalized.length; index += 1) {
-    const ch = normalized[index];
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
     if (quoted) {
       current += ch;
       if (ch === '"') {
-        if (normalized[index + 1] === '"') {
+        if (text[index + 1] === '"') {
           current += '"';
           index += 1;
         } else {
@@ -250,7 +249,8 @@ function splitCsvRecords(text: string): { records: string[]; error?: string } {
     } else if (ch === ",") {
       fieldStart = true;
       current += ch;
-    } else if (ch === "\n") {
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[index + 1] === "\n") index += 1;
       if (current.trim() !== "") records.push(current);
       current = "";
       fieldStart = true;

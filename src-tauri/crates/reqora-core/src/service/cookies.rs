@@ -20,6 +20,7 @@
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 
 /// Hard cap so a hostile server cannot grow the jar forever.
 const MAX_COOKIES: usize = 500;
@@ -77,6 +78,40 @@ fn has_flag(parts: &[&str], key: &str) -> bool {
         .any(|part| part.trim().eq_ignore_ascii_case(key))
 }
 
+/// RFC 6265 §5.2.2: a valid Max-Age is a signed base-10 integer. Clamp an
+/// enormous but syntactically valid value instead of treating it as malformed.
+fn parse_max_age(value: &str) -> Option<i128> {
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut seconds = 0i128;
+    for digit in digits.bytes() {
+        seconds = seconds
+            .saturating_mul(10)
+            .saturating_add(i128::from(digit - b'0'));
+    }
+    Some(if negative { -seconds } else { seconds })
+}
+
+/// Process repeated Max-Age attributes in order, as RFC 6265 §5.2.2 does:
+/// a later valid value wins, while a malformed value is ignored without
+/// erasing an earlier valid one.
+fn max_age_attribute(parts: &[&str]) -> Option<i128> {
+    parts.iter().fold(None, |current, part| {
+        let Some((name, value)) = part.split_once('=') else {
+            return current;
+        };
+        if !name.trim().eq_ignore_ascii_case("max-age") {
+            return current;
+        }
+        parse_max_age(value.trim()).or(current)
+    })
+}
+
 impl CookieStore {
     pub fn list(&self) -> Vec<StoredCookie> {
         self.cookies.clone()
@@ -108,41 +143,39 @@ impl CookieStore {
             // to the host still matches subdomains (RFC 6265 §5.2.3) — only a
             // missing attribute makes the cookie host-only.
             let (domain, host_only) = match attribute(&parts, "domain") {
-                Some(value) => {
+                Some(value) if !value.trim().is_empty() => {
                     let domain = value.trim_start_matches('.').to_ascii_lowercase();
-                    if domain.is_empty() {
-                        (host.clone(), true)
-                    } else if host == domain || host.ends_with(&format!(".{domain}")) {
+                    if host == domain || host.ends_with(&format!(".{domain}")) {
                         (domain, false)
                     } else {
                         // A cookie for another site: ignore per RFC 6265 §5.3.
                         continue;
                     }
                 }
-                None => (host.clone(), true),
+                // Empty or absent Domain is ignored, leaving a host-only
+                // cookie (RFC 6265 §5.2.3 and §5.3).
+                _ => (host.clone(), true),
             };
 
             // Default path = directory of the request URL (RFC 6265 §5.1.4).
             let path = attribute(&parts, "path")
-                .map(|value| {
-                    if value.starts_with('/') {
-                        value
-                    } else {
-                        "/".to_string()
-                    }
-                })
+                .filter(|value| value.starts_with('/'))
                 .unwrap_or_else(|| default_path(&request_path));
 
             let secure = has_flag(&parts, "secure");
-            let expires_at_ms = attribute(&parts, "max-age").and_then(|value| {
-                let seconds: i64 = value.parse().ok()?;
-                if seconds <= 0 {
-                    // 0 or negative: discard immediately.
-                    return None;
-                }
-                Some(now_ms() + (seconds as u64).saturating_mul(1000))
-            });
-            if attribute(&parts, "max-age").is_some() && expires_at_ms.is_none() {
+            let parsed_max_age = max_age_attribute(&parts);
+            let expires_at_ms = match parsed_max_age {
+                Some(seconds) if seconds <= 0 => None,
+                Some(seconds) => Some(now_ms().saturating_add(
+                    u64::try_from(seconds)
+                        .unwrap_or(u64::MAX)
+                        .saturating_mul(1000),
+                )),
+                // A malformed Max-Age attribute is ignored; the cookie itself
+                // is still accepted as a session cookie.
+                None => None,
+            };
+            if parsed_max_age.is_some_and(|seconds| seconds <= 0) {
                 // Max-Age<=0 is the deletion protocol: drop any existing cookie
                 // with the same identity, then ignore this one.
                 self.cookies.retain(|existing| {
@@ -211,6 +244,46 @@ impl CookieStore {
         } else {
             Some(pairs.join("; "))
         }
+    }
+}
+
+/// Bridges reqwest's redirect-aware cookie hook to Reqora's public cookie
+/// manager. reqwest consults this provider before every hop and feeds it each
+/// intermediate response, so a Set-Cookie on a redirect is immediately
+/// available to the next request in that same chain.
+pub struct SharedCookieStore {
+    store: Arc<Mutex<CookieStore>>,
+}
+
+impl SharedCookieStore {
+    pub fn new(store: Arc<Mutex<CookieStore>>) -> Self {
+        Self { store }
+    }
+}
+
+impl reqwest::cookie::CookieStore for SharedCookieStore {
+    fn set_cookies(
+        &self,
+        cookie_headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
+        url: &Url,
+    ) {
+        let values: Vec<String> = cookie_headers
+            .filter_map(|value| value.to_str().ok().map(ToOwned::to_owned))
+            .collect();
+        if !values.is_empty()
+            && let Ok(mut store) = self.store.lock()
+        {
+            store.capture(url.as_str(), &values);
+        }
+    }
+
+    fn cookies(&self, url: &Url) -> Option<reqwest::header::HeaderValue> {
+        let value = self
+            .store
+            .lock()
+            .ok()?
+            .cookie_header(url.as_str())?;
+        reqwest::header::HeaderValue::from_str(&value).ok()
     }
 }
 
@@ -325,6 +398,65 @@ mod tests {
         let mut store = store_with("http://a.test/x", &["kept=1"]);
         capture(&mut store, "http://a.test/x", &["kept=; Max-Age=0"]);
         assert_eq!(store.list().len(), 0);
+    }
+
+    #[test]
+    fn malformed_max_age_is_ignored_instead_of_deleting_the_cookie() {
+        let mut store = store_with("http://a.test/x", &["sid=old; Path=/"]);
+        capture(&mut store, "http://a.test/x", &["sid=new; Path=/; Max-Age=garbage"]);
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(
+            store.cookie_header("http://a.test/y").as_deref(),
+            Some("sid=new")
+        );
+    }
+
+    #[test]
+    fn repeated_max_age_uses_later_valid_values_and_ignores_malformed_ones() {
+        let mut store = store_with("http://a.test/x", &["sid=old; Path=/"]);
+        capture(
+            &mut store,
+            "http://a.test/x",
+            &["sid=zero; Path=/; Max-Age=3600; Max-Age=0"],
+        );
+        assert!(store.list().is_empty());
+
+        capture(
+            &mut store,
+            "http://a.test/x",
+            &["sid=valid; Path=/; Max-Age=0; Max-Age=3600"],
+        );
+        assert_eq!(
+            store.cookie_header("http://a.test/y").as_deref(),
+            Some("sid=valid")
+        );
+
+        capture(
+            &mut store,
+            "http://a.test/x",
+            &["sid=still-valid; Path=/; Max-Age=3600; Max-Age=bad"],
+        );
+        assert_eq!(
+            store.cookie_header("http://a.test/y").as_deref(),
+            Some("sid=still-valid")
+        );
+    }
+
+    #[test]
+    fn invalid_path_and_empty_domain_follow_rfc_cookie_defaults() {
+        let mut store = store_with("http://a.test/api/login", &["sid=1; Path=relative"]);
+        assert_eq!(store.list()[0].path, "/api");
+        assert!(store.cookie_header("http://a.test/api/me").is_some());
+        assert!(store.cookie_header("http://a.test/other").is_none());
+
+        capture(&mut store, "http://a.test/api/login", &["bad=1; Domain="]);
+        let bad = store
+            .list()
+            .into_iter()
+            .find(|cookie| cookie.name == "bad")
+            .expect("an empty Domain attribute is ignored, not the cookie");
+        assert!(bad.host_only);
+        assert!(store.cookie_header("http://api.a.test/api/me").is_none());
     }
 
     #[test]
