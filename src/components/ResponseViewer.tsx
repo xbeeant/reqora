@@ -30,6 +30,7 @@ import { validateResponse } from "../lib/validate";
 import { isXmlLike, parseXml, queryXPath, serializeXml } from "../lib/xpath.ts";
 import { useT } from "../i18n";
 import { useWorkspace } from "../store/workspace";
+import { isActiveTabSending } from "../store/workspace/helpers";
 import type { ScriptTest, StoredCookie } from "../types";
 import { CodeTemplateModal } from "./CodeTemplateModal";
 import { JsonTree } from "./JsonTree";
@@ -83,7 +84,7 @@ export function ResponseViewer() {
   const outcome = useWorkspace((state) => state.scriptOutcome);
   const sse = useWorkspace((state) => state.sse);
   const sendError = useWorkspace((state) => state.sendError);
-  const isSending = useWorkspace((state) => state.isSending);
+  const isSending = useWorkspace(isActiveTabSending);
   const send = useWorkspace((state) => state.send);
   const cancelSend = useWorkspace((state) => state.cancelSend);
   const downloadResult = useWorkspace((state) => state.downloadResult);

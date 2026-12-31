@@ -4,7 +4,7 @@ import { normalizeSnapshot, seedSnapshot } from "../../../lib/defaults.ts";
 import { variablesFrom } from "../../../lib/template.ts";
 import { resolveRequestDraft } from "../../../lib/resolveRequest.ts";
 import { withCollectionScripts } from "../../../lib/collectionScripts.ts";
-import { messageOf } from "../helpers.ts";
+import { isActiveTabSending, messageOf } from "../helpers.ts";
 import { clone } from "../helpers.ts";
 import { withGlobalHeaders } from "../helpers.ts";
 import { emptySseState } from "../helpers.ts";
@@ -176,6 +176,7 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
       };
       set({
         isSending: true,
+        sendingTab: originTab,
         sendError: null,
         scriptOutcome: null,
         sse: emptySseState(),
@@ -216,7 +217,7 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
         },
       );
 
-      set({ isSending: false, abortController: null });
+      set({ isSending: false, sendingTab: null, abortController: null });
       if (isOriginActive()) {
         set({
           response: result.response,
@@ -294,6 +295,9 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
     },
 
     cancelSend: () => {
+      // A tab switch must not turn the Cancel button into a remote control for
+      // the request that is still in flight on the tab it came from.
+      if (!isActiveTabSending(get())) return;
       get().abortController?.abort();
     },
 

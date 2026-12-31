@@ -414,15 +414,19 @@ function migrateLegacy(base: AppConfig): boolean {
     }
   }
 
-  if (changed) {
-    for (const key of [
-      LEGACY_COLLAB_KEY,
-      LEGACY_DOCSITE_KEY,
-      LEGACY_SIDEVIEW_KEY,
-      LEGACY_LAYOUT_KEY,
-      ...LEGACY_MCP_KEYS,
-    ]) {
+  // Legacy keys are removed even when the unified document already holds a
+  // value for that field. Otherwise superseded keys linger forever and can
+  // resurrect stale values if the unified field is later cleared/corrupted.
+  for (const key of [
+    LEGACY_COLLAB_KEY,
+    LEGACY_DOCSITE_KEY,
+    LEGACY_SIDEVIEW_KEY,
+    LEGACY_LAYOUT_KEY,
+    ...LEGACY_MCP_KEYS,
+  ]) {
+    if (store.getItem(key) !== null) {
       store.removeItem(key);
+      changed = true;
     }
   }
   return changed;

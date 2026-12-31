@@ -38,6 +38,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
     sse: emptySseState(),
     projectsState: null,
     isSending: false,
+    sendingTab: null,
     isLoading: true,
     loadError: null,
     loadStage: "cloud",

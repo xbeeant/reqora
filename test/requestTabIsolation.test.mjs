@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { after } from "node:test";
 
 let pendingSend;
@@ -41,7 +42,7 @@ function response() {
   };
 }
 
-test("a request completing after a tab switch cannot paint its response on another tab", async () => {
+function createHarness() {
   let state;
   const requestA = {
     ...emptyRequest(),
@@ -87,22 +88,80 @@ test("a request completing after a tab switch cannot paint its response on anoth
     pushConsole: () => {},
     appendHistory: () => {},
   };
+  return {
+    slice,
+    requestA,
+    requestB,
+    getState: () => state,
+    setState: (patch) => {
+      state = { ...state, ...patch };
+    },
+  };
+}
 
-  const sendA = slice.send();
+async function flush() {
   await Promise.resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(state.isSending, true);
+}
 
-  state = {
-    ...state,
+test("a request completing after a tab switch cannot paint its response on another tab", async () => {
+  const harness = createHarness();
+  const { slice, requestA, requestB } = harness;
+
+  const sendA = slice.send();
+  await flush();
+  assert.equal(harness.getState().isSending, true);
+
+  harness.setState({
     activeTab: { kind: "request", id: requestB.id },
     draft: requestB,
     response: null,
-  };
+  });
   pendingSend(response());
   await sendA;
 
-  assert.equal(state.activeTab.id, requestB.id);
-  assert.equal(state.response, null);
-  assert.equal(state.isSending, false);
+  assert.equal(harness.getState().activeTab.id, requestB.id);
+  assert.equal(harness.getState().response, null);
+  assert.equal(harness.getState().isSending, false);
+});
+
+test("a different tab cannot cancel the origin tab's in-flight request", async () => {
+  const harness = createHarness();
+  const { slice, requestA, requestB } = harness;
+
+  const sendA = slice.send();
+  await flush();
+  assert.equal(harness.getState().isSending, true);
+  assert.equal(harness.getState().sendingTab?.id, requestA.id);
+
+  harness.setState({
+    activeTab: { kind: "request", id: requestB.id },
+    draft: requestB,
+    response: null,
+  });
+  slice.cancelSend();
+  assert.equal(harness.getState().abortController?.signal.aborted, false);
+  assert.equal(harness.getState().isSending, true);
+
+  harness.setState({
+    activeTab: { kind: "request", id: requestA.id },
+    draft: requestA,
+  });
+  slice.cancelSend();
+  assert.equal(harness.getState().abortController?.signal.aborted, true);
+
+  pendingSend(response());
+  await sendA;
+  assert.equal(harness.getState().isSending, false);
+  assert.equal(harness.getState().sendingTab, null);
+});
+
+test("request and response views scope the cancel affordance to the sending tab", () => {
+  const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
+  const editor = source("../src/components/RequestEditor.tsx");
+  const viewer = source("../src/components/ResponseViewer.tsx");
+  assert.match(editor, /useWorkspace\(isActiveTabSending\)/);
+  assert.match(editor, /disabled=\{isSending && !tabSending\}/);
+  assert.match(editor, /onClick=\{\(\) => \(tabSending \? cancelSend\(\) : void send\(\)\)\}/);
+  assert.match(viewer, /useWorkspace\(isActiveTabSending\)/);
 });

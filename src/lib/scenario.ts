@@ -111,7 +111,7 @@ export function computeRepeatIterations(
   }
 
   if (repeat.over) {
-    const raw = vars[repeat.over];
+    const raw = Object.getOwnPropertyDescriptor(vars, repeat.over)?.value as string | undefined;
     if (raw === undefined) {
       throw new Error(`循环遍历失败：场景变量 ${repeat.over} 不存在`);
     }
@@ -157,7 +157,7 @@ export function evaluateStepCondition(
   condition: ScenarioStepCondition,
   vars: Record<string, string>,
 ): { met: boolean; actual: string | null } {
-  const actual = vars[condition.varName];
+  const actual = Object.getOwnPropertyDescriptor(vars, condition.varName)?.value as string | undefined;
   if (condition.op === "exists") {
     return { met: actual !== undefined && actual !== "", actual: actual ?? null };
   }

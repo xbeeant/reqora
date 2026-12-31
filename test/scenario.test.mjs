@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  computeRepeatIterations,
+  evaluateStepCondition,
   moveStep,
   newScenario,
   resolveStepRequest,
@@ -21,6 +23,15 @@ const baseRequest = {
   body: { type: "none" },
   auth: { type: "none" },
 };
+
+test("场景条件与循环只认自有变量，不读取原型链属性", () => {
+  assert.equal(evaluateStepCondition({ varName: "toString", op: "exists" }, {}).met, false);
+  assert.equal(evaluateStepCondition({ varName: "constructor", op: "exists" }, {}).actual, null);
+  assert.throws(
+    () => computeRepeatIterations({ over: "toString" }, {}),
+    /变量 toString 不存在/u,
+  );
+});
 
 const makeCase = (id, name = "用例") => ({
   id,

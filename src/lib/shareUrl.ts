@@ -9,6 +9,7 @@
  */
 import type { RequestDraft } from "../types.ts";
 import { emptyRequest, normalizeRequest } from "./defaults.ts";
+import { redactSnapshot } from "./redact.ts";
 
 export const SHARE_PARAM = "req";
 const SHARE_PREFIX = "reqora://share/#";
@@ -41,7 +42,10 @@ export function encodeShareUrl(request: RequestDraft): string {
     preScript: request.preScript,
     postScript: request.postScript,
   };
-  const bytes = new TextEncoder().encode(JSON.stringify(minimal));
+  // Share links are an outbound artifact: run the same unified redaction gate
+  // as exports/uploads so credentials never leave the machine in a link.
+  const payload = redactSnapshot(minimal) as typeof minimal;
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
   return `${SHARE_PREFIX}${SHARE_PARAM}=${toBase64Url(bytes)}`;
 }
 
@@ -80,7 +84,10 @@ export function decodeShareUrl(link: string): DecodedShare {
     postScript: typeof parsed.postScript === "string" ? parsed.postScript : "",
   });
   const warnings: string[] = [];
-  if (/\b(?:token|secret|password|api[-_]?key)\b/i.test(JSON.stringify(parsed))) {
+  // Warn only when the incoming payload still carries something our unified
+  // redaction gate would strip (legacy links / hand-crafted links). A link
+  // produced by `encodeShareUrl` is already redacted and stays quiet.
+  if (JSON.stringify(redactSnapshot(parsed)) !== JSON.stringify(parsed)) {
     warnings.push("链接内容可能含凭据；分享前请确认已脱敏。");
   }
   return { request, warnings };

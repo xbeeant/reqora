@@ -314,9 +314,10 @@ export async function runSteps(
   const startedAt = Date.now();
   let stopChain = false;
   const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
+  let executedSteps = 0;
 
   for (const step of steps) {
-    if (results.length >= maxSteps) {
+    if (executedSteps >= maxSteps) {
       results.push({
         ...emptyResult(step),
         ok: false,
@@ -356,6 +357,8 @@ export async function runSteps(
         continue;
       }
     }
+
+    executedSteps += 1;
 
     if (step.source.kind === "wait") {
       const { result } = await runIteration(

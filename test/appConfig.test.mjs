@@ -263,6 +263,10 @@ test("migration never rolls unified values back to stale legacy keys", async () 
   assert.equal(await getSideView(), "history");
   assert.equal(await getLayout(), "split");
   assert.equal((await getMcpExpose()).client, "cursor");
+  assert.equal(data.has("reqora.docSiteBase"), false, "legacy docSiteBase key must be cleaned up");
+  assert.equal(data.has("reqora.sideView"), false, "legacy sideView key must be cleaned up");
+  assert.equal(data.has("reqora.layout"), false, "legacy layout key must be cleaned up");
+  assert.equal(data.has("reqora.mcp.expose.client"), false, "legacy mcpExpose keys must be cleaned up");
 });
 
 test("a storage that throws during startup falls back without blocking app boot", async () => {

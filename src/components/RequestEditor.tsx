@@ -36,6 +36,7 @@ import {
   type AuthType,
 } from "../lib/authProviders";
 import { useWorkspace } from "../store/workspace";
+import { isActiveTabSending } from "../store/workspace/helpers";
 import { useT } from "../i18n";
 import {
   HTTP_METHODS,
@@ -92,6 +93,7 @@ export function RequestEditor() {
   const updateCase = useWorkspace((state) => state.updateCase);
   const updateDoc = useWorkspace((state) => state.updateDoc);
   const isSending = useWorkspace((state) => state.isSending);
+  const tabSending = useWorkspace(isActiveTabSending);
   const send = useWorkspace((state) => state.send);
   const cancelSend = useWorkspace((state) => state.cancelSend);
   const saveRequest = useWorkspace((state) => state.saveRequest);
@@ -401,10 +403,11 @@ export function RequestEditor() {
           <div className="wb-send-group">
             <button
               type="button"
-              className={`wb-btn ${isSending ? "wb-btn-danger" : "wb-btn-primary"}`}
-              onClick={() => (isSending ? cancelSend() : void send())}
+              className={`wb-btn ${tabSending ? "wb-btn-danger" : "wb-btn-primary"}`}
+              disabled={isSending && !tabSending}
+              onClick={() => (tabSending ? cancelSend() : void send())}
             >
-              {isSending ? (
+              {tabSending ? (
                 <>
                   <Square className="h-3.5 w-3.5" />
                   {t("request.editor.cancel")}
@@ -419,7 +422,7 @@ export function RequestEditor() {
             <button
               ref={sendToggleRef}
               type="button"
-              className={`wb-btn wb-send-toggle ${isSending ? "wb-btn-danger" : "wb-btn-primary"}`}
+              className={`wb-btn wb-send-toggle ${tabSending ? "wb-btn-danger" : "wb-btn-primary"}`}
               disabled={isSending}
               aria-haspopup="menu"
               aria-expanded={sendMenu !== null}

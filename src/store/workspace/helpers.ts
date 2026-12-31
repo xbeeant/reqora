@@ -82,6 +82,19 @@ export function sameTab(left: OpenTab, right: OpenTab): boolean {
   return left.kind === right.kind && left.id === right.id;
 }
 
+/** True when the active tab owns the workspace's single in-flight send. */
+export function isActiveTabSending(state: {
+  isSending: boolean;
+  activeTab: OpenTab | null;
+  sendingTab: OpenTab | null;
+}): boolean {
+  if (!state.isSending) return false;
+  const active = state.activeTab;
+  const sending = state.sendingTab;
+  if (!active || !sending) return active === sending;
+  return sameTab(active, sending);
+}
+
 export function tabDraftKey(tab: { kind: OpenTab["kind"]; id: string }): string {
   return `${tab.kind}:${tab.id}`;
 }

@@ -61,6 +61,16 @@ test("applyPathVariables keeps empty / unknown values visible", () => {
   );
 });
 
+test("applyPathVariables ignores inherited Object properties", () => {
+  assert.equal(
+    applyPathVariables("https://h/:toString/:constructor", {}),
+    "https://h/:toString/:constructor",
+  );
+  const explicitVars = JSON.parse('{"__proto__":"x"}');
+  const explicit = applyPathVariables("https://h/:__proto__", explicitVars);
+  assert.equal(explicit, "https://h/x");
+});
+
 test("applyPathVariables only touches the path, not query or template vars", () => {
   assert.equal(
     applyPathVariables("https://h/users/:id?next=:id", { id: "9" }),

@@ -46,9 +46,40 @@ test("malformed links give readable errors", () => {
 });
 
 test("credential-shaped payloads raise a warning", () => {
-  const link = encodeShareUrl({
+  // Simulate a legacy link created before outbound redaction existed.
+  const legacy = {
     ...request,
     headers: [{ id: "h1", key: "Authorization", value: "Bearer secret-token", enabled: true }],
-  });
+  };
+  const link = `reqora://share/#req=${Buffer.from(JSON.stringify(legacy), "utf8").toString("base64url")}`;
   assert.ok(decodeShareUrl(link).warnings.length > 0);
+  assert.deepEqual(decodeShareUrl(encodeShareUrl(legacy)).warnings, []);
+});
+
+test("share links never leak credentials in cleartext or encoded payload", () => {
+  const secretRequest = {
+    ...request,
+    url: "https://api.example.com/login?api_key=sk-live-1234567890abcdef",
+    headers: [
+      { id: "h1", key: "Authorization", value: "Bearer super-secret-token-value", enabled: true },
+      { id: "h2", key: "X-Trace", value: "trace-1", enabled: true },
+    ],
+    query: [{ id: "q1", key: "page", value: "1", enabled: true }],
+    body: { type: "json", content: '{"user":"a","password":"hunter2-secret"}' },
+    auth: { type: "bearer", token: "auth-secret-token-123456" },
+  };
+  const link = encodeShareUrl(secretRequest);
+  const decoded = decodeShareUrl(link);
+  const serialized = JSON.stringify(decoded.request);
+  assert.equal(serialized.includes("super-secret-token-value"), false);
+  assert.equal(serialized.includes("hunter2-secret"), false);
+  assert.equal(serialized.includes("auth-secret-token-123456"), false);
+  assert.equal(serialized.includes("sk-live-1234567890abcdef"), false);
+  const payload = link.split("req=")[1] ?? "";
+  const raw = Buffer.from(payload.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+  assert.equal(raw.includes("super-secret-token-value"), false);
+  assert.equal(raw.includes("hunter2-secret"), false);
+  assert.equal(raw.includes("auth-secret-token-123456"), false);
+  assert.equal(decoded.request.headers.find((h) => h.key === "X-Trace")?.value, "trace-1");
+  assert.equal(decoded.request.query[0].value, "1");
 });

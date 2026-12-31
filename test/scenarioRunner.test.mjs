@@ -362,6 +362,21 @@ test("步数上限阻止失控执行", async () => {
   assert.match(run.steps[2].note, /上限/u);
 });
 
+test("停用与条件跳过步骤不消耗执行步数上限", async () => {
+  const { calls, transport } = recorder();
+  const run = await runSteps(
+    [
+      step({ id: "off", enabled: false }),
+      step({ id: "gated", condition: { varName: "missing", op: "exists" } }),
+      step({ id: "real" }),
+    ],
+    { cases: [caseItem], transport, maxSteps: 1 },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(run.steps.find((s) => s.stepId === "real")?.skipped, false);
+  assert.equal(run.ok, true);
+});
+
 test("断言失败计入 failed 并影响整体结论", async () => {
   const transport = async () => ({
     response: response("{}", 500),

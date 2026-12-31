@@ -146,7 +146,7 @@ export function applyPathVariables(
   let cursor = 0;
   for (const item of matches) {
     out += url.slice(cursor, item.start);
-    const value = variables[item.key];
+    const value = has(variables, item.key) ? variables[item.key] : undefined;
     out += value === undefined || value === "" ? item.original : value;
     cursor = item.end;
   }
