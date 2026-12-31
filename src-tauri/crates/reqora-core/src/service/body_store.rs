@@ -11,6 +11,7 @@ use crate::models::BodyInfo;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Fixed size of every `response_chunk` row except the final one.
 pub const CHUNK_BYTES: usize = 64 * 1024;
@@ -23,6 +24,30 @@ type DbResult<T> = Result<T, AppError>;
 
 fn db_err(context: &str, error: rusqlite::Error) -> AppError {
     AppError::Storage(format!("响应体落盘 {context} 失败: {error}"))
+}
+
+fn enable_wal(conn: &Connection) -> DbResult<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(db_err("设置 WAL", error)),
+        }
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
 }
 
 /// Cloneable handle to a single SQLite connection guarded by a mutex.
@@ -44,12 +69,11 @@ impl BodyStore {
         }
         let conn = Connection::open(path)
             .map_err(|error| AppError::Storage(format!("打开响应体数据库失败: {error}")))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| db_err("设置 WAL", e))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| db_err("设置 synchronous", e))?;
         conn.pragma_update(None, "busy_timeout", 5000)
             .map_err(|e| db_err("设置 busy_timeout", e))?;
+        enable_wal(&conn)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|e| db_err("设置 synchronous", e))?;
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS response_body (
@@ -416,5 +440,32 @@ mod tests {
         assert!(store.read_range("body-0", 0, 100).unwrap().is_empty());
         drop(store); // Windows: the open SQLite handle must be released first
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn new_waits_for_a_concurrent_sqlite_writer() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "reqora-bodystore-open-race-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("response-bodies.db");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let opener = std::thread::spawn(move || BodyStore::new(&path));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        writer.execute_batch("ROLLBACK").unwrap();
+        drop(writer);
+
+        let opened = opener.join().unwrap();
+        if let Err(error) = &opened {
+            panic!("concurrent open failed: {error}");
+        }
+        std::fs::remove_dir_all(dir).ok();
     }
 }

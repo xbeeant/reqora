@@ -28,6 +28,7 @@
 //! ciphertext.
 
 use crate::service::vault::Vault;
+use crate::storage::enable_wal;
 use reqora_core::error::AppError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
@@ -126,12 +127,11 @@ impl HistoryStore {
         let path = dir.join(DB_FILE);
         let conn = Connection::open(&path)
             .map_err(|error| AppError::Storage(format!("打开历史数据库失败: {error}")))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|error| AppError::Storage(format!("设置历史库 WAL 失败: {error}")))?;
-        conn.pragma_update(None, "foreign_keys", true)
-            .map_err(|error| AppError::Storage(format!("开启历史库外键约束失败: {error}")))?;
         conn.pragma_update(None, "busy_timeout", 5_000)
             .map_err(|error| AppError::Storage(format!("设置历史库超时失败: {error}")))?;
+        enable_wal(&conn, "设置历史库 WAL 失败")?;
+        conn.pragma_update(None, "foreign_keys", true)
+            .map_err(|error| AppError::Storage(format!("开启历史库外键约束失败: {error}")))?;
         let key_mismatch = ensure_schema(&conn, &vault)?;
         Ok(Self { conn: Mutex::new(conn), vault, path, key_mismatch })
     }

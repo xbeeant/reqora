@@ -17,8 +17,12 @@ export function requestFingerprint(request: RequestDraft): string {
     url: request.url,
     headers: request.headers,
     query: request.query,
+    pathVariables: request.pathVariables ?? [],
     body: request.body,
     auth: request.auth,
+    httpVersion: request.httpVersion ?? "auto",
+    mqtt: request.mqtt,
+    soap: request.soap,
     preScript: request.preScript ?? "",
     postScript: request.postScript ?? "",
     assertions: request.assertions ?? [],
@@ -55,11 +59,23 @@ export function revisionDiff(current: RequestDraft, previous: RequestDraft): str
   if (JSON.stringify(currentQuery) !== JSON.stringify(previousQuery)) {
     changes.push(`Query 参数 ${previousQuery.length} → ${currentQuery.length} 条`);
   }
+  if (JSON.stringify(current.pathVariables ?? []) !== JSON.stringify(previous.pathVariables ?? [])) {
+    changes.push("路径变量已修改");
+  }
   if (JSON.stringify(current.body) !== JSON.stringify(previous.body)) {
     changes.push(`请求体已修改（${bodyKindLabel(previous.body.type)} → ${bodyKindLabel(current.body.type)}）`);
   }
   if (JSON.stringify(current.auth) !== JSON.stringify(previous.auth)) {
     changes.push(`鉴权配置已修改`);
+  }
+  if ((current.httpVersion ?? "auto") !== (previous.httpVersion ?? "auto")) {
+    changes.push(`HTTP 版本 ${previous.httpVersion ?? "auto"} → ${current.httpVersion ?? "auto"}`);
+  }
+  if (JSON.stringify(current.mqtt) !== JSON.stringify(previous.mqtt)) {
+    changes.push("MQTT 配置已修改");
+  }
+  if (JSON.stringify(current.soap) !== JSON.stringify(previous.soap)) {
+    changes.push("SOAP 配置已修改");
   }
   if ((current.preScript ?? "") !== (previous.preScript ?? "")) changes.push("前置脚本已修改");
   if ((current.postScript ?? "") !== (previous.postScript ?? "")) changes.push("后置脚本已修改");

@@ -387,69 +387,50 @@ function walk(
       return false;
     }
     case "recursive": {
-      // Stream matches in pre-order instead of materializing a second array of
-      // up to MAX_MATCHES {path,value} objects. A key stack avoids allocating a
-      // path frame for every non-matching descendant; canonical paths are only
-      // rebuilt for nodes that actually become matches.
-      let emitted = 0;
-      const stack: string[] = [];
-      const pathCache: (string | undefined)[] = [path];
-      const push = (key: string): void => {
-        stack.push(key);
-        pathCache[stack.length] = undefined;
-      };
-      const pop = (): void => {
-        stack.pop();
-      };
-      const materialize = (): string => {
-        let result = pathCache[0] as string;
-        for (let i = 0; i < stack.length; i += 1) {
-          let cached = pathCache[i + 1];
-          if (cached === undefined) {
-            cached = childPath(result, stack[i]);
-            pathCache[i + 1] = cached;
-          }
-          result = cached;
-        }
-        return result;
-      };
-      const visit = (node: unknown, depth: number): boolean => {
-        if (depth > 64 || emitted >= MAX_MATCHES || out.length >= MAX_MATCHES) return true;
+      // Iterative pre-order traversal keeps arbitrarily deep response bodies
+      // off the JavaScript call stack. Each frame is one active ancestor, so
+      // memory stays proportional to depth rather than total node count.
+      interface Frame {
+        node: unknown;
+        path: string;
+        keys: string[] | null;
+        index: number;
+        length: number;
+      }
+      const frameFor = (node: unknown, currentPath: string): Frame | null => {
+        if (!isContainer(node)) return null;
         if (Array.isArray(node)) {
-          for (let position = 0; position < node.length; position += 1) {
-            const key = String(position);
-            push(key);
-            const child = node[position];
-            let stop = false;
-            if (step.key === null || key === step.key) {
-              emitted += 1;
-              if (walk(steps, index + 1, child, materialize(), out)) stop = true;
-              else if (emitted >= MAX_MATCHES) stop = true;
-            }
-            if (!stop) stop = visit(child, depth + 1);
-            pop();
-            if (stop) return true;
-          }
-          return false;
+          return { node, path: currentPath, keys: null, index: 0, length: node.length };
         }
-        if (!isContainer(node)) return false;
-        const object = node as Record<string, unknown>;
-        for (const key of Object.keys(object)) {
-          push(key);
-          const child = object[key];
-          let stop = false;
-          if (step.key === null || key === step.key) {
-            emitted += 1;
-            if (walk(steps, index + 1, child, materialize(), out)) stop = true;
-            else if (emitted >= MAX_MATCHES) stop = true;
-          }
-          if (!stop) stop = visit(child, depth + 1);
-          pop();
-          if (stop) return true;
-        }
-        return false;
+        const keys = Object.keys(node);
+        return { node, path: currentPath, keys, index: 0, length: keys.length };
       };
-      return visit(value, 0);
+      const rootFrame = frameFor(value, path);
+      if (!rootFrame) return false;
+      let emitted = 0;
+      const stack: Frame[] = [rootFrame];
+      while (stack.length > 0) {
+        const frame = stack[stack.length - 1];
+        if (frame.index >= frame.length) {
+          stack.pop();
+          continue;
+        }
+        const position = frame.index;
+        frame.index += 1;
+        const key = frame.keys === null ? String(position) : frame.keys[position];
+        const child = frame.keys === null
+          ? (frame.node as unknown[])[position]
+          : (frame.node as Record<string, unknown>)[key];
+        const nextPath = childPath(frame.path, key);
+        if (step.key === null || key === step.key) {
+          emitted += 1;
+          if (walk(steps, index + 1, child, nextPath, out)) return true;
+          if (emitted >= MAX_MATCHES || out.length >= MAX_MATCHES) return true;
+        }
+        const childFrame = frameFor(child, nextPath);
+        if (childFrame) stack.push(childFrame);
+      }
+      return false;
     }
     case "filter": {
       for (const [key, child] of entriesOf(value)) {

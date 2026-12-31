@@ -210,11 +210,9 @@ function indexOfComment(s: string): number {
 function parseYamlScalar(input: string): unknown {
   let s = input.trim();
   if (s === "") return null;
-  if (s !== "''" && s !== '""' && s[0] !== "'" && s[0] !== '"') {
-    const cIdx = indexOfComment(s);
-    if (cIdx !== -1) s = s.slice(0, cIdx).trim();
-    if (s === "") return null;
-  }
+  const cIdx = indexOfComment(s);
+  if (cIdx !== -1) s = s.slice(0, cIdx).trim();
+  if (s === "") return null;
   if (s === "null" || s === "Null" || s === "~") return null;
   if (s === "true" || s === "True") return true;
   if (s === "false" || s === "False") return false;

@@ -22,6 +22,39 @@ test("requestFingerprint：内容字段变化才影响指纹，文档元数据�
   assert.notEqual(requestFingerprint(base), requestFingerprint(urlChanged));
 });
 
+test("requestFingerprint 与 revisionDiff cover all behavior-affecting protocol fields", () => {
+  const base = draft();
+  const variants = [
+    {
+      ...base,
+      pathVariables: [{ id: "p1", key: "id", value: "42", enabled: true }],
+    },
+    { ...base, httpVersion: "http2" },
+    {
+      ...base,
+      mqtt: {
+        url: "mqtt://broker.test",
+        topic: "sensors/a",
+        qos: 1,
+        retain: false,
+      },
+    },
+    {
+      ...base,
+      soap: {
+        version: "1.2",
+        operation: "Ping",
+        soapAction: "urn:Ping",
+      },
+    },
+  ];
+
+  for (const changed of variants) {
+    assert.notEqual(requestFingerprint(base), requestFingerprint(changed));
+    assert.ok(revisionDiff(changed, base).length > 0);
+  }
+});
+
 test("pushRevision：新在前、指纹相同跳过、截断到上限", () => {
   let revisions = {};
   const v1 = draft({ url: "https://a" });

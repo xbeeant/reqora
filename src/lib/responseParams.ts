@@ -23,7 +23,9 @@ const MAX_NAME = 300;
 const MAX_TYPE = 120;
 const MAX_EXAMPLE = 1000;
 const MAX_EXAMPLE_CHARS = 300;
-const MAX_DEPTH = 8;
+// A dot-separated path of N non-empty segments needs at least 2N-1 chars;
+// covering MAX_NAME here keeps depth bounding aligned with what can persist.
+const MAX_RESPONSE_DEPTH = Math.ceil(MAX_NAME / 2);
 
 /** 字段名命中凭据类关键词时不把示例值写进文档表，避免二次扩散。 */
 const SENSITIVE_FIELD =
@@ -124,7 +126,7 @@ function isContainer(value: unknown): boolean {
 }
 
 function flatten(value: unknown, path: string, depth: number, rows: ResponseParam[]): void {
-  if (rows.length >= MAX_RESPONSE_PARAMS || depth > MAX_DEPTH) return;
+  if (rows.length >= MAX_RESPONSE_PARAMS || depth > MAX_RESPONSE_DEPTH) return;
   if (Array.isArray(value)) {
     if (value.length === 0) {
       rows.push(leafRow(path, "array", "[]"));
@@ -210,7 +212,6 @@ export function responsePathTokens(path: string): string[] {
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(path)) !== null) {
     tokens.push(match[1] !== undefined ? match[1] : "[]");
-    if (tokens.length >= MAX_DEPTH) break;
   }
   return tokens;
 }
@@ -345,7 +346,9 @@ export function responseParamsToSchema(params: unknown): Record<string, unknown>
       }
       node.type ??= "object";
       node.properties ??= {};
-      const child: SchemaNode = node.properties[token] ?? {};
+      const child: SchemaNode = Object.getOwnPropertyDescriptor(node.properties, token) !== undefined
+        ? node.properties[token]
+        : {};
       setOwn(node.properties, token, child);
       if (index === tokens.length - 1) {
         // 末段即叶子：以字段定义为准重写类型，避免中间节点残留旧结构。
@@ -405,7 +408,7 @@ function walkSchema(
   required: Set<string>,
   rows: ResponseParam[],
 ): void {
-  if (rows.length >= MAX_RESPONSE_PARAMS || depth > MAX_DEPTH) return;
+  if (rows.length >= MAX_RESPONSE_PARAMS || depth > MAX_RESPONSE_DEPTH) return;
   const record = asRecord(node);
   if (!record) return;
   const push = (name: string, type: string) => {

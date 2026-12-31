@@ -349,3 +349,56 @@ test("resolveResponsePath only reads own JSON properties", () => {
     value: "kept",
   });
 });
+
+test("response parameters deeper than eight segments resolve and round-trip exactly", () => {
+  const path = `${Array.from({ length: 100 }, () => "a").join(".")}.value`;
+  let body = { value: "kept" };
+  for (let index = 0; index < 100; index += 1) body = { a: body };
+  assert.deepEqual(resolveResponsePath(body, path), { found: true, value: "kept" });
+  assert.deepEqual(resolveResponsePath(body, `${path}.missing`), {
+    found: false,
+    value: undefined,
+  });
+
+  const schema = responseParamsToSchema([
+    {
+      id: "deep",
+      name: path,
+      location: "body",
+      type: "string",
+      required: true,
+      example: "kept",
+      description: "",
+    },
+  ]);
+  let node = schema;
+  for (const key of path.split(".")) {
+    assert.equal(node.type, "object");
+    assert.ok(node.properties[key], `missing schema segment ${key}`);
+    node = node.properties[key];
+  }
+  assert.equal(node.type, "string");
+  assert.ok(schemaToResponseParams(schema).some((row) => row.name === path));
+});
+
+test("response parameter schema generation never mutates Object.prototype", () => {
+  const before = Object.getOwnPropertyNames(Object.prototype).sort();
+  const schema = responseParamsToSchema([
+    {
+      id: "nested-proto",
+      name: "__proto__.token",
+      location: "body",
+      type: "string",
+      required: true,
+      example: "kept",
+      description: "普通字段",
+    },
+  ]);
+
+  assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), before);
+  assert.equal(Object.hasOwn(schema.properties, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(schema.properties), Object.prototype);
+  const nested = Object.getOwnPropertyDescriptor(schema.properties, "__proto__").value;
+  assert.equal(Object.hasOwn(nested.properties, "token"), true);
+  assert.equal(nested.properties.token.type, "string");
+});

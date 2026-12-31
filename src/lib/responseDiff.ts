@@ -152,6 +152,52 @@ function scalar(value: unknown): string {
   return JSON.stringify(value) ?? String(value);
 }
 
+interface FlattenResult {
+  values: Map<string, string>;
+  truncated: boolean;
+}
+
+function flattenJsonBounded(
+  value: unknown,
+  prefix = "$",
+  out: Map<string, string> = new Map(),
+  depth = 0,
+  result: FlattenResult = { values: out, truncated: false },
+): FlattenResult {
+  if (depth > 40) {
+    result.truncated = true;
+    return result;
+  }
+  if (out.size >= MAX_PATHS) {
+    result.truncated = true;
+    return result;
+  }
+  if (value === null || typeof value !== "object") {
+    out.set(prefix, scalar(value));
+    return result;
+  }
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(value)) {
+    if (value.length === 0) out.set(prefix, "[]");
+    let index = 0;
+    for (; index < value.length && out.size < MAX_PATHS; index += 1) {
+      flattenJsonBounded(value[index], `${prefix}[${index}]`, out, depth + 1, result);
+    }
+    if (index < value.length) result.truncated = true;
+    return result;
+  }
+  // Object.keys avoids the [key, value] tuple array created by Object.entries.
+  const keys = Object.keys(record);
+  if (keys.length === 0) out.set(prefix, "{}");
+  let index = 0;
+  for (; index < keys.length && out.size < MAX_PATHS; index += 1) {
+    const key = keys[index];
+    flattenJsonBounded(record[key], `${prefix}.${key}`, out, depth + 1, result);
+  }
+  if (index < keys.length) result.truncated = true;
+  return result;
+}
+
 /** Flatten a JSON value to path → scalar pairs. */
 export function flattenJson(
   value: unknown,
@@ -159,27 +205,7 @@ export function flattenJson(
   out: Map<string, string> = new Map(),
   depth = 0,
 ): Map<string, string> {
-  if (out.size >= MAX_PATHS || depth > 40) return out;
-  if (value === null || typeof value !== "object") {
-    out.set(prefix, scalar(value));
-    return out;
-  }
-  const record = value as Record<string, unknown>;
-  if (Array.isArray(value)) {
-    if (value.length === 0) out.set(prefix, "[]");
-    for (let i = 0; i < value.length && out.size < MAX_PATHS; i += 1) {
-      flattenJson(value[i], `${prefix}[${i}]`, out, depth + 1);
-    }
-    return out;
-  }
-  // Object.keys avoids the [key, value] tuple array created by Object.entries.
-  const keys = Object.keys(record);
-  if (keys.length === 0) out.set(prefix, "{}");
-  for (const key of keys) {
-    if (out.size >= MAX_PATHS) break;
-    flattenJson(record[key], `${prefix}.${key}`, out, depth + 1);
-  }
-  return out;
+  return flattenJsonBounded(value, prefix, out, depth).values;
 }
 
 function hasSameKeyOrder(a: Map<string, string>, b: Map<string, string>): boolean {
@@ -196,9 +222,11 @@ function hasSameKeyOrder(a: Map<string, string>, b: Map<string, string>): boolea
 
 /** Structural JSON diff: added / removed / changed paths. */
 export function diffJson(before: unknown, after: unknown): { fields: JsonDiffEntry[]; truncated: boolean } {
-  const a = flattenJson(before);
-  const b = flattenJson(after);
-  const capped = a.size >= MAX_PATHS || b.size >= MAX_PATHS;
+  const left = flattenJsonBounded(before);
+  const right = flattenJsonBounded(after);
+  const a = left.values;
+  const b = right.values;
+  const capped = left.truncated || right.truncated;
 
   // Captured responses normally keep the same key order, so only changed
   // leaves need sorting instead of the whole flattened path union.

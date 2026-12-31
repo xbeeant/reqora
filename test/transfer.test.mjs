@@ -342,6 +342,15 @@ test("YAML rejects unterminated quoted scalars", () => {
   assert.throws(() => parseMinimalYaml("a: 'unterminated\n"), /引号未闭合/);
 });
 
+test("YAML quoted scalars accept legal trailing comments without stripping hash content", () => {
+  assert.deepEqual(
+    parseMinimalYaml(
+      'double: "value # kept" # trailing\nsingle: \'value # kept\' # trailing\nnext: 1\n',
+    ),
+    { double: "value # kept", single: "value # kept", next: 1 },
+  );
+});
+
 test("YAML 折叠块保留段落换行，流式字符串转义和尾逗号正确往返", () => {
   assert.deepEqual(
     parseMinimalYaml(

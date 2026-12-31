@@ -114,6 +114,25 @@ test("diffJson falls back to path union when key order changes", () => {
   assert.equal(truncated, false);
 });
 
+test("diffJson marks a comparison truncated when depth or path limits hide data", () => {
+  let before = { value: 1 };
+  let after = { value: 2 };
+  for (let index = 0; index < 45; index += 1) {
+    before = { nested: before };
+    after = { nested: after };
+  }
+  const deep = diffJson(before, after);
+  assert.deepEqual(deep.fields, []);
+  assert.equal(deep.truncated, true);
+
+  const wideBefore = Object.fromEntries(
+    Array.from({ length: 2100 }, (_, index) => [`k${index}`, index]),
+  );
+  const wideAfter = { ...wideBefore, k0: -1 };
+  const wide = diffJson(wideBefore, wideAfter);
+  assert.equal(wide.truncated, true);
+});
+
 test("compareResponses uses JSON structure mode and reports deltas", () => {
   const before = response({ body: '{"a":1,"b":[1,2]}', status: 200, timeMs: 100, size: 10 });
   const after = response({

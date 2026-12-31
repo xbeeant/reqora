@@ -142,3 +142,15 @@ test("recursive descent keeps pre-order and caps candidates before downstream st
   assert.equal(result.matches[0].path, "$.items[0].item.name");
   assert.equal(result.matches[1999].path, "$.items[1999].item.name");
 });
+
+test("recursive descent only skips an over-deep branch and still searches later siblings", () => {
+  const deep = {};
+  let cursor = deep;
+  for (let index = 0; index < 70; index += 1) {
+    cursor.next = {};
+    cursor = cursor.next;
+  }
+  cursor.target = "deep";
+  const result = queryJsonPath({ deep, later: { target: "found" } }, "$..target");
+  assert.deepEqual(result.matches.map((match) => match.value), ["deep", "found"]);
+});

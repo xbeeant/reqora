@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { normalizeSnapshot } from "../src/lib/defaults.ts";
+
+test("normalizeSnapshot replaces wrong container types with empty collections", () => {
+  const snapshot = normalizeSnapshot({
+    version: 1,
+    collections: { broken: true },
+    environments: "broken",
+    history: 42,
+    cases: null,
+    scenarios: { steps: [] },
+    trash: "broken",
+    mcpServers: false,
+    dataModels: {},
+    suites: "broken",
+    scriptLibrary: {},
+    codeTemplates: null,
+    dbConnections: "broken",
+  });
+
+  for (const key of [
+    "collections",
+    "environments",
+    "history",
+    "cases",
+    "scenarios",
+    "trash",
+    "mcpServers",
+    "dataModels",
+    "suites",
+    "scriptLibrary",
+    "codeTemplates",
+    "dbConnections",
+  ]) {
+    assert.ok(Array.isArray(snapshot[key]), `${key} must be normalized to an array`);
+  }
+});
+
+test("normalizeSnapshot drops corrupt records instead of crashing on their fields", () => {
+  const snapshot = normalizeSnapshot({
+    version: 1,
+    collections: [
+      null,
+      { id: "c1", name: "ok", items: [null, { id: "r1", name: "保留", method: "GET", url: "/ok" }] },
+      "bad",
+    ],
+    environments: [null, { id: "e1", name: "env", variables: "bad", headers: {} }],
+    history: [null, { id: "h1", at: 1, request: null }],
+    cases: [null, { id: "case1", name: "bad row", group: "其他", request: null }],
+    scenarios: [
+      null,
+      {
+        id: "s1",
+        name: "scenario",
+        steps: [null, { id: "step1", name: "step" }],
+      },
+    ],
+    trash: [null, { id: "bad-trash", payload: "bad" }],
+    mcpServers: [null, { name: "mcp" }],
+    dataModels: [null, { id: "dm1" }],
+    suites: [null, { id: "suite1", items: { not: "an array" } }],
+    scriptLibrary: [null, { id: "snippet1" }],
+    codeTemplates: [null, { id: "template1" }],
+    dbConnections: [null, { id: "db1", name: "db", url: "postgres://local" }],
+  });
+
+  assert.deepEqual(snapshot.collections.map((item) => item.id), ["c1"]);
+  assert.deepEqual(snapshot.collections[0].items.map((item) => item.id), ["r1"]);
+  assert.deepEqual(snapshot.environments.map((item) => item.id), ["e1"]);
+  assert.deepEqual(snapshot.environments[0].variables, []);
+  assert.deepEqual(snapshot.environments[0].headers, []);
+  assert.deepEqual(snapshot.history.map((item) => item.id), ["h1"]);
+  assert.equal(snapshot.history[0].request.method, "GET");
+  assert.deepEqual(snapshot.cases.map((item) => item.id), ["case1"]);
+  assert.equal(snapshot.cases[0].request.method, "GET");
+  assert.deepEqual(snapshot.scenarios.map((item) => item.id), ["s1"]);
+  assert.deepEqual(snapshot.scenarios[0].steps.map((item) => item.id), ["step1"]);
+  assert.deepEqual(snapshot.trash, []);
+  assert.deepEqual(snapshot.mcpServers.map((item) => item.name), ["mcp"]);
+  assert.deepEqual(snapshot.dataModels.map((item) => item.id), ["dm1"]);
+  assert.deepEqual(snapshot.suites.map((item) => item.id), ["suite1"]);
+  assert.deepEqual(snapshot.suites[0].items, []);
+  assert.deepEqual(snapshot.scriptLibrary.map((item) => item.id), ["snippet1"]);
+  assert.deepEqual(snapshot.codeTemplates.map((item) => item.id), ["template1"]);
+  assert.deepEqual(snapshot.dbConnections.map((item) => item.id), ["db1"]);
+});
+
+test("normalizeSnapshot treats a non-object root as an empty workspace", () => {
+  for (const corrupt of [null, [], "bad", 7]) {
+    const snapshot = normalizeSnapshot(corrupt);
+    assert.deepEqual(snapshot.collections, []);
+    assert.deepEqual(snapshot.environments, []);
+    assert.deepEqual(snapshot.settings.sseMerge !== undefined, true);
+  }
+});

@@ -1,4 +1,5 @@
 import type {
+  ScenarioDbExtract,
   ScenarioDbAssert,
   ApiCase,
   CaseGroup,
@@ -31,6 +32,7 @@ import type {
 import { DEFAULT_MERGE_CONFIG } from "./sse.ts";
 import { normalizeRevisions } from "./revisions.ts";
 import { uid } from "./id.ts";
+import { setOwn } from "./ownProperties.ts";
 import { builtinCodeTemplates } from "./codeTemplate.ts";
 import { builtinDocPages, normalizeDocPages } from "./docPages.ts";
 import {
@@ -221,13 +223,13 @@ function normalizeScenarioStep(raw: ScenarioStep): ScenarioStep {
               mode: raw.source.db?.mode === "execute" ? "execute" : "query",
               maxRows:
                 typeof raw.source.db?.maxRows === "number" ? raw.source.db.maxRows : undefined,
-              extracts: (raw.source.db?.extracts ?? []).map((extract: { id?: string; varName?: string; column?: string; row?: number }) => ({
+              extracts: recordArray<ScenarioDbExtract>(raw.source.db?.extracts).map((extract) => ({
                 id: extract.id || uid(),
                 varName: typeof extract.varName === "string" ? extract.varName : "",
                 column: typeof extract.column === "string" ? extract.column : "",
                 row: typeof extract.row === "number" ? extract.row : 0,
               })),
-              asserts: (raw.source.db?.asserts ?? []).map((assertion: { id?: string; target?: string; row?: number; column?: string; op?: string; value?: string }) => ({
+              asserts: recordArray<ScenarioDbAssert>(raw.source.db?.asserts).map((assertion) => ({
                 id: assertion.id || uid(),
                 target: (assertion.target === "cell"
                   ? "cell"
@@ -283,7 +285,7 @@ function normalizeScenarioStep(raw: ScenarioStep): ScenarioStep {
     name: typeof raw.name === "string" ? raw.name : "步骤",
     enabled: raw.enabled !== false,
     source,
-    extracts: (raw.extracts ?? []).map((extract) => ({
+    extracts: recordArray<ScenarioStep["extracts"][number]>(raw.extracts).map((extract) => ({
       ...extract,
       id: extract.id || uid(),
       varName: typeof extract.varName === "string" ? extract.varName : "",
@@ -314,7 +316,7 @@ export function normalizeScenario(raw: TestScenario): TestScenario {
     ...raw,
     name: typeof raw.name === "string" ? raw.name : "未命名场景",
     description: typeof raw.description === "string" ? raw.description : "",
-    steps: (raw.steps ?? []).map(normalizeScenarioStep),
+    steps: recordArray<ScenarioStep>(raw.steps).map(normalizeScenarioStep),
     dataSet: dataSet && dataSet.columns.length > 0 ? dataSet : undefined,
     createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : 0,
@@ -435,73 +437,95 @@ export function normalizeTrashEntry(raw: unknown): TrashEntry | null {
   };
 }
 
+function recordArray<T extends object>(value: unknown): T[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is T => asObject(entry) !== null);
+}
+
+function stringRecord(value: unknown): Record<string, string> {
+  const source = asObject(value);
+  if (!source) return {};
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(source)) {
+    if (typeof entry === "string") setOwn(out, key, entry);
+  }
+  return out;
+}
+
 export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
   const base = emptySnapshot();
+  const source = (asObject(raw as unknown) ?? {}) as Partial<WorkspaceSnapshot>;
+  const settings = asObject(source.settings) as Partial<WorkspaceSnapshot["settings"]> | null;
+  const sseMerge = asObject(settings?.sseMerge);
   return {
     ...base,
-    ...raw,
-    collections: (raw.collections ?? []).map((collection) => ({
+    ...source,
+    collections: recordArray<WorkspaceSnapshot["collections"][number]>(source.collections).map((collection) => ({
       ...collection,
       auth: normalizeCollectionAuth(collection.auth),
-      items: (collection.items ?? []).map((item) => normalizeRequest(item)),
+      items: recordArray<RequestDraft>(collection.items).map((item) => normalizeRequest(item)),
     })),
-    environments: (raw.environments ?? []).map((environment: Environment) => ({
+    environments: recordArray<Environment>(source.environments).map((environment) => ({
       ...environment,
       variables: Array.isArray(environment.variables) ? environment.variables : [],
       // 旧快照没有全局 Header 字段，补空数组避免 UI / 合并逻辑读到 undefined。
       headers: Array.isArray(environment.headers) ? environment.headers : [],
     })),
-    history: (raw.history ?? []).map((entry) => ({
+    history: recordArray<WorkspaceSnapshot["history"][number]>(source.history).map((entry) => ({
       ...entry,
       request: normalizeRequest(entry.request),
     })),
-    cases: (raw.cases ?? []).map(normalizeCase),
-    scenarios: (raw.scenarios ?? []).map(normalizeScenario),
-    trash: (raw.trash ?? [])
+    cases: recordArray<ApiCase>(source.cases).map(normalizeCase),
+    scenarios: recordArray<TestScenario>(source.scenarios).map(normalizeScenario),
+    trash: (Array.isArray(source.trash) ? source.trash : [])
       .map((entry) => normalizeTrashEntry(entry))
       .filter((entry): entry is TrashEntry => entry !== null),
-    mcpServers: (raw.mcpServers ?? []).map((server) => ({
+    mcpServers: recordArray<McpServerConfig>(source.mcpServers).map((server) => ({
       ...server,
       args: Array.isArray(server.args) ? server.args : [],
-      env: server.env ?? {},
-      headers: server.headers ?? {},
+      env: stringRecord(server.env),
+      headers: stringRecord(server.headers),
     })),
-    dataModels: (raw.dataModels ?? []).map((model) => ({
+    dataModels: recordArray<DataModel>(source.dataModels).map((model) => ({
       ...model,
       name: typeof model.name === "string" ? model.name : "未命名模型",
       description: typeof model.description === "string" ? model.description : "",
       schemaText: typeof model.schemaText === "string" ? model.schemaText : "",
       updatedAt: typeof model.updatedAt === "number" ? model.updatedAt : 0,
     })),
-    suites: (raw.suites ?? []).map((suite) => ({      ...suite,
-      name: typeof suite.name === "string" ? suite.name : "未命名套件",
-      description: typeof suite.description === "string" ? suite.description : "",
-      items: (suite.items ?? [])
-        .filter(
-          (item: { kind?: unknown; refId?: unknown }) =>
-            (item?.kind === "case" || item?.kind === "scenario") && typeof item.refId === "string",
-        )
-        .map((item: { id?: string; kind: "case" | "scenario"; refId: string }) => ({
-          id: item.id || uid(),
-          kind: item.kind,
-          refId: item.refId,
-        })),
-      createdAt: typeof suite.createdAt === "number" ? suite.createdAt : 0,
-      updatedAt: typeof suite.updatedAt === "number" ? suite.updatedAt : 0,
-      lastRun:
-        suite.lastRun && typeof suite.lastRun.at === "number" && Array.isArray(suite.lastRun.items)
-          ? suite.lastRun
-          : undefined,
-    })),
-    revisions: normalizeRevisions(raw.revisions),
-    scriptLibrary: (raw.scriptLibrary ?? []).map((snippet) => ({
+    suites: recordArray<TestSuite>(source.suites).map((suite) => {
+      const lastRun = asObject(suite.lastRun);
+      return {
+        ...suite,
+        name: typeof suite.name === "string" ? suite.name : "未命名套件",
+        description: typeof suite.description === "string" ? suite.description : "",
+        items: (Array.isArray(suite.items) ? suite.items : [])
+          .filter(
+            (item: { kind?: unknown; refId?: unknown }) =>
+              (item?.kind === "case" || item?.kind === "scenario") && typeof item.refId === "string",
+          )
+          .map((item: { id?: string; kind: "case" | "scenario"; refId: string }) => ({
+            id: item.id || uid(),
+            kind: item.kind,
+            refId: item.refId,
+          })),
+        createdAt: typeof suite.createdAt === "number" ? suite.createdAt : 0,
+        updatedAt: typeof suite.updatedAt === "number" ? suite.updatedAt : 0,
+        lastRun:
+          lastRun && typeof lastRun.at === "number" && Array.isArray(lastRun.items)
+            ? suite.lastRun
+            : undefined,
+      };
+    }),
+    revisions: normalizeRevisions(source.revisions),
+    scriptLibrary: recordArray<ScriptSnippet>(source.scriptLibrary).map((snippet) => ({
       ...snippet,
       name: typeof snippet.name === "string" ? snippet.name : "未命名片段",
       description: typeof snippet.description === "string" ? snippet.description : "",
       code: typeof snippet.code === "string" ? snippet.code : "",
     })),
-    codeTemplates: (raw.codeTemplates ?? [])
-      .filter((item: CodeTemplate) => !!item && typeof item.id === "string")
+    codeTemplates: recordArray<CodeTemplate>(source.codeTemplates)
+      .filter((item: CodeTemplate) => typeof item.id === "string")
       .map((item: CodeTemplate) => ({
         ...item,
         name: typeof item.name === "string" ? item.name : "未命名模板",
@@ -510,13 +534,13 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
         language: typeof item.language === "string" ? item.language : "",
       })),
     // 旧快照没有公共章节；归一化后 UI 与导出都不必处理 undefined。
-    docPages: normalizeDocPages(raw.docPages),
-    dbConnections: (raw.dbConnections ?? [])
+    docPages: normalizeDocPages(source.docPages),
+    dbConnections: recordArray<NamedDbConnection>(source.dbConnections)
       .filter(
         (item: { id?: unknown; name?: unknown; url?: unknown }) =>
-          typeof item?.id === "string" &&
-          typeof item?.name === "string" &&
-          typeof item?.url === "string",
+          typeof item.id === "string" &&
+          typeof item.name === "string" &&
+          typeof item.url === "string",
       )
       .map((item: { id: string; name: string; url: string; description?: unknown }) => ({
         id: item.id,
@@ -524,19 +548,19 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
         url: item.url,
         description: typeof item.description === "string" ? item.description : "",
       })),
-    tombstones: normalizeTombstones(raw.tombstones),
+    tombstones: normalizeTombstones(source.tombstones),
     settings: {
       ...base.settings,
-      ...(raw.settings ?? {}),
-      sseMerge: { ...DEFAULT_MERGE_CONFIG, ...(raw.settings?.sseMerge ?? {}) },
+      ...(settings ?? {}),
+      sseMerge: { ...DEFAULT_MERGE_CONFIG, ...(sseMerge ?? {}) },
       globalPreScript:
-        typeof raw.settings?.globalPreScript === "string" ? raw.settings.globalPreScript : "",
+        typeof settings?.globalPreScript === "string" ? settings.globalPreScript : "",
       globalPostScript:
-        typeof raw.settings?.globalPostScript === "string" ? raw.settings.globalPostScript : "",
+        typeof settings?.globalPostScript === "string" ? settings.globalPostScript : "",
       proxyUrl:
-        typeof raw.settings?.proxyUrl === "string" ? raw.settings.proxyUrl : "",
+        typeof settings?.proxyUrl === "string" ? settings.proxyUrl : "",
     },
-    theme: raw.theme === "dark" ? "dark" : "light",
+    theme: source.theme === "dark" ? "dark" : "light",
   };
 }
 

@@ -59,6 +59,23 @@ fn workspace_limit_can_be_raised_at_runtime() {
 }
 
 #[test]
+fn open_db_waits_for_a_concurrent_rollback_writer() {
+    let directory = TestDir::new("reqora-storage-open-race");
+    let writer = Connection::open(directory.join(DB_FILE)).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let opener_dir = directory.to_path_buf();
+    let opener = std::thread::spawn(move || open_db(&opener_dir));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+
+    if let Err(error) = opener.join().unwrap() {
+        panic!("concurrent open failed: {error}");
+    }
+}
+
+#[test]
 fn size_cap_failure_names_the_cap_instead_of_blaming_permissions() {
     let directory = TestDir::new("reqora-storage-cap");
     let store = test_store(&directory);

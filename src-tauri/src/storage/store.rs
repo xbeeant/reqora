@@ -7,6 +7,7 @@ use serde_json::{Map, json};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 pub(crate) fn strip_request_runtime_cache(item: &mut serde_json::Map<String, Value>) {
     if let Some(Value::Object(request)) = item.get_mut("request") {
@@ -94,12 +95,37 @@ pub(crate) fn open_db(dir: &Path) -> Result<Connection, AppError> {
         .map_err(|error| AppError::Storage(format!("创建项目数据目录失败: {error}")))?;
     let conn = Connection::open(dir.join(DB_FILE))
         .map_err(|error| AppError::Storage(format!("打开工作区数据库失败: {error}")))?;
-    conn.pragma_update(None, "journal_mode", "WAL")
-        .map_err(|error| AppError::Storage(format!("设置 WAL 失败: {error}")))?;
     conn.pragma_update(None, "busy_timeout", 5_000)
         .map_err(|error| AppError::Storage(format!("设置 busy_timeout 失败: {error}")))?;
+    enable_wal(&conn, "设置 WAL 失败")?;
     ensure_schema(&conn)?;
     Ok(conn)
+}
+
+pub(crate) fn enable_wal(conn: &Connection, context: &str) -> Result<(), AppError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(error) if is_sqlite_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                return Err(AppError::Storage(format!("{context}: {error}")));
+            }
+        }
+    }
+}
+
+fn is_sqlite_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
 }
 
 pub(crate) fn row_updated_at(value: Option<&Value>) -> i64 {
