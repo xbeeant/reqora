@@ -85,7 +85,13 @@ const retryConflicts = async <T>(run: () => Promise<T>, attempts = 3): Promise<T
 };
 
 export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
-  const { set, get, cloudView, cloudConflictsView, persistFull } = ctx;
+  const { set, get, cloudView, cloudConflictsView, persistFull, runtime } = ctx;
+
+  /** Snapshot fence for async work bound to the project that was active at start. */
+  const currentProjectFence = () => {
+    const epoch = runtime?.workspaceEpoch;
+    return () => runtime?.workspaceEpoch === epoch;
+  };
 
   /** 把裁决结果（完整行 / null=删除）写回本地快照并落盘。 */
   const replaceLocalRow = (domain: string, id: string, nextRow: AnyRow | null): void => {
@@ -148,11 +154,15 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
     id: string,
     record: SyncConflictRecord | null,
   ): Promise<void> => {
+    const isCurrent = currentProjectFence();
     const remaining = (record?.entries ?? []).filter(
       (item) => !(item.domain === domain && item.id === id),
     );
     await saveSyncConflicts(localProjectId, targetId, remaining);
-    set({ cloudBusy: false, ...(await cloudConflictsView()) });
+    if (!isCurrent()) return;
+    const conflictsView = await cloudConflictsView();
+    if (!isCurrent()) return;
+    set({ cloudBusy: false, ...conflictsView });
     await get().cloudImport();
   };
 
@@ -222,6 +232,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
       }
       const downloadOnly = options?.downloadOnly === true;
       set({ cloudBusy: true, cloudError: null, cloudNotice: null });
+      const isCurrent = currentProjectFence();
       const localProjectId = get().projectsState?.activeProjectId ?? "default";
       const localProjectName =
         get().projectsState?.projects.find((project) => project.active)?.name ?? t("store.cloud.defaultProject");
@@ -230,6 +241,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         // 选择框（绑定已有空间或新建），绝不静默自动创建或随便挑一个可写
         // 空间——那会把数据同步进用户从未选过的项目。
         const target = await ensureCloudProject(localProjectId);
+        if (!isCurrent()) return;
         if (!target) {
           set({
             cloudBusy: false,
@@ -249,6 +261,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         // 不支持则原样回退下面的 v1 三方合并链路。两者绝不混用同一个空间，
         // 避免出现两个真相源（正是这次要根除的缺陷）。
         if (await runCrdtCloudImport(ctx, target, localProjectId, downloadOnly)) return;
+        if (!isCurrent()) return;
 
         // 仅下载：本地没有可共享实体且绑定到不同（或首个）协作空间时，
         // 整集拉取云端行落到本地，绝不 POST 上传，也不让旧空间的删除墓碑
@@ -257,6 +270,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           const remote = await cloudGetRows(target.id);
           // 大字段引用先水合，引用绝不能原样进快照/基线。
           await hydrateBlobRows(remote, (hash) => cloudGetObject(target.id, hash));
+          if (!isCurrent()) return;
           const rowsWithoutMeta: WorkspaceRowsPayload = { ...remote };
           delete (rowsWithoutMeta as { meta?: unknown }).meta;
           const merged = rowsToSnapshot(rowsWithoutMeta, get().snapshot);
@@ -267,6 +281,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           // 旧冲突记录随旧绑定一并作废。
           await saveSyncBaseline(localProjectId, target.id, rowsWithoutMeta, remote.version);
           await clearSyncConflicts(localProjectId);
+          if (!isCurrent()) return;
           set({ cloudConflicts: [], cloudConflictRecord: null });
           const downloaded = (
             [
@@ -292,6 +307,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
             projectName: target.name,
             localProjectId,
           });
+          if (!isCurrent()) return;
           set({
             cloudBusy: false,
             cloudJustBound: null,
@@ -334,6 +350,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         // 大字段引用必须在合并前水合：本地/基线持有真实数据，引用 vs 真实
         // 会被误判成「云端改了」。任一对象缺失即整体失败重试，绝不落库。
         await hydrateBlobRows(delta, (hash) => cloudGetObject(target.id, hash));
+        if (!isCurrent()) return;
         // full=true（墓碑回收水位后的退化全量）时整体替换而非叠加基线。
         const remote = overlayRows(baselineRows, delta, delta.full === true);
         const outcome = threeWayMerge(redactedRows, remote, baselineRows, { skipIds });
@@ -441,6 +458,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         // 最终合并输入；本地在此期间的新编辑也经 freshLocalRows 进入下一轮。
         const delta2 = await retryConflicts(() => cloudGetRowsSince(target.id, cursor));
         await hydrateBlobRows(delta2, (hash) => cloudGetObject(target.id, hash));
+        if (!isCurrent()) return;
         const remoteView2 = overlayRows(baselineRows, delta2, delta2.full === true);
         const freshLocalRows = snapshotToRows(get().snapshot);
         const freshRedactedRows = snapshotToRows(
@@ -492,6 +510,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           ),
         ];
         await saveSyncConflicts(localProjectId, target.id, mergedConflicts);
+        if (!isCurrent()) return;
 
         setCloudImportResult({
           at: Date.now(),
@@ -521,6 +540,8 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           ? t("store.cloud.conflictHint", { count: mergedConflicts.length })
           : "";
         const chunkHint = chunks.length > 1 ? t("store.cloud.chunkHint", { count: chunks.length }) : "";
+        const conflictsView = await cloudConflictsView();
+        if (!isCurrent()) return;
         set({
           cloudBusy: false,
           cloudJustBound: null,
@@ -536,9 +557,10 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
             conflicts: conflictHint,
           }),
           ...cloudView(),
-          ...(await cloudConflictsView()),
+          ...conflictsView,
         });
       } catch (error) {
+        if (!isCurrent()) return;
         const text =
           error instanceof CloudError && error.code === 1009
             ? t("store.cloud.syncConflictRetry")
@@ -587,6 +609,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
     },
 
     cloudBindSpace: async (spaceId) => {
+      const isCurrent = currentProjectFence();
       const localProjectId = get().projectsState?.activeProjectId ?? "default";
       const space = (get().cloudSpaces ?? []).find((item) => item.id === spaceId);
       if (!space) {
@@ -613,6 +636,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         get().projectsState?.projects.find((project) => project.active)?.name ?? "";
       if (localEmpty && localProjectName !== space.name) {
         await get().renameProject(localProjectId, space.name);
+        if (!isCurrent()) return;
       }
       setCloudProjectFor(localProjectId, {
         id: space.id,
@@ -624,8 +648,10 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         await clearSyncBaseline(localProjectId);
         await clearSyncConflicts(localProjectId);
         clearCrdtState(localProjectId);
+        if (!isCurrent()) return;
         set({ cloudConflicts: [], cloudConflictRecord: null });
       }
+      if (!isCurrent()) return;
       set({ cloudPickerOpen: false, cloudPickerProject: null, cloudJustBound: "bound" });
       // 本地为空的首次绑定 / 换绑：只下载，绝不把空目录残留的墓碑推上新空间。
       const downloadOnly = localEmpty && (!current || current.id !== space.id);
@@ -633,6 +659,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
     },
 
     cloudCreateAndBindSpace: async (name, slug) => {
+      const isCurrent = currentProjectFence();
       const localProjectId = get().projectsState?.activeProjectId ?? "default";
       set({ cloudSpacesBusy: true, cloudSpacesError: null });
       try {
@@ -648,7 +675,9 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           get().projectsState?.projects.find((project) => project.active)?.name ?? "";
         if (localEmpty && localProjectName !== created.name) {
           await get().renameProject(localProjectId, created.name);
+          if (!isCurrent()) return;
         }
+        if (!isCurrent()) return;
         // 新建空间：旧空间残留的 CRDT 副本必须作废，否则会把旧 change 投过去。
         clearCrdtState(localProjectId);
         setCloudProjectFor(localProjectId, {
@@ -686,13 +715,16 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
 
     /** 裁决一条冲突：用本地（上传本地版本）或用云端（写回云端版本）。 */
     cloudResolveConflict: async (domain, id, useLocal) => {
+      const isCurrent = currentProjectFence();
       const localProjectId = get().projectsState?.activeProjectId ?? "default";
       const target = await ensureCloudProject(localProjectId);
+      if (!isCurrent()) return;
       if (!target) {
         set({ cloudError: t("store.cloud.notBoundResolve") });
         return;
       }
       const record = await loadSyncConflicts(localProjectId);
+      if (!isCurrent()) return;
       const entry =
         record && record.cloudProjectId === target.id
           ? record.entries.find((item) => item.domain === domain && item.id === id)
@@ -710,9 +742,11 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           localRow: crdtLocalRow as unknown as Record<string, unknown> | null,
         })
       ) {
+        if (!isCurrent()) return;
         await finishResolution(localProjectId, target.id, domain, id, record);
         return;
       }
+      if (!isCurrent()) return;
       set({ cloudBusy: true, cloudError: null, cloudNotice: null });
       try {
         if (useLocal) {
@@ -741,19 +775,22 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         }
         await finishResolution(localProjectId, target.id, domain, id, record);
       } catch (error) {
-        set({ cloudBusy: false, cloudError: messageOf(error) });
+        if (isCurrent()) set({ cloudBusy: false, cloudError: messageOf(error) });
       }
     },
 
     /** 字段级合并裁决：合成行作为一次新的本地编辑写回，随后走常规同步上传。 */
     cloudResolveConflictWithMerge: async (domain, id, mergedRow) => {
+      const isCurrent = currentProjectFence();
       const localProjectId = get().projectsState?.activeProjectId ?? "default";
       const target = await ensureCloudProject(localProjectId);
+      if (!isCurrent()) return;
       if (!target) {
         set({ cloudError: t("store.cloud.notBoundResolve") });
         return;
       }
       const record = await loadSyncConflicts(localProjectId);
+      if (!isCurrent()) return;
       const entry =
         record && record.cloudProjectId === target.id
           ? record.entries.find((item) => item.domain === domain && item.id === id)
@@ -768,9 +805,11 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           row: mergedRow as unknown as Record<string, unknown> | null,
         })
       ) {
+        if (!isCurrent()) return;
         await finishResolution(localProjectId, target.id, domain, id, record);
         return;
       }
+      if (!isCurrent()) return;
       set({ cloudBusy: true, cloudError: null, cloudNotice: null });
       try {
         if (mergedRow) {
@@ -793,7 +832,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         }
         await finishResolution(localProjectId, target.id, domain, id, record);
       } catch (error) {
-        set({ cloudBusy: false, cloudError: messageOf(error) });
+        if (isCurrent()) set({ cloudBusy: false, cloudError: messageOf(error) });
       }
     },
 

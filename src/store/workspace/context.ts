@@ -128,7 +128,13 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
       });
     }
     set({ ...cloudView(), cloudConflicts: [], cloudConflictRecord: null });
-    void cloudConflictsView().then((view) => set(view));
+    const originEpoch = runtime.workspaceEpoch;
+    void cloudConflictsView().then((view) => {
+      // The view is keyed by the active local project as it was when the read
+      // started; a switch/reload while it was pending must not paint the old
+      // project's conflicts onto the new workspace.
+      if (runtime.workspaceEpoch === originEpoch) set(view);
+    });
   };
 
   /** P0: the WebView holds the whole snapshot in memory. Every auto-save
@@ -252,6 +258,7 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
     if (get().workspaceConflict) return;
     if (runtime.saving) return;
     const expectedRev = get().workspaceRev;
+    const originEpoch = runtime.workspaceEpoch;
     // 捕获本次要发送的内容；保存成功后只清除这些条目，期间的新编辑保留。
     const sentRows = new Map(runtime.pendingRows);
     const sentHistory = new Map(runtime.pendingHistory);
@@ -294,6 +301,11 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
             { full, rows: rowCount },
           );
       saved = true;
+      // A project switch/reload can replace the whole workspace while the save
+      // was in flight. The IPC call above targeted the old project, so its
+      // completion must not advance the new project's revision baseline or
+      // clear its freshly queued edits.
+      if (runtime.workspaceEpoch !== originEpoch) return;
       if (full) {
         clearPending();
       } else {
@@ -322,6 +334,7 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
       // 一次成功的自动保存让更早的瞬时 toast 过期。
       if (get().saveError?.startsWith(t("store.save.autoFailedPrefix"))) set({ saveError: null });
     } catch (error: unknown) {
+      if (runtime.workspaceEpoch !== originEpoch) return;
       if (error instanceof ApiClientError && error.code === "WORKSPACE_CONFLICT") {
         // 保留 pending 队列，交给冲突条让用户选择。
         set({ workspaceConflict: messageOf(error), saveError: null });
@@ -332,7 +345,13 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
       runtime.saving = false;
       // 成功后若保存期间又有新编辑入队，立即续派（失败时等待下一次编辑触发，
       // 避免对持续报错的后端形成重试风暴）。
-      if (saved && !get().workspaceConflict && hasQueuedEdits() && !runtime.persistTimer) {
+      // 切换项目后旧保存的失败也应继续排空新项目的队列（只派发一次）。
+      if (
+        (saved || runtime.workspaceEpoch !== originEpoch) &&
+        !get().workspaceConflict &&
+        hasQueuedEdits() &&
+        !runtime.persistTimer
+      ) {
         runtime.persistTimer = setTimeout(() => {
           runtime.persistTimer = undefined;
           void flushPending();
@@ -372,9 +391,11 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
     if (checking) return;
     const state = get();
     if (state.isLoading || state.workspaceConflict || state.workspaceRev === null) return;
+    const originEpoch = runtime.workspaceEpoch;
     checking = true;
     try {
       const disk = await api.loadWorkspaceRev();
+      if (runtime.workspaceEpoch !== originEpoch) return;
       const decision = decideExternalChange(
         disk,
         state.workspaceRev,
@@ -397,6 +418,7 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
       let merged = false;
       try {
         const delta = await api.loadWorkspaceDelta(state.workspaceRev);
+        if (runtime.workspaceEpoch !== originEpoch) return;
         if (!delta.reset && Array.isArray(delta.entries)) {
           const advances = Number(delta.rev) > state.workspaceRev;
           if (advances && delta.entries.length > 0) {
@@ -423,6 +445,7 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
         api.loadWorkspace(),
         api.loadWorkspaceRev(),
       ]);
+      if (runtime.workspaceEpoch !== originEpoch) return;
       if (snapshotResult.status !== "fulfilled") return;
       // 读取期间用户可能又开始编辑；此时放弃这次自动刷新。
       if (hasPendingEdits()) return;

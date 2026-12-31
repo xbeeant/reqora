@@ -111,13 +111,17 @@ export async function runCrdtCloudImport(
   localProjectId: string,
   downloadOnly: boolean,
 ): Promise<boolean> {
-  const { get, set, persistFull, cloudView, cloudConflictsView } = ctx;
+  const { get, set, persistFull, cloudView, cloudConflictsView, runtime } = ctx;
+  const originEpoch = runtime?.workspaceEpoch;
+  const isCurrent = () => runtime?.workspaceEpoch === originEpoch;
   const transport = createCloudCrdtTransport(target.id);
   // 探测是唯一允许「静默回退」的地方：旧服务端没有这个路由。
   const probe = await transport.bootstrap();
   if (!probe) return false;
+  if (!isCurrent()) return true;
 
   const state = await loadState(localProjectId, target.id);
+  if (!isCurrent()) return true;
   // 仅下载：本地行集一律按空处理，绝不把旧空间的残留数据/墓碑推上新空间。
   // CRDT diff 对「doc 有而 desired 没有」保持远端权威，因此数据照样能拉下来。
   const desired = downloadOnly ? emptyRows() : redactedRows(get().snapshot);
@@ -128,6 +132,7 @@ export async function runCrdtCloudImport(
     transport,
   });
   if (!outcome.supported || !outcome.rows) return false;
+  if (!isCurrent()) return true;
 
   // 投影写回本地：先按本机行回填凭据，再用当前快照作 base 保留 history/trash
   // /settings 等本机域。墓碑只在服务端确认删除后清，未 ack 的删除留待重放。
@@ -145,6 +150,7 @@ export async function runCrdtCloudImport(
   } else {
     await clearSyncConflicts(localProjectId);
   }
+  if (!isCurrent()) return true;
 
   setCloudImportResult({
     at: Date.now(),
@@ -187,12 +193,14 @@ export async function runCrdtCloudImport(
         conflicts: conflictHint,
       });
 
+  const conflictsView = await cloudConflictsView();
+  if (!isCurrent()) return true;
   set({
     cloudBusy: false,
     cloudJustBound: null,
     cloudNotice: notice,
     ...cloudView(),
-    ...(await cloudConflictsView()),
+    ...conflictsView,
   });
   return true;
 }

@@ -16,6 +16,17 @@ import type { CoreSlice, LoadStage } from "../types.ts";
 
 export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
   const { set, get, runtime, hydrateCloud, flushBeforeSwitch, clearPending } = ctx;
+  /**
+   * Project switches / data-root changes swap the global store pointer and
+   * reload the workspace. Serialise them so rapid clicks cannot interleave
+   * their IPC calls and land on an older project than the one chosen last.
+   */
+  let switchTail: Promise<unknown> = Promise.resolve();
+  const serializeSwitch = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = switchTail.then(work, work);
+    switchTail = result.catch(() => undefined);
+    return result;
+  };
   const markStage = (stage: LoadStage) => {
     set((state) => ({
       loadStage: stage,
@@ -137,6 +148,8 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
     initialize: async () => {
       if (runtime.initializationStarted) return;
       runtime.initializationStarted = true;
+      const originEpoch = runtime.workspaceEpoch;
+      const isCurrent = () => runtime.workspaceEpoch === originEpoch;
       // 重载 / 项目切换会替换整份内存快照，旧的 delta 队列必须作废，
       // 否则陈旧行会写进新项目（flushBeforeSwitch 也依赖这里兜底）。
       clearPending();
@@ -147,6 +160,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       // The token pair is encrypted at rest, so this decryption must complete
       // first; no network request is made, an offline backend cannot block it.
       await initializeCloudConnection();
+      if (!isCurrent()) return;
       hydrateCloud();
       markStage("read");
       const [snapshotResult, runtimeResult, projectsResult, revResult] = await Promise.allSettled([
@@ -155,6 +169,9 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         api.listProjects(),
         api.loadWorkspaceRev(),
       ]);
+      // A newer reinitialize() superseded this load while it was in flight.
+      // Never let the older project's snapshot win over the newer one.
+      if (!isCurrent()) return;
       const projectsState =
         projectsResult.status === "fulfilled" ? projectsResult.value : null;
       // Make the active local project id available to hydrateCloud() before it
@@ -199,7 +216,9 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         snapshot = normalizeSnapshot(seedSnapshot());
         try {
           await api.saveWorkspace(snapshot);
+          if (!isCurrent()) return;
         } catch {
+          if (!isCurrent()) return;
           // First-run seeding is best effort; the user can still work in memory.
         }
       }
@@ -229,6 +248,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
 
       const firstCollection = snapshot.collections[0];
       const firstRequest = firstCollection?.items[0];
+      if (!isCurrent()) return;
       markStage("ready");
       set({
         snapshot,
@@ -243,6 +263,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         isLoading: false,
       });
       } catch (error) {
+        if (!isCurrent()) return;
         // A malformed row or a failed migration must never leave the WebView
         // behind an eternal "loading workspace" overlay. Surface the reason
         // and keep the app usable so the user can fix/delete the bad data.
@@ -269,6 +290,18 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       runtime.workspaceAbort = new AbortController();
       runtime.workspaceEpoch = (runtime.workspaceEpoch ?? 0) + 1;
       get().abortController?.abort();
+      // Protocol sessions belong to the previous project's requests: close
+      // them instead of letting old sockets keep painting frames into the
+      // newly loaded project (and reclaim the server-side connection).
+      if (typeof get().grpcStreamCancel === "function" && get().grpcStream) {
+        void get().grpcStreamCancel().catch(() => {});
+      }
+      for (const session of Object.values(get().wsSessions ?? {})) {
+        if (session?.sessionId) void api.wsClose(session.sessionId).catch(() => {});
+      }
+      for (const session of Object.values(get().mqttSessions ?? {})) {
+        if (session?.sessionId) void api.mqttDisconnect(session.sessionId).catch(() => {});
+      }
       if (runtime.persistTimer) {
         clearTimeout(runtime.persistTimer);
         runtime.persistTimer = undefined;
@@ -297,6 +330,14 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         benchmarkRunning: false,
         introspecting: false,
         consoleLogs: [],
+        wsSessions: {},
+        mqttSessions: {},
+        mqttBusy: false,
+        grpcStream: null,
+        grpcStreamBusy: false,
+        tcpRunning: false,
+        tcpResult: null,
+        tcpError: null,
         activeTab: null,
         tabs: [],
         unsavedDrafts: {},
@@ -306,6 +347,28 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         // that belongs to the newly selected local project.
         cloudError: null,
         cloudNotice: null,
+        cloudBusy: false,
+        cloudConflicts: [],
+        cloudConflictRecord: null,
+        cloudPickerOpen: false,
+        cloudPickerProject: null,
+        cloudSpaces: null,
+        cloudSpacesBusy: false,
+        cloudSpacesError: null,
+        cloudJustBound: null,
+        cloudPullOpen: false,
+        cloudLastImport: null,
+        cloudLastImportError: null,
+        gitSyncDir: "",
+        gitAutoPull: true,
+        gitBusy: false,
+        gitError: null,
+        gitNotice: null,
+        gitLastSyncAt: null,
+        gitConflicts: [],
+        gitResolutions: {},
+        gitStatus: null,
+        syncConverting: false,
         workspaceRev: null,
         workspaceConflict: null,
         saveError: null,
@@ -351,29 +414,32 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       }
     },
 
-    switchProject: async (id) => {
-      if (id === get().projectsState?.activeProjectId) return;
-      await flushBeforeSwitch();
-      set({ projectsState: await api.switchProject(id) });
-      await get().reinitialize();
-    },
+    switchProject: (id) =>
+      serializeSwitch(async () => {
+        if (id === get().projectsState?.activeProjectId) return;
+        await flushBeforeSwitch();
+        set({ projectsState: await api.switchProject(id) });
+        await get().reinitialize();
+      }),
 
-    createProject: async (name) => {
-      await flushBeforeSwitch();
-      set({ projectsState: await api.createProject(name) });
-      await get().reinitialize();
-    },
+    createProject: (name) =>
+      serializeSwitch(async () => {
+        await flushBeforeSwitch();
+        set({ projectsState: await api.createProject(name) });
+        await get().reinitialize();
+      }),
 
     renameProject: async (id, name) => {
       set({ projectsState: await api.renameProject(id, name) });
     },
 
-    setDataRoot: async (root) => {
-      await flushBeforeSwitch();
-      set({ projectsState: await api.setDataRoot(root) });
-      // 切换的是全局数据根目录：只换存储位置，保留弹窗上下文。
-      await get().reinitialize({ keepModals: true });
-    },
+    setDataRoot: (root) =>
+      serializeSwitch(async () => {
+        await flushBeforeSwitch();
+        set({ projectsState: await api.setDataRoot(root) });
+        // 切换的是全局数据根目录：只换存储位置，保留弹窗上下文。
+        await get().reinitialize({ keepModals: true });
+      }),
 
     setDraft: (patch) => {
       // Frozen centre tabs (an execution run or a saved revision) show a

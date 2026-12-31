@@ -122,18 +122,28 @@ function withGitTimeout<T>(
 }
 
 export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
-  const { set, get, persistFull } = ctx;
+  const { set, get, persistFull, runtime } = ctx;
 
   const projectId = (): string => get().projectsState?.activeProjectId ?? "default";
 
-  const loadConflicts = async (): Promise<GitSyncConflict[]> =>
-    asConflicts(await gitConflictStore.load(projectId()));
+  /** Snapshot fence for async work bound to the project that was active at start. */
+  const currentProjectFence = () => {
+    const epoch = runtime?.workspaceEpoch;
+    return () => runtime?.workspaceEpoch === epoch;
+  };
 
-  const saveConflicts = async (entries: GitSyncConflict[]): Promise<void> => {
-    await gitConflictStore.save(projectId(), {
+  const loadConflicts = async (id: string = projectId()): Promise<GitSyncConflict[]> =>
+    asConflicts(await gitConflictStore.load(id));
+
+  const saveConflicts = async (
+    id: string,
+    entries: GitSyncConflict[],
+    isCurrent: () => boolean = () => true,
+  ): Promise<void> => {
+    await gitConflictStore.save(id, {
       entries: entries as unknown as Record<string, unknown>[],
     });
-    set({ gitConflicts: entries });
+    if (isCurrent()) set({ gitConflicts: entries });
   };
 
   const refreshGitStatus = async (): Promise<void> => {
@@ -142,10 +152,12 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
       set({ gitStatus: null });
       return;
     }
+    const isCurrent = currentProjectFence();
     try {
-      set({ gitStatus: await withGitTimeout(api.gitSyncStatus(dir), "status") });
+      const status = await withGitTimeout(api.gitSyncStatus(dir), "status");
+      if (isCurrent()) set({ gitStatus: status });
     } catch {
-      set({ gitStatus: null });
+      if (isCurrent()) set({ gitStatus: null });
     }
   };
 
@@ -187,21 +199,27 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
     syncConverting: false,
 
     refreshSyncMode: async () => {
+      const isCurrent = currentProjectFence();
+      const id = projectId();
       const modes = await getSyncModes();
-      const cfg: SyncModeConfig = modes[projectId()] ?? DEFAULT_SYNC_MODE;
+      if (!isCurrent()) return;
+      const cfg: SyncModeConfig = modes[id] ?? DEFAULT_SYNC_MODE;
       set({
         syncMode: cfg.mode,
         gitSyncDir: cfg.gitDir ?? "",
         gitAutoPull: cfg.gitAutoPull ?? true,
       });
-      const conflicts = await loadConflicts();
+      const conflicts = await loadConflicts(id);
+      if (!isCurrent()) return;
       set({ gitConflicts: conflicts });
       if (cfg.mode === "git" && cfg.gitDir) void refreshGitStatus();
     },
 
     setSyncMode: async (mode: SyncMode) => {
       if (get().syncConverting) return;
+      const isCurrent = currentProjectFence();
       await setSyncModeFor(projectId(), { mode });
+      if (!isCurrent()) return;
       set({
         syncMode: mode,
         gitError: null,
@@ -213,9 +231,13 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
     setGitSyncDir: async (dir: string) => {
       const next = dir.trim();
       if (get().gitSyncDir === next) return;
+      const isCurrent = currentProjectFence();
+      const id = projectId();
       // 换目录后旧基线（上一个仓库的文件内容）不再是共同祖先，必须作废。
-      await gitSyncStateStore.remove(projectId());
-      await setSyncModeFor(projectId(), { gitDir: next });
+      await gitSyncStateStore.remove(id);
+      if (!isCurrent()) return;
+      await setSyncModeFor(id, { gitDir: next });
+      if (!isCurrent()) return;
       set({
         gitSyncDir: next,
         gitConflicts: [],
@@ -232,7 +254,9 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
     },
 
     setGitAutoPull: async (value: boolean) => {
+      const isCurrent = currentProjectFence();
       await setSyncModeFor(projectId(), { gitAutoPull: value });
+      if (!isCurrent()) return;
       set({ gitAutoPull: value });
     },
 
@@ -261,6 +285,8 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
         set({ gitError: t("sync.error.dirRequired") });
         return;
       }
+      const isCurrent = currentProjectFence();
+      const id = projectId();
       set({ gitBusy: true, gitError: null, gitNotice: null });
       const timeoutMs = options.timeoutMs ?? GIT_IPC_TIMEOUT_MS;
       try {
@@ -280,6 +306,7 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
               timeoutMs,
             });
           }
+          if (!isCurrent()) return;
         }
 
         const files = await withGitTimeout(
@@ -287,14 +314,17 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
           "read files",
           timeoutMs,
         );
-        const baseline = asBaseline(await gitSyncStateStore.load(projectId()), dir);
+        if (!isCurrent()) return;
+        const baseline = asBaseline(await gitSyncStateStore.load(id), dir);
+        if (!isCurrent()) return;
         const plan = planGitSync(get().snapshot, files, {
           baseline,
           resolutions: get().gitResolutions,
         });
 
         if (plan.conflicts.length > 0) {
-          await saveConflicts(plan.conflicts);
+          await saveConflicts(id, plan.conflicts, isCurrent);
+          if (!isCurrent()) return;
           set({
             gitBusy: false,
             gitNotice: t("sync.notice.conflictsFound", {
@@ -316,15 +346,18 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
             "write files",
             timeoutMs,
           );
+          if (!isCurrent()) return;
         }
-        await gitSyncStateStore.save(projectId(), {
+        await gitSyncStateStore.save(id, {
           dir,
           files: plan.files,
           rows: plan.rows as unknown as Record<string, unknown>,
           conflicts: [],
           at: Date.now(),
         });
-        await saveConflicts([]);
+        if (!isCurrent()) return;
+        await saveConflicts(id, [], isCurrent);
+        if (!isCurrent()) return;
         set({
           gitResolutions: {},
           gitLastSyncAt: Date.now(),
@@ -339,6 +372,7 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
           );
         }
         if (options.push) await runGit(dir, "push", undefined, { timeoutMs });
+        if (!isCurrent()) return;
         void refreshGitStatus();
         set({
           gitNotice: t("sync.notice.syncDone", {
@@ -349,9 +383,9 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
           }),
         });
       } catch (error) {
-        set({ gitError: messageOf(error), gitNotice: null });
+        if (isCurrent()) set({ gitError: messageOf(error), gitNotice: null });
       } finally {
-        set({ gitBusy: false });
+        if (isCurrent()) set({ gitBusy: false });
       }
     },
 
@@ -366,6 +400,7 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
     convertSyncChannel: async (target) => {
       const state = get();
       if (state.syncConverting) return;
+      const isCurrent = currentProjectFence();
       set({ syncConverting: true, gitError: null, cloudError: null, gitNotice: null });
       try {
         const id = projectId();
@@ -377,11 +412,14 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
           if (from === "server" && connection.session && cloudProjectFor(id)) {
             await get().cloudImport();
             if (get().cloudError) throw new Error(get().cloudError as string);
+            if (!isCurrent()) return;
           }
+          if (!isCurrent()) return;
           const snapshot = get().snapshot;
           const files = snapshotToGitFiles(snapshot);
           const rows = projectGitSyncRows(snapshot);
           await withGitTimeout(api.gitSyncWriteFiles(dir, files), "write files");
+          if (!isCurrent()) return;
           await gitSyncStateStore.save(id, {
             dir,
             files,
@@ -389,8 +427,11 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
             conflicts: [],
             at: Date.now(),
           });
-          await saveConflicts([]);
+          if (!isCurrent()) return;
+          await saveConflicts(id, [], isCurrent);
+          if (!isCurrent()) return;
           await setSyncModeFor(id, { mode: "git", convertedFrom: from });
+          if (!isCurrent()) return;
           const count = Object.keys(files).length;
           set({
             syncMode: "git",
@@ -404,10 +445,12 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
         // ---- Git → 服务端 ----
         if (from === "git" && state.gitSyncDir) {
           await get().gitSyncNow({ pull: false });
+          if (!isCurrent()) return;
           if (get().gitConflicts.length > 0 || get().gitError) {
             throw new Error(get().gitError ?? t("sync.error.resolveFirst"));
           }
         }
+        if (!isCurrent()) return;
         const connection = readCloudConnection();
         if (!connection.baseUrl || !connection.session) {
           throw new Error(t("sync.error.loginRequired"));
@@ -416,11 +459,14 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
         set({ snapshot: rowsToSnapshot(stamped, get().snapshot) });
         persistFull();
         await clearSyncBaseline(id);
+        if (!isCurrent()) return;
         await get().cloudImport();
+        if (!isCurrent()) return;
         if (get().cloudError || get().cloudPickerOpen) {
           throw new Error(get().cloudError ?? t("sync.error.bindSpaceFirst"));
         }
         await setSyncModeFor(id, { mode: "server", convertedFrom: from });
+        if (!isCurrent()) return;
         set({
           syncMode: "server",
           cloudNotice: t("sync.notice.toServerDone", {
@@ -431,9 +477,9 @@ export const createSyncModeSlice = (ctx: StoreContext): SyncModeSlice => {
           }),
         });
       } catch (error) {
-        set({ gitError: messageOf(error), gitNotice: null });
+        if (isCurrent()) set({ gitError: messageOf(error), gitNotice: null });
       } finally {
-        set({ syncConverting: false });
+        if (isCurrent()) set({ syncConverting: false });
       }
     },
 

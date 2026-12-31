@@ -277,26 +277,40 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
               push(message.direction === "out" ? "out" : "in", message.json, message.atMs);
             } else if (message.kind === "done") {
               set((prev) => ({
-                grpcStream: prev.grpcStream
-                  ? { ...prev.grpcStream, status: "closed", statusCode: message.status }
-                  : prev.grpcStream,
-                grpcStreamBusy: false,
+                ...(prev.grpcStream && prev.grpcStream.sessionId === sessionId
+                  ? {
+                      grpcStream: {
+                        ...prev.grpcStream,
+                        status: "closed" as const,
+                        statusCode: message.status,
+                      },
+                      grpcStreamBusy: false,
+                    }
+                  : {}),
               }));
             } else if (message.kind === "error") {
               set((prev) => ({
-                grpcStream: prev.grpcStream
-                  ? { ...prev.grpcStream, status: "error", error: message.message }
-                  : prev.grpcStream,
-                grpcError: message.message,
-                grpcStreamBusy: false,
+                ...(prev.grpcStream && prev.grpcStream.sessionId === sessionId
+                  ? {
+                      grpcStream: {
+                        ...prev.grpcStream,
+                        status: "error" as const,
+                        error: message.message,
+                      },
+                      grpcError: message.message,
+                      grpcStreamBusy: false,
+                    }
+                  : {}),
               }));
             }
           },
         );
         initial.forEach((item, index) => push("out", item, index));
-        set({ grpcStreamBusy: false });
+        if (get().grpcStream?.sessionId === sessionId) set({ grpcStreamBusy: false });
       } catch (error) {
-        set({ grpcError: messageOf(error), grpcStreamBusy: false });
+        if (get().grpcStream?.sessionId === sessionId) {
+          set({ grpcError: messageOf(error), grpcStreamBusy: false });
+        }
       }
     },
 
@@ -304,34 +318,45 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
       const state = get();
       const session = state.grpcStream;
       if (!session || session.status !== "open") return;
+      const sessionId = session.sessionId;
       const text = (message ?? state.grpcMessage).trim();
       if (!text) return;
       try {
-        await api.grpcStreamSend(session.sessionId, text);
+        await api.grpcStreamSend(sessionId, text);
       } catch (error) {
-        set({ grpcError: messageOf(error) });
+        if (get().grpcStream?.sessionId === sessionId) {
+          set({ grpcError: messageOf(error) });
+        }
       }
     },
 
     grpcStreamClose: async () => {
       const session = get().grpcStream;
       if (!session) return;
+      const sessionId = session.sessionId;
       try {
-        await api.grpcStreamClose(session.sessionId);
+        await api.grpcStreamClose(sessionId);
       } catch (error) {
-        set({ grpcError: messageOf(error) });
+        if (get().grpcStream?.sessionId === sessionId) {
+          set({ grpcError: messageOf(error) });
+        }
       }
     },
 
     grpcStreamCancel: async () => {
       const session = get().grpcStream;
       if (!session) return;
+      const sessionId = session.sessionId;
       try {
-        await api.grpcStreamCancel(session.sessionId);
+        await api.grpcStreamCancel(sessionId);
       } catch (error) {
-        set({ grpcError: messageOf(error) });
+        if (get().grpcStream?.sessionId === sessionId) {
+          set({ grpcError: messageOf(error) });
+        }
       }
-      set({ grpcStream: null, grpcStreamBusy: false });
+      if (get().grpcStream?.sessionId === sessionId) {
+        set({ grpcStream: null, grpcStreamBusy: false });
+      }
     },
   };
 };

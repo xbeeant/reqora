@@ -104,13 +104,15 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
 
   const loadHistory: HistorySlice["loadHistory"] = async () => {
     const mine = ++epoch;
+    const originProject = historyContextOf(get()).projectId;
+    const isOriginProject = () => historyContextOf(get()).projectId === originProject;
     set({ historyLoading: true, historyLoadingMore: false, historyError: null });
     try {
       const [page, stats] = await Promise.all([
         api.historyList(queryOf(null)),
         api.historyStats(),
       ]);
-      if (epoch !== mine) return;
+      if (epoch !== mine || !isOriginProject()) return;
       // Switching the top-bar project reloads the list. A detail pane still
       // showing a run from the previous project must not linger behind it.
       const selectedId = get().historySelectedId;
@@ -128,7 +130,7 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
           : {}),
       });
     } catch (error) {
-      if (epoch !== mine) return;
+      if (epoch !== mine || !isOriginProject()) return;
       set({
         historyLoading: false,
         historyLoadingMore: false,
@@ -151,6 +153,8 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
       return;
     }
     const mine = epoch;
+    const originProject = historyContextOf(state).projectId;
+    const isOriginProject = () => historyContextOf(get()).projectId === originProject;
     set({ historyLoadingMore: true, historyError: null });
     try {
       let cursor: HistoryCursor | null = state.historyCursor;
@@ -159,8 +163,15 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
       // whose encrypted summary does not match). Walk a few empty windows in
       // one gesture so the footer keeps advancing without another scroll.
       for (let attempt = 0; attempt < 8 && cursor; attempt++) {
-        const page = await api.historyList(queryOf(cursor));
-        if (epoch !== mine) return;
+        const page = await api.historyList({
+          scope: "project",
+          projectId: originProject,
+          kind: state.historyKind,
+          search: state.historySearch || null,
+          limit: HISTORY_PAGE_SIZE,
+          cursor,
+        });
+        if (epoch !== mine || !isOriginProject()) return;
         const merged = mergeHistoryPage(staged, page);
         staged = merged.items;
         cursor = merged.cursor;
@@ -179,7 +190,7 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
         };
       });
     } catch (error) {
-      if (epoch !== mine) return;
+      if (epoch !== mine || !isOriginProject()) return;
       set({ historyLoadingMore: false, historyError: messageOf(error) });
     }
   };
@@ -208,6 +219,8 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
     openHistoryRunTab: async (id) => {
       const state = get();
       const mine = ++openTabEpoch;
+      const originProject = historyContextOf(state).projectId;
+      const isOriginProject = () => historyContextOf(get()).projectId === originProject;
       let record = state.historyTabRecords[id] ?? null;
       if (!record) {
         set({ historyLoading: true, historyError: null });
@@ -215,10 +228,18 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
           record = await api.historyGet(id);
         } catch (error) {
           if (mine !== openTabEpoch) return;
+          if (!isOriginProject()) {
+            set({ historyLoading: false });
+            return;
+          }
           set({ historyLoading: false, historyError: messageOf(error) });
           return;
         }
         if (mine !== openTabEpoch) return;
+        if (!isOriginProject()) {
+          set({ historyLoading: false });
+          return;
+        }
       }
       const request = record ? requestOfRun(record) : null;
       if (!record || !request) {
@@ -264,14 +285,23 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
       }
       // Clear the previous detail immediately: a benchmark tab must not briefly
       // render the last run's response while the next record is being decrypted.
+      const originProject = historyContextOf(get()).projectId;
       set({ historySelectedId: id, historyDetail: null, historyLoading: true, historyError: null });
       try {
         const detail = await api.historyGet(id);
         // Ignore a slower response for a row the user has since deselected.
         if (mine !== detailEpoch || get().historySelectedId !== id) return;
+        if (historyContextOf(get()).projectId !== originProject) {
+          set({ historySelectedId: null, historyDetail: null, historyLoading: false });
+          return;
+        }
         set({ historyDetail: detail, historyLoading: false });
       } catch (error) {
         if (mine !== detailEpoch) return;
+        if (historyContextOf(get()).projectId !== originProject) {
+          set({ historyLoading: false });
+          return;
+        }
         set({ historyLoading: false, historyError: messageOf(error) });
       }
     },
