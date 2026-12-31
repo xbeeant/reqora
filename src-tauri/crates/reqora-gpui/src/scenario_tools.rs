@@ -493,20 +493,66 @@ fn split_csv_line(line: &str) -> Vec<String> {
         .collect()
 }
 
+fn split_csv_records(text: &str) -> Vec<String> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut records = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut field_start = true;
+    let mut chars = normalized.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if quoted {
+            current.push(ch);
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    }
+                } else {
+                    quoted = false;
+                }
+            }
+        } else if ch == '"' && field_start {
+            quoted = true;
+            field_start = false;
+            current.push(ch);
+        } else if ch == ',' {
+            field_start = true;
+            current.push(ch);
+        } else if ch == '\n' {
+            if !current.trim().is_empty() {
+                records.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+            field_start = true;
+        } else {
+            field_start = false;
+            current.push(ch);
+        }
+    }
+    if !current.trim().is_empty() {
+        records.push(current);
+    }
+    records
+}
+
 /// Parse CSV text into dataset columns + row objects (Web `parseCsvDataset`).
 pub fn parse_csv_dataset(text: &str) -> (Vec<String>, Vec<Value>, Option<String>) {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = normalized.lines().filter(|line| !line.trim().is_empty()).collect();
-    if lines.len() < 2 {
+    let records = split_csv_records(text);
+    if records.len() < 2 {
         return (Vec::new(), Vec::new(), Some("数据集至少需要表头 + 1 行数据".into()));
     }
-    let columns: Vec<String> = split_csv_line(lines[0]).into_iter().map(|cell| cell.trim().to_string()).collect();
+    let columns: Vec<String> = split_csv_line(&records[0]).into_iter().map(|cell| cell.trim().to_string()).collect();
     if columns.iter().any(|column| column.is_empty()) {
         return (Vec::new(), Vec::new(), Some("表头存在空列名".into()));
     }
+    if columns.iter().enumerate().any(|(index, column)| columns[..index].contains(column)) {
+        return (Vec::new(), Vec::new(), Some("表头存在重复列名".into()));
+    }
     let mut rows = Vec::new();
     let mut warning = None;
-    for line in &lines[1..] {
+    for line in &records[1..] {
         let cells = split_csv_line(line);
         let mut row = Map::new();
         for (index, column) in columns.iter().enumerate() {
@@ -524,7 +570,7 @@ pub fn parse_csv_dataset(text: &str) -> (Vec<String>, Vec<Value>, Option<String>
 /// Render dataset rows back to CSV text for the editor modal.
 pub fn dataset_to_csv(columns: &[String], rows: &[Value]) -> String {
     let escape = |value: &str| {
-        if value.contains(',') || value.contains('"') || value.contains('\n') {
+        if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
             format!("\"{}\"", value.replace('"', "\"\""))
         } else {
             value.to_string()
@@ -683,11 +729,24 @@ mod tests {
         assert_eq!(rows[1]["userId"], "102");
         let csv = dataset_to_csv(&columns, &rows);
         assert_eq!(csv, "userId,name\n101,\"Alice, A\"\n102,Bob");
+        let multiline_columns = vec!["name".to_string(), "note".to_string()];
+        let multiline_rows = vec![
+            json!({"name": "Alice", "note": "第一行\n第二行, \"引号\""}),
+            json!({"name": "Bob", "note": ""}),
+        ];
+        let csv = dataset_to_csv(&multiline_columns, &multiline_rows);
+        let (columns, rows, warning) = parse_csv_dataset(&csv);
+        assert!(warning.is_none());
+        assert_eq!(columns, multiline_columns);
+        assert_eq!(rows[0]["note"], "第一行\n第二行, \"引号\"");
+        assert_eq!(rows[1]["name"], "Bob");
 
         let (_, _, error) = parse_csv_dataset("only-header");
         assert!(error.is_some());
         let (_, _, error) = parse_csv_dataset("a,,c\n1,2,3");
         assert_eq!(error.as_deref(), Some("表头存在空列名"));
+        let (_, _, error) = parse_csv_dataset("a,b,a\n1,2,3");
+        assert_eq!(error.as_deref(), Some("表头存在重复列名"));
 
         let mut many = String::from("id\n");
         for index in 0..205 {

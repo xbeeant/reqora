@@ -353,8 +353,17 @@ fn split_top_level(input: &str, delimiter: char) -> Vec<String> {
 fn split_yaml_pair(input: &str) -> Option<(String, String)> {
     let mut quote: Option<char> = None;
     let mut depth = 0usize;
+    let mut escaped = false;
     let chars: Vec<char> = input.chars().collect();
     for (index, ch) in chars.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if *ch == '\\' && quote == Some('"') {
+            escaped = true;
+            continue;
+        }
         if let Some(q) = quote {
             if *ch == q {
                 quote = None;
@@ -3929,6 +3938,20 @@ mod tests {
         assert_eq!(parsed["openapi"], "3.0.3");
         assert_eq!(parsed["paths"]["/items/{id}"]["get"]["parameters"][0]["name"], "id");
         assert_eq!(parsed["paths"]["/items/{id}"]["get"]["parameters"][0]["required"], true);
+    }
+
+    #[test]
+    fn yaml_round_trips_quoted_keys_and_escaped_strings() {
+        let doc = json!({
+            "a\"b": "value",
+            "quote\"\\slash": "line 1\nline 2",
+            "emoji🙂": "中文：\"quoted\"\\tail",
+            "nested": {
+                "key with: colon": ["", "null", "true", "42", "a\"b"]
+            }
+        });
+        let yaml = to_yaml(&doc);
+        assert_eq!(parse_yaml(&yaml).expect("special characters must round-trip"), doc);
     }
 
     #[test]

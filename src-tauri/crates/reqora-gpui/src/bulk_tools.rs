@@ -229,8 +229,15 @@ fn compact(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
-fn flatten_json(value: &Value, path: &str, depth: usize, rows: &mut Vec<BulkRow>) {
+fn flatten_json(
+    value: &Value,
+    path: &str,
+    depth: usize,
+    rows: &mut Vec<BulkRow>,
+    hit_limit: &mut bool,
+) {
     if rows.len() >= MAX_BULK_ROWS {
+        *hit_limit = true;
         return;
     }
     if depth > MAX_JSON_DEPTH {
@@ -249,7 +256,7 @@ fn flatten_json(value: &Value, path: &str, depth: usize, rows: &mut Vec<BulkRow>
                 } else {
                     format!("{path}[{index}]")
                 };
-                flatten_json(item, &child, depth + 1, rows);
+                flatten_json(item, &child, depth + 1, rows, hit_limit);
             }
         }
         Value::Object(map) => {
@@ -263,7 +270,7 @@ fn flatten_json(value: &Value, path: &str, depth: usize, rows: &mut Vec<BulkRow>
                 } else {
                     format!("{path}.{key}")
                 };
-                flatten_json(child, &child_path, depth + 1, rows);
+                flatten_json(child, &child_path, depth + 1, rows, hit_limit);
             }
         }
         Value::Null => rows.push(row(if path.is_empty() { "value" } else { path }, "", "")),
@@ -289,9 +296,10 @@ fn parse_json_text(text: &str) -> BulkParseResult {
         }
     };
     let mut rows = Vec::new();
-    flatten_json(&parsed, "", 0, &mut rows);
+    let mut hit_limit = false;
+    flatten_json(&parsed, "", 0, &mut rows, &mut hit_limit);
     let (rows, truncated) = bounded(rows);
-    BulkParseResult { rows, error: None, truncated }
+    BulkParseResult { rows, error: None, truncated: truncated || hit_limit }
 }
 
 /// `key:value:description` — the LAST column is always the description.
@@ -678,5 +686,26 @@ mod tests {
         );
         assert!(parsed.truncated);
         assert_eq!(parsed.rows.len(), MAX_BULK_ROWS);
+    }
+
+    #[test]
+    fn json_flatten_marks_the_exact_row_limit_and_reports_truncation() {
+        let exact = Value::Object(
+            (0..MAX_BULK_ROWS)
+                .map(|index| (format!("key{index:04}"), json!(index)))
+                .collect(),
+        );
+        let parsed = parse_bulk_text(&exact.to_string(), BulkFormat::Json);
+        assert_eq!(parsed.rows.len(), MAX_BULK_ROWS);
+        assert!(!parsed.truncated, "exactly the limit must not show a false warning");
+
+        let overflow = Value::Object(
+            (0..MAX_BULK_ROWS + 1)
+                .map(|index| (format!("key{index:04}"), json!(index)))
+                .collect(),
+        );
+        let parsed = parse_bulk_text(&overflow.to_string(), BulkFormat::Json);
+        assert_eq!(parsed.rows.len(), MAX_BULK_ROWS);
+        assert!(parsed.truncated, "silently dropping the 501st JSON leaf must be visible");
     }
 }
