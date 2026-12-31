@@ -60,6 +60,9 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
   const dbKey = (projectKey: string) => `${keyPrefix}${projectKey}`;
   const localKey = (projectKey: string) => `${legacyPrefix}${projectKey}`;
   const tombKey = (projectKey: string) => `${tombPrefix}${projectKey}`;
+  /** One tombstone for "all projects": clearAll() can fail before it knows
+   * every per-project key, so a restart must still block old DB records. */
+  const allTombKey = () => `${tombPrefix}__all__`;
 
   function parseLocal(key: string): SyncStateValue | null {
     try {
@@ -129,14 +132,34 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
     }
   }
 
+  function allTombAt(): number {
+    try {
+      const raw = storage()?.getItem(allTombKey());
+      const value = raw === null || raw === undefined ? 0 : Number(raw);
+      return Number.isFinite(value) ? value : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function putAllTomb(): void {
+    try {
+      const store = storage();
+      if (!store) return;
+      store.setItem(allTombKey(), String(Math.max(Date.now(), allTombAt() + 1)));
+    } catch {
+      // ignore：内存标记仍然生效
+    }
+  }
+
   function nextSavedAt(projectKey: string): number {
-    return Math.max(Date.now(), tombAt(projectKey) + 1);
+    return Math.max(Date.now(), tombAt(projectKey) + 1, allTombAt() + 1);
   }
 
   function isBlocked(projectKey: string, value: SyncStateValue): boolean {
     if (invalidated.has(projectKey)) return true;
     if (invalidatedAll && !savedSinceInvalidation.has(projectKey)) return true;
-    const clearedAt = tombAt(projectKey);
+    const clearedAt = Math.max(tombAt(projectKey), allTombAt());
     const savedAt = typeof value.savedAt === "number" ? value.savedAt : 0;
     return clearedAt > 0 && savedAt <= clearedAt;
   }
@@ -211,6 +234,10 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
 
   async function clearAll(): Promise<void> {
     clearLocal();
+    // clearLocal() wipes every `tombPrefix` key, so write the global tomb
+    // after it. A crash / restart after a failed DB clear then still blocks
+    // every stale record instead of reviving it from SQLite.
+    putAllTomb();
     invalidatedAll = true;
     savedSinceInvalidation.clear();
     if (!isDesktop()) return;
@@ -218,7 +245,7 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
       // Rust 侧清空整张 KV 表：基线与冲突记录一起作废（换服务端时本就都要清）。
       await api.clearAllSyncBaselines();
     } catch {
-      // 无法逐个写墓碑（不知道所有项目键）；读取时由 invalidatedAll 兜底，
+      // 无法逐个写墓碑（不知道所有项目键）；全局墓碑 + invalidatedAll 兜底，
       // 且记录本身带 cloudProjectId，换服务端后 id 校验是第二道防线。
     }
   }
