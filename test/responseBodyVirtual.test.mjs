@@ -12,6 +12,7 @@ import {
   inlineLines,
   windowFor,
 } from "../src/lib/bodyWindow.ts";
+import { materializeResponseBody } from "../src/lib/responseBody.ts";
 
 const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
 
@@ -96,6 +97,35 @@ test("responseBody re-exports helpers and exposes both loaders", () => {
   assert.match(module, /lines\.join\("\\n"\)/);
 });
 
+test("spilled body materialization degrades cleanly when line reads fail", async () => {
+  const response = {
+    body: "inline preview",
+    bodyRef: "spilled-id",
+    bodyKind: "text",
+    truncated: true,
+    totalLines: 2,
+  };
+  const failed = await materializeResponseBody(response, async () => {
+    throw new Error("disk unavailable");
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.body, "inline preview");
+  assert.match(failed.error.message, /disk unavailable/);
+
+  const partial = await materializeResponseBody(response, async () => ({
+    startLine: 0,
+    lines: ["only one"],
+  }));
+  assert.equal(partial.ok, false);
+  assert.equal(partial.body, "inline preview");
+
+  const empty = await materializeResponseBody(response, async () => ({
+    startLine: 0,
+    lines: [],
+  }));
+  assert.equal(empty.ok, false);
+});
+
 test("VirtualCodeView avoids innerHTML and positions rows with translateY", () => {
   const component = source("../src/components/VirtualCodeView.tsx");
   assert.ok(!component.includes("dangerouslySetInnerHTML"));
@@ -163,5 +193,6 @@ test("post-scripts materialise the full spooled body before running", () => {
   const pipeline = source("../src/store/workspace/pipeline.ts");
   assert.match(pipeline, /materializeResponseBody/);
   assert.match(pipeline, /scriptResponse/);
+  assert.match(pipeline, /if \(!materialized\.ok\)/);
   assert.match(pipeline, /evaluateAssertions\(request\.assertions, scriptResponse\)/);
 });

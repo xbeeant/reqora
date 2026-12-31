@@ -178,10 +178,15 @@ export async function executePipeline(
       ((request.postScript ?? "").trim() !== "" ||
         (settings.globalPostScript ?? "").trim() !== "" ||
         (request.assertions?.length ?? 0) > 0);
-    const scriptResponse: ResponseData =
-      needsFullBody && response.bodyRef && response.bodyKind !== "binary"
-        ? { ...response, body: await materializeResponseBody(response) }
-        : response;
+    let scriptResponse: ResponseData = response;
+    if (needsFullBody && response.bodyRef && response.bodyKind !== "binary") {
+      const materialized = await materializeResponseBody(response);
+      if (!materialized.ok) {
+        outcome.error = toClientError(materialized.error).message;
+        return response;
+      }
+      scriptResponse = { ...response, body: materialized.body };
+    }
 
     const post = await runScript({
       code: request.postScript ?? "",

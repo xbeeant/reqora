@@ -27,6 +27,10 @@ export type BodyLinesReader = (
   lineCount: number,
 ) => Promise<BodyLines>;
 
+export type BodyMaterialization =
+  | { ok: true; body: string }
+  | { ok: false; body: string; error: unknown };
+
 /**
  * Resolve a line window for a response. Small / inline responses are sliced
  * locally; spilled ones go through the cache and `read_response_lines`. A
@@ -79,16 +83,34 @@ export async function loadBodyLines(
  */
 export async function materializeResponseBody(
   response: ResponseData,
-): Promise<string> {
-  if (!response.bodyRef || !response.truncated) return response.body ?? "";
-  const totalLines = Math.max(1, Math.floor(response.totalLines ?? 1));
-  const lines: string[] = [];
-  for (let start = 0; start < totalLines; start += MAX_LINE_BATCH) {
-    const count = Math.min(MAX_LINE_BATCH, totalLines - start);
-    const result = await api.readResponseLines(response.bodyRef, start, count);
-    if (!result || !Array.isArray(result.lines) || result.lines.length === 0) break;
-    lines.push(...result.lines);
-    if (result.lines.length < count) break;
+  reader: BodyLinesReader = api.readResponseLines,
+): Promise<BodyMaterialization> {
+  const inline = response.body ?? "";
+  if (!response.bodyRef || !response.truncated) return { ok: true, body: inline };
+  try {
+    const totalLines = Math.max(1, Math.floor(response.totalLines ?? 1));
+    const lines: string[] = [];
+    for (let start = 0; start < totalLines; start += MAX_LINE_BATCH) {
+      const count = Math.min(MAX_LINE_BATCH, totalLines - start);
+      const result = await reader(response.bodyRef, start, count);
+      if (!result || !Array.isArray(result.lines) || result.lines.length === 0) {
+        return {
+          ok: false,
+          body: inline,
+          error: new Error("完整响应体读取结果不完整"),
+        };
+      }
+      lines.push(...result.lines);
+      if (result.lines.length < count) {
+        return {
+          ok: false,
+          body: inline,
+          error: new Error("完整响应体读取结果不完整"),
+        };
+      }
+    }
+    return { ok: true, body: lines.join("\n") };
+  } catch (error) {
+    return { ok: false, body: inline, error };
   }
-  return lines.join("\n");
 }
