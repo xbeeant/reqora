@@ -23,6 +23,8 @@ const MAX_OPEN_TABS: usize = 12;
 const MAX_LOGS: usize = 500;
 /// Maximum protocol frames retained in the published snapshot.
 const MAX_PROTOCOL_EVENTS: usize = 200;
+/// Mirrors Web `MAX_TRASH_ENTRIES` and the storage layer's `MAX_TRASH`.
+const MAX_TRASH_ENTRIES: usize = 200;
 /// Maximum response body preview retained in a published snapshot.
 const MAX_BODY_CHARS: usize = 512 * 1024;
 
@@ -3741,11 +3743,19 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let collection_id = str_at("collectionId");
             let from = str_at("from");
             let to = str_at("to");
-            if to.is_empty() || to.contains("..") || from == to || from.starts_with(&format!("{to}/")) || to.starts_with(&format!("{from}/")) {
+            let leaf = to.rsplit('/').next().unwrap_or_default().trim();
+            let parent = from.rsplit_once('/').map(|(path, _)| format!("{path}/")).unwrap_or_default();
+            let target = format!("{parent}{leaf}");
+            if leaf.is_empty()
+                || leaf == "."
+                || leaf.contains("..")
+                || to.contains("..")
+                || from == target
+                || from.starts_with(&format!("{target}/"))
+                || target.starts_with(&format!("{from}/"))
+            {
                 return;
             }
-            let parent = from.rsplit('/').nth(1).map(|p| format!("{p}/")).unwrap_or_default();
-            let target = format!("{parent}{to}");
             if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
                 && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
                     if let Some(folders) = col.get_mut("folders").and_then(Value::as_array_mut) {
@@ -3946,7 +3956,10 @@ fn move_request_in_tree(
 ) -> bool {
     let folder = target_folder.trim();
     let target_exists = state.snapshot.get("collections").and_then(Value::as_array).is_some_and(|cols| {
-        cols.iter().any(|col| col.get("id").and_then(Value::as_str) == Some(target_col))
+        cols.iter().any(|col| {
+            col.get("id").and_then(Value::as_str) == Some(target_col)
+                && col.get("items").is_some_and(Value::is_array)
+        })
     });
     if !target_exists || request_id.is_empty() { return false; }
     let mut moved: Option<Value> = None;
@@ -4015,14 +4028,27 @@ fn move_request_in_tree(
 
 fn push_trash(state: &mut WorkspaceSnapshot, payload: Value) {
     ensure_arrays(&mut state.snapshot);
-    let id = format!("trash-{}", now_ms());
     let name = payload.get("request").and_then(|r| r.get("name")).and_then(Value::as_str)
         .or_else(|| payload.get("caseItem").and_then(|c| c.get("name")).and_then(Value::as_str))
         .or_else(|| payload.get("scenario").and_then(|s| s.get("name")).and_then(Value::as_str))
         .unwrap_or("已删除项")
         .to_string();
+    let deleted_at = now_ms();
     if let Some(trash) = state.snapshot.get_mut("trash").and_then(Value::as_array_mut) {
-        trash.push(json!({ "id": id, "name": name, "deletedAt": now_ms(), "payload": payload }));
+        let mut id = format!("trash-{deleted_at}");
+        let mut suffix = 1usize;
+        while trash
+            .iter()
+            .any(|entry| entry.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            id = format!("trash-{deleted_at}-{suffix}");
+            suffix += 1;
+        }
+        trash.push(json!({ "id": id, "name": name, "deletedAt": deleted_at, "payload": payload }));
+        if trash.len() > MAX_TRASH_ENTRIES {
+            let excess = trash.len() - MAX_TRASH_ENTRIES;
+            trash.drain(..excess);
+        }
     }
 }
 
@@ -6217,11 +6243,83 @@ fn clear_settings_draft(state: &mut WorkspaceSnapshot) {
     state.modal_fields.retain(|key, _| !key.starts_with("settingDraft.") && key != "settings.draftBaseline");
 }
 
+fn validate_settings_draft(state: &WorkspaceSnapshot) -> Result<(), String> {
+    for (key, _) in SETTINGS_DRAFT_DEFAULTS {
+        let Some(value) = state
+            .modal_fields
+            .get(&format!("settingDraft.{key}"))
+            .map(String::as_str)
+        else {
+            continue;
+        };
+        let value = value.trim();
+        match *key {
+            "timeoutSecs" => {
+                let parsed = value
+                    .parse::<i64>()
+                    .map_err(|_| "超时时间必须是 1–300 的整数秒".to_string())?;
+                if !(1..=300).contains(&parsed) {
+                    return Err("超时时间必须是 1–300 的整数秒".into());
+                }
+            }
+            "scriptTimeoutMs" => {
+                let parsed = value
+                    .parse::<u64>()
+                    .map_err(|_| "scriptTimeoutMs 必须是 200–10000 的整数毫秒".to_string())?;
+                if !(200..=10_000).contains(&parsed) {
+                    return Err("scriptTimeoutMs 必须是 200–10000 的整数毫秒".into());
+                }
+            }
+            "httpVersion" => {
+                if !matches!(value, "auto" | "http1" | "http2" | "http3") {
+                    return Err(format!("不支持的 HTTP 版本：{value}"));
+                }
+            }
+            "autoSyncMinutes" => {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| "autoSyncMinutes 必须是非负整数".to_string())?;
+            }
+            _ => {}
+        }
+    }
+    for (mib_key, bytes_key, _) in LIMIT_MIB_DRAFT {
+        let Some(raw) = state
+            .modal_fields
+            .get(&format!("settingDraft.{mib_key}"))
+            .map(String::as_str)
+        else {
+            continue;
+        };
+        let raw = raw.trim();
+        let parsed = raw
+            .parse::<f64>()
+            .map_err(|_| format!("{bytes_key} 必须是数字（MiB）"))?;
+        if !parsed.is_finite() || parsed <= 0.0 {
+            return Err(format!("{bytes_key} 必须大于 0（MiB）"));
+        }
+        let bytes = (parsed * MIB).round();
+        let (minimum, maximum) = match *bytes_key {
+            "maxResponseBytes" => (1024.0, 100.0 * MIB),
+            "maxRequestBodyBytes" => (1024.0, 50.0 * MIB),
+            "inlineBodyBytes" => (1024.0, 8.0 * MIB),
+            "maxBodySpoolBytes" => (MIB, 1024.0 * MIB),
+            "maxWorkspaceBytes" => (1024.0, 256.0 * MIB),
+            _ => (1.0, u64::MAX as f64),
+        };
+        if bytes < minimum || bytes > maximum {
+            return Err(format!("{bytes_key} 超出允许范围"));
+        }
+    }
+    Ok(())
+}
+
 /// Flush the draft settings into `snapshot.settings` (Web `commit`).
 fn commit_settings_draft(state: &mut WorkspaceSnapshot) -> Result<(), String> {
     if !state.modal_fields.contains_key("settings.draftBaseline") {
         return Ok(());
     }
+    validate_settings_draft(state)?;
     for (key, _) in SETTINGS_DRAFT_DEFAULTS {
         if let Some(value) = state.modal_fields.get(&format!("settingDraft.{key}")).cloned() {
             update_settings(state, &format!("set:{key}"), &value);
@@ -6235,9 +6333,6 @@ fn commit_settings_draft(state: &mut WorkspaceSnapshot) -> Result<(), String> {
             return Err(format!("{bytes_key} 必须大于 0（MiB）"));
         }
         let bytes = (parsed * MIB).round();
-        if bytes < 0.0 || bytes > u64::MAX as f64 {
-            return Err(format!("{bytes_key} 超出范围"));
-        }
         update_settings(state, &format!("set:{bytes_key}"), &format!("{}", bytes as u64));
     }
     settings_sync_baseline(state);
@@ -6299,8 +6394,9 @@ async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
             ensure_arrays(&mut state.snapshot);
             if let Some(list) = state.snapshot.get_mut("scriptLibrary").and_then(Value::as_array_mut) {
+                let id = next_row_id(list, "snippet", state.generation);
                 list.push(json!({
-                    "id": format!("snippet-{}", now_ms()),
+                    "id": id,
                     "name": name,
                     "description": "",
                     "code": code,
@@ -6325,8 +6421,9 @@ async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
             ensure_arrays(&mut state.snapshot);
             if let Some(list) = state.snapshot.get_mut("dbConnections").and_then(Value::as_array_mut) {
+                let id = next_row_id(list, "db", state.generation);
                 list.push(json!({
-                    "id": format!("db-{}", now_ms()),
+                    "id": id,
                     "name": name,
                     "url": url,
                     "description": "",
@@ -7102,12 +7199,15 @@ fn percent_decode(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len()
-            && let Ok(value) = u8::from_str_radix(&input[index + 1..index + 3], 16) {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
+        {
+            let value = (high << 4) | low;
                 out.push(value);
                 index += 3;
                 continue;
-            }
+        }
         if bytes[index] == b'+' {
             out.push(b' ');
         } else {
@@ -7118,12 +7218,25 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn parse_bulk_query(text: &str) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let trimmed = text.trim();
-    let source = match trimmed.split_once('?') {
-        Some((_, query)) => query,
+    let source = match top_level_delimiter(trimmed, '?') {
+        Some(index) => &trimmed[index + 1..],
         None => trimmed,
+    };
+    let source = match top_level_delimiter(source, '#') {
+        Some(index) => &source[..index],
+        None => source,
     };
     for segment in source.split(['&', '\n']) {
         let segment = segment.trim();
@@ -7136,7 +7249,20 @@ fn parse_bulk_query(text: &str) -> Vec<(String, String)> {
     rows
 }
 
-fn apply_bulk_query(state: &mut WorkspaceSnapshot, text: &str) {
+fn top_level_delimiter(input: &str, delimiter: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, ch) in input.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ch if ch == delimiter && depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn apply_bulk_query(state: &mut WorkspaceSnapshot, text: &str, generation: Generation) {
     if active_tab_frozen(state) {
         return;
     }
@@ -7149,8 +7275,8 @@ fn apply_bulk_query(state: &mut WorkspaceSnapshot, text: &str) {
     modify_draft(state, |draft| {
         let query = field_mut(draft, "query", || json!([]));
         if let Some(rows) = query.as_array_mut() {
-            for (index, (key, value)) in parsed.into_iter().enumerate() {
-                let id = format!("query-{}-{}", now_ms(), index);
+            for (key, value) in parsed {
+                let id = next_row_id(rows, "query", generation);
                 rows.push(json!({ "id": id, "key": key, "value": value, "enabled": true }));
             }
         }
@@ -9538,7 +9664,7 @@ async fn apply_inner(
                 Err(error) => state.error = Some(error),
             }
         }
-        Intent::BulkQueryPaste(text) => { apply_bulk_query(&mut state, &text); }
+        Intent::BulkQueryPaste(text) => { apply_bulk_query(&mut state, &text, generation); }
         Intent::InsertUrlVar(key) => {
             if !active_tab_frozen(&state) {
                 let mut draft = state.draft.clone();
@@ -9693,6 +9819,19 @@ fn apply_drop(state: &mut WorkspaceSnapshot, from: &str, target: &str) {
             }
         }
         (_, Some(col), Some(req), _) => {
+            let target_ready = state
+                .snapshot
+                .get("collections")
+                .and_then(Value::as_array)
+                .is_some_and(|cols| {
+                    cols.iter().any(|item| {
+                        item.get("id").and_then(Value::as_str) == Some(col)
+                            && item.get("items").is_some_and(Value::is_array)
+                    })
+                });
+            if !target_ready {
+                return;
+            }
             if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
                 let mut moved: Option<Value> = None;
                 for c in cols.iter_mut() {
@@ -9840,7 +9979,8 @@ fn set_draft_path(draft: &mut Value, path: &str, value: String) {
                 .map(|obj| obj.entry(key).or_insert_with(|| json!([])))
             else { return; };
             if let Some(rows) = arr.as_array_mut() {
-                rows.push(json!({ "id": format!("row-{}", rows.len()), "key": "", "value": "", "enabled": true }));
+                let id = unique_row_id(rows, "row");
+                rows.push(json!({ "id": id, "key": "", "value": "", "enabled": true }));
             }
             return;
         }
@@ -9882,6 +10022,20 @@ fn next_row_id(rows: &[Value], prefix: &str, generation: Generation) -> String {
     let mut suffix = rows.len();
     loop {
         let candidate = format!("{prefix}-{generation}-{suffix}");
+        if !rows
+            .iter()
+            .any(|row| row.get("id").and_then(Value::as_str) == Some(candidate.as_str()))
+        {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn unique_row_id(rows: &[Value], prefix: &str) -> String {
+    let mut suffix = rows.len();
+    loop {
+        let candidate = format!("{prefix}-{suffix}");
         if !rows
             .iter()
             .any(|row| row.get("id").and_then(Value::as_str) == Some(candidate.as_str()))
@@ -10525,6 +10679,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_add_row_never_reuses_an_existing_id() {
+        let mut state = base();
+        state.draft["headers"] = json!([
+            { "id": "row-1", "key": "Authorization", "value": "Bearer test", "enabled": true }
+        ]);
+        state = smol::block_on(apply(1, state, Intent::SetDraftField("__add_row".into(), "headers".into())));
+        let rows = state.draft["headers"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let ids: std::collections::HashSet<_> = rows
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), rows.len());
+        assert_eq!(rows[0]["id"], "row-1");
+    }
+
+    #[test]
     fn close_active_tab_falls_back_to_last_tab() {
         let mut state = smol::block_on(apply(1, base(), Intent::NewRequest));
         let id = state.active_tab.clone().unwrap();
@@ -10879,6 +11050,56 @@ mod p0_tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1]["value"], "hello world");
         assert_eq!(rows[2]["value"], "中");
+    }
+
+    #[test]
+    fn bulk_query_handles_malformed_unicode_percent_escapes() {
+        let state = smol::block_on(apply(
+            1,
+            base(),
+            Intent::BulkQueryPaste("a=%aé&b=%ZZ&c=100%25&d=你好%".into()),
+        ));
+        let rows = state.draft["query"].as_array().unwrap();
+        assert_eq!(rows[0]["value"], "%aé");
+        assert_eq!(rows[1]["value"], "%ZZ");
+        assert_eq!(rows[2]["value"], "100%");
+        assert_eq!(rows[3]["value"], "你好%");
+    }
+
+    #[test]
+    fn bulk_query_keeps_templates_intact_and_drops_url_fragments() {
+        let state = smol::block_on(apply(
+            1,
+            base(),
+            Intent::BulkQueryPaste(
+                "https://example.test/search?filter={{a?b}}&page=2#结果".into(),
+            ),
+        ));
+        let rows = state.draft["query"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["key"], "filter");
+        assert_eq!(rows[0]["value"], "{{a?b}}");
+        assert_eq!(rows[1]["key"], "page");
+        assert_eq!(rows[1]["value"], "2");
+    }
+
+    #[test]
+    fn repeated_bulk_query_paste_keeps_row_ids_unique() {
+        let mut state = base();
+        for generation in 1..=100 {
+            state = smol::block_on(apply(
+                generation,
+                state,
+                Intent::BulkQueryPaste(format!("key{generation}=value{generation}")),
+            ));
+        }
+        let rows = state.draft["query"].as_array().unwrap();
+        assert_eq!(rows.len(), 100);
+        let ids: std::collections::HashSet<_> = rows
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), rows.len());
     }
 
     #[test]
@@ -11258,6 +11479,99 @@ mod p0_tests {
         state = smol::block_on(apply(3, state, Intent::DropOn("col:c2".into())));
         assert_eq!(state.snapshot["collections"][0]["items"].as_array().map(Vec::len), Some(1));
         assert_eq!(state.snapshot["collections"][0]["items"][0]["id"], "r2");
+    }
+
+    #[test]
+    fn request_drop_onto_missing_collection_preserves_the_request() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [
+                { "id": "c1", "name": "一", "items": [
+                    { "id": "r1", "name": "A", "method": "GET" }
+                ]}
+            ],
+            "environments": [],
+            "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::BeginDrag("req:r1".into())));
+        state = smol::block_on(apply(2, state, Intent::DropOn("col:missing".into())));
+        let items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "r1");
+        assert!(state.dragging.is_none());
+    }
+
+    #[test]
+    fn nested_folder_rename_preserves_parent_path_and_rejects_blank_leaf() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [{
+                "id": "c1",
+                "name": "集合",
+                "folders": ["a", "a/b", "a/b/c"],
+                "items": [
+                    { "id": "r1", "name": "A", "method": "GET", "folder": "a/b" },
+                    { "id": "r2", "name": "B", "method": "GET", "folder": "a/b/c" }
+                ]
+            }],
+            "environments": [],
+            "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::CollectionOp(json!({
+            "op": "rename-folder", "collectionId": "c1", "from": "a/b", "to": "a/renamed"
+        }))));
+        let folders = state.snapshot["collections"][0]["folders"].as_array().unwrap();
+        assert_eq!(folders, &vec![json!("a"), json!("a/renamed"), json!("a/renamed/c")]);
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["folder"], "a/renamed");
+        assert_eq!(state.snapshot["collections"][0]["items"][1]["folder"], "a/renamed/c");
+
+        state = smol::block_on(apply(2, state, Intent::CollectionOp(json!({
+            "op": "rename-folder", "collectionId": "c1", "from": "a/renamed", "to": "a/"
+        }))));
+        assert_eq!(state.snapshot["collections"][0]["folders"][1], "a/renamed");
+        assert_eq!(state.snapshot["collections"][0]["items"][0]["folder"], "a/renamed");
+    }
+
+    #[test]
+    fn moving_request_to_corrupted_collection_preserves_it() {
+        let mut state = base();
+        state.snapshot = json!({
+            "collections": [
+                { "id": "c1", "name": "源", "items": [
+                    { "id": "r1", "name": "A", "method": "GET" }
+                ]},
+                { "id": "c2", "name": "损坏", "items": "not-an-array" }
+            ],
+            "environments": [],
+            "settings": {}
+        });
+        state = smol::block_on(apply(1, state, Intent::CollectionOp(json!({
+            "op": "move-request", "requestId": "r1", "collectionId": "c2"
+        }))));
+        let source_items = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(source_items.len(), 1);
+        assert_eq!(source_items[0]["id"], "r1");
+    }
+
+    #[test]
+    fn trash_is_bounded_to_web_and_storage_limit_with_unique_ids() {
+        let mut state = base();
+        state.snapshot["trash"] = json!([]);
+        for index in 0..205 {
+            push_trash(&mut state, json!({
+                "kind": "request",
+                "request": { "id": format!("r{index}"), "name": format!("请求 {index}") }
+            }));
+        }
+        let trash = state.snapshot["trash"].as_array().unwrap();
+        assert_eq!(trash.len(), 200);
+        assert_eq!(trash[0]["name"], "请求 5");
+        assert_eq!(trash[199]["name"], "请求 204");
+        let ids: std::collections::HashSet<_> = trash
+            .iter()
+            .filter_map(|entry| entry["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), trash.len());
     }
 
     #[test]
@@ -12417,6 +12731,66 @@ mod scenario_p1_tests {
         state = smol::block_on(apply(7, state, Intent::CloseModal));
         assert_eq!(state.snapshot["settings"]["timeoutSecs"], json!(45), "cancel must not write draft");
         assert!(!state.modal_fields.contains_key("settingDraft.timeoutSecs"));
+    }
+
+    #[test]
+    fn settings_draft_rejects_invalid_values_without_partial_commit() {
+        let mut state = WorkspaceSnapshot::default();
+        state.snapshot["settings"] = json!({
+            "timeoutSecs": 30,
+            "scriptTimeoutMs": 2000,
+            "maxResponseBytes": 10485760,
+        });
+        state = smol::block_on(apply(1, state, Intent::OpenModal("settings".into())));
+        state = smol::block_on(apply(2, state, Intent::SetModalField("settingDraft.timeoutSecs".into(), "45".into())));
+        state = smol::block_on(apply(3, state, Intent::SetModalField("settingDraft.scriptTimeoutMs".into(), "not-a-number".into())));
+        state = smol::block_on(apply(4, state, Intent::SettingsOp(json!({ "op": "save-draft" }))));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("scriptTimeoutMs")));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 30);
+        assert_eq!(state.modal, "settings");
+        assert!(state.modal_fields.contains_key("settingDraft.timeoutSecs"));
+
+        state = smol::block_on(apply(5, state, Intent::SetModalField("settingDraft.scriptTimeoutMs".into(), "2500".into())));
+        state = smol::block_on(apply(6, state, Intent::SetModalField("settingDraft.maxResponseMib".into(), "101".into())));
+        state = smol::block_on(apply(7, state, Intent::SettingsOp(json!({ "op": "save-draft" }))));
+        assert!(state.error.as_deref().is_some_and(|error| error.contains("maxResponseBytes")));
+        assert_eq!(state.snapshot["settings"]["timeoutSecs"], 30);
+        assert_eq!(state.snapshot["settings"]["scriptTimeoutMs"], 2000);
+        assert_eq!(state.modal, "settings");
+    }
+
+    #[test]
+    fn settings_draft_only_validates_present_fields_and_rejects_out_of_range_values() {
+        let mut partial = WorkspaceSnapshot::default();
+        partial.snapshot["settings"] = json!({ "timeoutSecs": 30 });
+        partial.modal_fields.insert("settings.draftBaseline".into(), "{}".into());
+        partial.modal_fields.insert("settingDraft.timeoutSecs".into(), "45".into());
+        partial = smol::block_on(apply(
+            1,
+            partial,
+            Intent::SettingsOp(json!({ "op": "save-draft" })),
+        ));
+        assert!(partial.error.is_none());
+        assert_eq!(partial.snapshot["settings"]["timeoutSecs"], json!(45));
+
+        for (timeout, script_timeout) in [("0", "2000"), ("301", "2000"), ("45", "199"), ("45", "10001")] {
+            let mut invalid = WorkspaceSnapshot::default();
+            invalid.snapshot["settings"] = json!({
+                "timeoutSecs": 30,
+                "scriptTimeoutMs": 2000,
+            });
+            invalid.modal_fields.insert("settings.draftBaseline".into(), "{}".into());
+            invalid.modal_fields.insert("settingDraft.timeoutSecs".into(), timeout.into());
+            invalid.modal_fields.insert("settingDraft.scriptTimeoutMs".into(), script_timeout.into());
+            invalid = smol::block_on(apply(
+                2,
+                invalid,
+                Intent::SettingsOp(json!({ "op": "save-draft" })),
+            ));
+            assert!(invalid.error.is_some(), "must reject timeout={timeout}, script={script_timeout}");
+            assert_eq!(invalid.snapshot["settings"]["timeoutSecs"], json!(30));
+            assert_eq!(invalid.snapshot["settings"]["scriptTimeoutMs"], json!(2000));
+        }
     }
 
     #[test]
