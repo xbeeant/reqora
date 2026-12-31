@@ -539,6 +539,20 @@ test("switching projects closes protocol sessions and drops their late events", 
       activeProjectId: "project-a",
       projects: [{ id: "project-a", name: "A", active: true }],
     },
+    introspecting: true,
+    introspectionOwnerId: "req-a",
+    introspectionError: "old project",
+    introspectionSchema: { queryType: "QueryA", mutationType: null, types: [] },
+    benchmarkReport: { total: 1 },
+    benchmarkError: "old benchmark",
+    historyRuns: [{ id: "run-a", projectId: "project-a" }],
+    historyDetail: { id: "run-a", projectId: "project-a" },
+    historySelectedId: "run-a",
+    historyStats: { total: 1 },
+    historyLoaded: true,
+    historyCursor: { at: 1, id: "run-a" },
+    historyHasMore: true,
+    historyTabRecords: { "run-a": { id: "run-a" } },
     wsSessions: {},
     pushConsole: () => {},
   };
@@ -575,6 +589,20 @@ test("switching projects closes protocol sessions and drops their late events", 
 
   assert.deepEqual(closed, [sessionId]);
   assert.deepEqual(state.wsSessions, {});
+  assert.equal(state.introspecting, false);
+  assert.equal(state.introspectionOwnerId, null);
+  assert.equal(state.introspectionSchema, null);
+  assert.equal(state.introspectionError, null);
+  assert.equal(state.benchmarkReport, null);
+  assert.equal(state.benchmarkError, null);
+  assert.deepEqual(state.historyRuns, []);
+  assert.equal(state.historyDetail, null);
+  assert.equal(state.historySelectedId, null);
+  assert.equal(state.historyStats, null);
+  assert.equal(state.historyLoaded, false);
+  assert.equal(state.historyCursor, null);
+  assert.equal(state.historyHasMore, false);
+  assert.deepEqual(state.historyTabRecords, {});
   // A late frame from the old socket must not resurrect or paint anything.
   emitChannel(channel, { kind: "message", data: "late", atMs: 1 }, 1);
   assert.deepEqual(state.wsSessions, {});
@@ -717,6 +745,66 @@ test("a history page or tab request from the previous project cannot land in the
   assert.equal(state.tabs.length, 1);
   assert.equal(state.activeTab.id, requestB.id);
   assert.equal(state.draft.id, requestB.id);
+});
+
+test("a history read from before a same-project data-root reload cannot repopulate the list", async () => {
+  const { createHistorySlice } = await import("../src/store/workspace/slices/history.ts");
+  let state;
+  const runtime = { workspaceEpoch: 0, workspaceAbort: new AbortController() };
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  const slice = createHistorySlice({ set, get, runtime });
+  state = {
+    ...slice,
+    snapshot: emptySnapshot(),
+    draft: emptyRequest(),
+    tabs: [],
+    activeTab: null,
+    detailTab: "debug",
+    projectsState: {
+      activeProjectId: "project-a",
+      projects: [{ id: "project-a", name: "A", active: true }],
+    },
+    historyKind: "all",
+    historySearch: "",
+  };
+
+  const list = deferred();
+  invokeHandler = (command) => {
+    if (command === "history_list") return list.promise;
+    if (command === "history_stats") return Promise.resolve({ total: 0, ok: 0, failed: 0 });
+    return Promise.resolve(null);
+  };
+
+  const pending = slice.loadHistory();
+  await flush();
+  // setDataRoot/reinitialize keeps the same local project id but advances the
+  // workspace epoch and clears all project-owned history state.
+  runtime.workspaceEpoch += 1;
+  set({
+    historyRuns: [],
+    historyDetail: null,
+    historySelectedId: null,
+    historyStats: null,
+    historyLoaded: false,
+    historyCursor: null,
+    historyHasMore: false,
+    historyLoading: true,
+  });
+
+  list.resolve({
+    items: [{ id: "old-run", projectId: "project-a", kind: "request", name: "Old root" }],
+    nextCursor: null,
+  });
+  await pending;
+
+  assert.deepEqual(state.historyRuns, []);
+  assert.equal(state.historyLoaded, false);
 });
 
 test("two overlapping project reloads cannot let the older load win", async () => {

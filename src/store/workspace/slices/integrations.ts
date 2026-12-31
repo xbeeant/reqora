@@ -14,6 +14,7 @@ import type { IntegrationsSlice } from "../types.ts";
 
 export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice => {
   const { set, get, mutate } = ctx;
+  let grpcInvokeToken = 0;
   return {
     // ---- MCP 服务器 ----
     setMcpModalOpen: (open) => {
@@ -178,8 +179,15 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
       }
     },
 
-    selectGrpcMethod: (path) =>
-      set({ grpcMethodPath: path, grpcResult: null, grpcError: null }),
+    selectGrpcMethod: (path) => {
+      grpcInvokeToken += 1;
+      set({
+        grpcMethodPath: path,
+        grpcResult: null,
+        grpcError: null,
+        ...(get().grpcBusy === "invoke" ? { grpcBusy: null } : {}),
+      });
+    },
 
     setGrpcAddress: (address) => set({ grpcAddress: address }),
     setGrpcMessage: (message) => set({ grpcMessage: message }),
@@ -201,6 +209,7 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
       const idx = withoutSlash.lastIndexOf("/");
       const service = withoutSlash.slice(0, idx);
       const method = withoutSlash.slice(idx + 1);
+      const invokeToken = ++grpcInvokeToken;
       set({ grpcBusy: "invoke", grpcError: null, grpcResult: null });
       try {
         const result = await api.grpcInvoke({
@@ -213,8 +222,10 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
           verifyTls: grpcVerifyTls,
           caPem: grpcCaPem.trim() || undefined,
         });
+        if (invokeToken !== grpcInvokeToken) return;
         set({ grpcBusy: null, grpcResult: result });
       } catch (error) {
+        if (invokeToken !== grpcInvokeToken) return;
         set({ grpcBusy: null, grpcError: messageOf(error) });
       }
     },

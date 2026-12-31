@@ -103,9 +103,15 @@ export function RequestEditor() {
     (state) =>
       state.activeTab?.kind === "history" || state.activeTab?.kind === "revision",
   );
-  const introspecting = useWorkspace((state) => state.introspecting);
-  const introspectionSchema = useWorkspace((state) => state.introspectionSchema);
-  const introspectionError = useWorkspace((state) => state.introspectionError);
+  const introspecting = useWorkspace(
+    (state) => state.introspecting && state.introspectionOwnerId === state.draft.id,
+  );
+  const introspectionSchema = useWorkspace((state) =>
+    state.introspectionOwnerId === state.draft.id ? state.introspectionSchema : null,
+  );
+  const introspectionError = useWorkspace((state) =>
+    state.introspectionOwnerId === state.draft.id ? state.introspectionError : null,
+  );
   const introspect = useWorkspace((state) => state.introspect);
   const clearIntrospection = useWorkspace((state) => state.clearIntrospection);
 

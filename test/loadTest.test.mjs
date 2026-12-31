@@ -136,7 +136,47 @@ test("emitK6Script keeps iterations as total requests across all targets", () =>
     concurrency: 2,
   });
   const script = emitK6Script(plan);
-  assert.match(script, /exec\.scenario\.iterationInTest % TARGETS\.length/);
+  assert.match(script, /const target = TARGETS\[[^\n]+% TARGETS\.length\];/);
   assert.equal((script.match(/http\.request\(/g) ?? []).length, 1);
   assert.doesNotMatch(script, /for \(const target of TARGETS\)/);
+});
+
+test("emitK6Script offsets per-worker iterations so collection targets stay balanced", () => {
+  const { plan } = buildLoadPlan(snapshot, { collection: "Smoke" }, {
+    iterations: 7,
+    concurrency: 3,
+  });
+  const script = emitK6Script(plan);
+  const optionsMatch = script.match(/export const options = ([\s\S]*?);\n/);
+  const offsetMatch = script.match(/const TARGET_OFFSETS = ([\s\S]*?);\n/);
+  assert.ok(optionsMatch);
+  assert.ok(offsetMatch, "each scenario needs its own global iteration offset");
+  const scenarios = JSON.parse(optionsMatch[1]).scenarios;
+  const offsets = JSON.parse(offsetMatch[1]);
+  assert.deepEqual(offsets, { worker_1: 0, worker_2: 3, worker_3: 5 });
+  assert.match(
+    script,
+    /const target = TARGETS\[\(\(TARGET_OFFSETS\[exec\.scenario\.name\] \?\? 0\) \+ exec\.scenario\.iterationInTest\) % TARGETS\.length\];/,
+  );
+
+  const visits = [0, 0];
+  for (const [name, scenario] of Object.entries(scenarios)) {
+    for (let iteration = 0; iteration < scenario.iterations; iteration += 1) {
+      visits[(offsets[name] + iteration) % plan.targets.length] += 1;
+    }
+  }
+  assert.deepEqual(visits, [4, 3]);
+});
+
+test("emitK6Script makes failed status checks fail the k6 process", () => {
+  const { plan } = buildLoadPlan(snapshot, { collection: "Smoke" }, {
+    iterations: 2,
+    concurrency: 1,
+    failOnStatus: 450,
+  });
+  const script = emitK6Script(plan);
+  const optionsMatch = script.match(/export const options = ([\s\S]*?);\n/);
+  assert.ok(optionsMatch);
+  const options = JSON.parse(optionsMatch[1]);
+  assert.deepEqual(options.thresholds, { checks: ["rate==1"] });
 });

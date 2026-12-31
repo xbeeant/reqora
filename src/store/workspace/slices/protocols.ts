@@ -39,18 +39,31 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
   const { set, get, mutate, runtime } = ctx;
   // Latest TCP debug attempt; older completions must not overwrite it.
   let tcpRunToken = 0;
+  let introspectionRunToken = 0;
   return {
     // ---- GraphQL introspection ----
 
     introspect: async () => {
       const state = get();
-      if (state.introspecting) return;
+      const originRequestId = state.draft.id;
+      if (
+        state.introspecting &&
+        state.introspectionOwnerId === originRequestId
+      ) {
+        return;
+      }
       if (state.draft.body.type !== "graphql") {
-        set({ introspectionError: t("store.graphql.notGraphql") });
+        set({
+          introspectionOwnerId: originRequestId,
+          introspectionError: t("store.graphql.notGraphql"),
+        });
         return;
       }
       if (!state.draft.url.trim()) {
-        set({ introspectionError: t("store.send.urlRequired") });
+        set({
+          introspectionOwnerId: originRequestId,
+          introspectionError: t("store.send.urlRequired"),
+        });
         return;
       }
       const environment = state.snapshot.environments.find(
@@ -58,7 +71,13 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       );
       const originEpoch = runtime?.workspaceEpoch;
       const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
-      set({ introspecting: true, introspectionError: null });
+      const runToken = ++introspectionRunToken;
+      set({
+        introspecting: true,
+        introspectionOwnerId: originRequestId,
+        introspectionError: null,
+        introspectionSchema: null,
+      });
       try {
         // 直接走 sendRequest：不经过脚本管线，也不写请求历史。
         const response = await sendRequest(
@@ -78,17 +97,34 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
             settings: state.snapshot.settings,
           },
         );
-        if (!isOriginWorkspace()) return;
+        if (runToken !== introspectionRunToken || !isOriginWorkspace()) return;
         const schema = parseIntrospection(response);
-        set({ introspecting: false, introspectionSchema: schema });
+        set({
+          introspecting: false,
+          introspectionOwnerId: originRequestId,
+          introspectionSchema: schema,
+          introspectionError: null,
+        });
       } catch (error) {
-        if (!isOriginWorkspace()) return;
-        set({ introspecting: false, introspectionError: messageOf(error), introspectionSchema: null });
+        if (runToken !== introspectionRunToken || !isOriginWorkspace()) return;
+        set({
+          introspecting: false,
+          introspectionOwnerId: originRequestId,
+          introspectionError: messageOf(error),
+          introspectionSchema: null,
+        });
       }
     },
 
-    clearIntrospection: () =>
-      set({ introspectionSchema: null, introspectionError: null }),
+    clearIntrospection: () => {
+      introspectionRunToken += 1;
+      set({
+        introspecting: false,
+        introspectionOwnerId: null,
+        introspectionSchema: null,
+        introspectionError: null,
+      });
+    },
 
     duplicateScenario: (id) => {
       const state = get();
