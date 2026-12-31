@@ -9,8 +9,8 @@ use gpui_kit::TestSupportExt;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    App, Context, MouseButton, SharedString, StatefulInteractiveElement, TestAppContext, Window,
-    div, px,
+    App, Context, Focusable, MouseButton, SharedString, StatefulInteractiveElement, TestAppContext,
+    Window, div, px,
 };
 use reqora_gpui::state::{Intent, SideView};
 use reqora_gpui::theme::ThemeMode;
@@ -303,6 +303,231 @@ fn long_context_menu_scrolls_and_keeps_offset_across_frames(cx: &mut TestAppCont
             rerendered.origin.y, after.origin.y,
             "scroll offset must persist across renders"
         );
+    })
+    .unwrap();
+}
+
+struct ModalFocusHarness {
+    modal_focus: gpui_kit::FocusHandle,
+    background_before: gpui_kit::FocusHandle,
+    background_after: gpui_kit::FocusHandle,
+    input: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    input_focus_slot: Arc<Mutex<Option<gpui_kit::FocusHandle>>>,
+    snap: WorkspaceSnapshot,
+}
+
+impl Render for ModalFocusHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Ok(mut slot) = self.input_focus_slot.lock() {
+            *slot = Some(self.input.read(cx).focus_handle(cx));
+        }
+        let inputs = std::collections::HashMap::from([(
+            "modal:collection.create.name".to_string(),
+            self.input.clone(),
+        )]);
+        let cx = Cx {
+            snap: &self.snap,
+            mode: ThemeMode::Light,
+            view: SideView::Apis,
+            detail_tab: reqora_gpui::state::DetailTab::Debug,
+            editor_tab: reqora_gpui::state::EditorTab::Params,
+            response_tab: reqora_gpui::state::ResponseTab::Body,
+            show_console: false,
+            stacked: false,
+            dispatch: None,
+            inputs: &inputs,
+            textareas: &Default::default(),
+            var_menu: None,
+            context_menu: None,
+            window_width: 1280.,
+            window_height: 820.,
+            split_h: None,
+            split_v: None,
+        };
+        div()
+            .id("modal-focus-harness")
+            .test_support()
+            .tab_group()
+            .w(px(1000.))
+            .h(px(800.))
+            .child(
+                div()
+                    .id("background-before")
+                    .test_support()
+                    .tab_index(0)
+                    .track_focus(&self.background_before),
+            )
+            .child(reqora_gpui::ui::modals::modal_overlay_with_focus(
+                &cx,
+                &self.modal_focus,
+            ))
+            .child(
+                div()
+                    .id("background-after")
+                    .test_support()
+                    .tab_index(0)
+                    .track_focus(&self.background_after),
+            )
+    }
+}
+
+#[gpui_kit::test]
+fn modal_focus_trap_cycles_in_dialog_and_never_enters_background(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let modal_focus = cx.update(|cx| cx.focus_handle());
+    let background_before = cx.update(|cx| cx.focus_handle());
+    let background_after = cx.update(|cx| cx.focus_handle());
+    let background_before_for_assert = background_before.clone();
+    let background_after_for_assert = background_after.clone();
+    let input_focus_slot = Arc::new(Mutex::new(None));
+    let input_focus_slot_for_window = input_focus_slot.clone();
+    let snap = WorkspaceSnapshot {
+        modal: "collection-create".into(),
+        ..Default::default()
+    };
+    let window = cx
+        .add_window(|window, cx| {
+            let input = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .default_value("dialog input")
+            });
+            ModalFocusHarness {
+                modal_focus: modal_focus.clone(),
+                background_before,
+                background_after,
+                input,
+                input_focus_slot: input_focus_slot_for_window,
+                snap,
+            }
+        })
+        .into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("in-modal:collection.create.name").is_some(),
+            "the dialog input must be mounted"
+        );
+        let input_focus = input_focus_slot
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("dialog input focus handle");
+        window.focus(&input_focus, cx);
+        window.render_frame(cx);
+        assert_eq!(
+            gpui_kit::base::active_focus_trap(window, cx),
+            Some(modal_focus.clone()),
+            "the rendered dialog must register the active focus trap"
+        );
+        assert!(
+            modal_focus.contains_focused(window, cx),
+            "the actual dialog input must sit inside the focus trap"
+        );
+        for step in 0..12 {
+            window.press("tab", cx);
+            let focused = window.focused(cx);
+            assert_ne!(
+                focused,
+                Some(background_before_for_assert.clone()),
+                "Tab step {step} entered the background control before the dialog"
+            );
+            assert_ne!(
+                focused,
+                Some(background_after_for_assert.clone()),
+                "Tab step {step} entered the background control after the dialog"
+            );
+            assert!(
+                modal_focus.contains_focused(window, cx),
+                "Tab step {step} escaped the modal focus trap"
+            );
+        }
+        for step in 0..12 {
+            window.press("shift-tab", cx);
+            assert!(
+                modal_focus.contains_focused(window, cx),
+                "Shift-Tab step {step} escaped the modal focus trap"
+            );
+        }
+    })
+    .unwrap();
+}
+
+struct SyncModeModalHarness {
+    focus_handle: gpui_kit::FocusHandle,
+    git_dir: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    commit_message: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+    snap: WorkspaceSnapshot,
+}
+
+impl Render for SyncModeModalHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let inputs = std::collections::HashMap::from([
+            ("modal:gitSyncDir".to_string(), self.git_dir.clone()),
+            (
+                "modal:gitCommitMessage".to_string(),
+                self.commit_message.clone(),
+            ),
+        ]);
+        let cx = Cx {
+            snap: &self.snap,
+            mode: ThemeMode::Light,
+            view: SideView::Apis,
+            detail_tab: reqora_gpui::state::DetailTab::Debug,
+            editor_tab: reqora_gpui::state::EditorTab::Params,
+            response_tab: reqora_gpui::state::ResponseTab::Body,
+            show_console: false,
+            stacked: false,
+            dispatch: None,
+            inputs: &inputs,
+            textareas: &Default::default(),
+            var_menu: None,
+            context_menu: None,
+            window_width: 1280.,
+            window_height: 820.,
+            split_h: None,
+            split_v: None,
+        };
+        div()
+            .id("sync-modal-harness")
+            .test_support()
+            .track_focus(&self.focus_handle)
+            .w(px(1000.))
+            .h(px(800.))
+            .child(reqora_gpui::ui::modals::modal_overlay(&cx))
+    }
+}
+
+#[gpui_kit::test]
+fn sync_mode_modal_mounts_its_registered_inputs(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let focus_handle = cx.update(|cx| cx.focus_handle());
+    let mut snap = WorkspaceSnapshot {
+        modal: "sync-mode".into(),
+        sync_mode: "git".into(),
+        ..Default::default()
+    };
+    snap.modal_fields
+        .insert("gitSyncDir".into(), "/tmp/reqora-sync".into());
+    snap.modal_fields
+        .insert("gitCommitMessage".into(), "sync all changes".into());
+    let window = cx
+        .add_window(|window, cx| SyncModeModalHarness {
+            focus_handle,
+            git_dir: cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .default_value("/tmp/reqora-sync")
+            }),
+            commit_message: cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .default_value("sync all changes")
+            }),
+            snap,
+        })
+        .into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("in-modal:gitSyncDir").is_some());
+        assert!(window.try_find("in-modal:gitCommitMessage").is_some());
     })
     .unwrap();
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -9,6 +9,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useWorkspace } from "../store/workspace";
 import { t, useLang, useT } from "../i18n";
+import { truncateCodePoints } from "../lib/unicodeText.ts";
 import type { HttpVersion, NamedDbConnection, WorkspaceSettings } from "../types";
 import {
   cloudProjectFor, isCloudServerConfigured, normalizeCloudBaseUrl,
@@ -23,6 +24,7 @@ import { SyncModePanel } from "./SyncModePanel";
 import { ConfirmDialog } from "./ConfirmDialog";
 import pkg from "../../package.json";
 import { INPUT_CLS, Badge, Field, InfoRow, ListRow, MiniButton, NumberInput, Section, SegmentInput, SelectInput, TextArea, TextInput, Toggle } from "./settingsCenter/FormAtoms";
+import { useFocusTrap } from "./useFocusTrap";
 
 /* Navigation — grouped by function, collaboration first and default. */
 type TabId =
@@ -211,6 +213,8 @@ function commit(d: Draft): void {
 export function SettingsCenter() {
   const open = useWorkspace((state) => state.settingsModalOpen);
   const setOpen = useWorkspace((state) => state.setSettingsModalOpen);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, dialogRef);
   // Subscribe to every value the panels render. Reading a one-off getState()
   // snapshot leaves the UI stale after login / logout / project / list edits.
   const scriptLibrary = useWorkspace((state) => state.snapshot.scriptLibrary);
@@ -681,7 +685,7 @@ export function SettingsCenter() {
                 <InfoRow icon={Info} title={t("shell.noSnippets")}>{t("shell.noSnippetsDesc")}</InfoRow>
               ) : scripts.map((item) => (
                 <ListRow key={item.id} title={item.name}
-                  subtitle={item.description || item.code.slice(0, 60)}
+                  subtitle={item.description || truncateCodePoints(item.code, 60)}
                   right={<MiniButton icon={Trash} tone="danger"
                     onClick={() => useWorkspace.getState().deleteScriptSnippet(item.id)}>{t("shell.delete")}</MiniButton>} />
               ))}
@@ -829,7 +833,7 @@ export function SettingsCenter() {
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
         onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-        <div role="dialog" aria-modal="true" aria-label={t("shell.settings")}
+        <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("shell.settings")}
           className="flex h-[min(680px,90vh)] w-[min(940px,94vw)] flex-col overflow-hidden rounded-xl border border-surface-border bg-surface shadow-panel">
           <div className="flex h-14 shrink-0 items-center justify-between border-b border-surface-border px-5">
             <div className="flex items-center gap-2.5">

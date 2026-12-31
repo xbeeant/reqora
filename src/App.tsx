@@ -24,6 +24,7 @@ import { Button } from "./components/ui";
 import { useT } from "./i18n";
 import { useWorkspace, startExternalChangeWatch, stopExternalChangeWatch, checkExternalChanges } from "./store/workspace";
 import { runtimeLabel } from "./lib/runtimeLabel.ts";
+import { globalShortcutFor } from "./lib/globalShortcuts.ts";
 
 const VIEW_KEY = "reqora.sideView";
 
@@ -159,20 +160,19 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.metaKey && !event.ctrlKey) return;
-      if (event.key === "Enter") {
-        event.preventDefault();
+      const modalOpen = document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+      const shortcut = globalShortcutFor(event, modalOpen);
+      if (!shortcut) return;
+      event.preventDefault();
+      if (shortcut === "send") {
         void send();
-      } else if (event.key.toLowerCase() === "k") {
-        event.preventDefault();
+      } else if (shortcut === "search") {
         setSearchModalOpen(true);
-      } else if (event.key === "\`") {
+      } else if (shortcut === "console") {
         // Apifox-style: ⌘` toggles the bottom console.
-        event.preventDefault();
         const current = useWorkspace.getState().consoleOpen;
         setConsoleOpen(!current);
-      } else if (event.key.toLowerCase() === "s") {
-        event.preventDefault();
+      } else {
         // Frozen tabs (execution run / saved revision) are snapshots — never
         // write them back into a collection. Send / load test remain available.
         if (activeTab?.kind === "history" || activeTab?.kind === "revision") return;

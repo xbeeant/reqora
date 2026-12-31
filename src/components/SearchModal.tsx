@@ -3,6 +3,7 @@ import { CornerDownLeft, FileText, FlaskConical, Search, Send } from "lucide-rea
 import { useWorkspace } from "../store/workspace";
 import { useLang, useT } from "../i18n";
 import { matchesKind, matchesNeedle, parseSearchQuery } from "../lib/searchQuery.ts";
+import { useFocusTrap } from "./useFocusTrap";
 
 type Hit =
   | { kind: "request"; id: string; collectionId: string; method: string; title: string; sub: string }
@@ -36,9 +37,11 @@ export function SearchModal() {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const t = useT();
   // hits 的 useMemo 内含译文，语言切换时需重算。
   const lang = useLang();
+  useFocusTrap(open, dialogRef);
 
   useEffect(() => {
     if (open) {
@@ -120,6 +123,8 @@ export function SearchModal() {
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={t("shell.globalSearch")}

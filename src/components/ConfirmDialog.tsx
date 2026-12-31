@@ -1,8 +1,10 @@
 import { useEffect } from "react";
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle } from "lucide-react";
 import { useT } from "../i18n";
 import { Button } from "./ui";
+import { useFocusTrap } from "./useFocusTrap";
 
 /**
  * Lightweight confirmation dialog. Rendered into document.body with a higher
@@ -27,6 +29,8 @@ export function ConfirmDialog({
   onCancel: () => void;
 }) {
   const t = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, dialogRef);
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -49,6 +53,8 @@ export function ConfirmDialog({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}

@@ -7,6 +7,7 @@ import { Children, isValidElement, useEffect, useMemo, useRef, useState } from "
 import { Check, ChevronDown, Loader2, X } from "lucide-react";
 import { useT } from "../i18n";
 import type { HttpMethod } from "../types";
+import { useFocusTrap } from "./useFocusTrap";
 
 export const inputClass =
   "w-full rounded-md border border-surface-border bg-surface px-2.5 py-1.5 text-sm text-ink outline-none transition placeholder:text-ink-faint focus:border-brand-400 focus:ring-2 focus:ring-brand-100 disabled:bg-surface-sunken";
@@ -452,6 +453,8 @@ export function Modal({
   width?: string;
 }) {
   const t = useT();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, dialogRef);
   if (!open) return null;
 
   return (
@@ -462,6 +465,8 @@ export function Modal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}

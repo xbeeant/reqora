@@ -3,7 +3,8 @@
 //! data that exists and labels the boundary instead of faking actions.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, MouseButton, div, px};
+use gpui_kit::base::FocusTrapElement;
+use gpui_kit::{Div, MouseButton, Role, StatefulInteractiveElement, div, px};
 use serde_json::{Value, json};
 
 use crate::state::{Intent, SideView};
@@ -1119,7 +1120,7 @@ fn sync_mode_body(cx: &Cx<'_>) -> Div {
         let auto_pull = snap.git_auto_pull;
         let commit_message = m(cx, "gitCommitMessage");
         col = col.child(div().flex().items_center().gap(px(6.))
-            .child(div().w(px(300.)).child(field(cx, "gitSyncDir", "Git 同步目录（reqora.*.yaml）")))
+            .child(div().w(px(300.)).child(field(cx, "modal:gitSyncDir", "Git 同步目录（reqora.*.yaml）")))
             .child(button(cx, "sync-pick-dir", "选择目录", || sync_op("pick-dir")))
             .child(button(cx, "sync-apply-dir", "应用目录", move || {
                 Intent::SyncOp(json!({ "op": "set-dir", "dir": dir_value.clone() }))
@@ -1136,7 +1137,7 @@ fn sync_mode_body(cx: &Cx<'_>) -> Div {
             }))
             .child(button(cx, "sync-push", "推送", || git_sync_op("run-action", "push")))
             .child(button(cx, "sync-init", "初始化仓库", || git_sync_op("run-action", "init"))));
-        col = col.child(div().w(px(360.)).child(field(cx, "gitCommitMessage", "提交说明（可选）")));
+        col = col.child(div().w(px(360.)).child(field(cx, "modal:gitCommitMessage", "提交说明（可选）")));
         if let Some(status) = snap.git_status.as_ref() {
             let available = status.get("available").and_then(Value::as_bool).unwrap_or(false);
             let repo = status.get("repo").and_then(Value::as_bool).unwrap_or(false);
@@ -1365,6 +1366,20 @@ fn generic_confirm_body(cx: &Cx<'_>, title: &str, hint: &str) -> Div {
 // ---------------------------------------------------------------------------
 
 pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
+    modal_overlay_inner(cx, None)
+}
+
+pub fn modal_overlay_with_focus(
+    cx: &Cx<'_>,
+    focus_handle: &gpui_kit::FocusHandle,
+) -> gpui_kit::AnyElement {
+    modal_overlay_inner(cx, Some(focus_handle))
+}
+
+fn modal_overlay_inner(
+    cx: &Cx<'_>,
+    focus_handle: Option<&gpui_kit::FocusHandle>,
+) -> gpui_kit::AnyElement {
     let key = cx.snap.modal.clone();
     if key.is_empty() {
         return div().into_any_element();
@@ -1508,28 +1523,39 @@ pub fn modal_overlay(cx: &Cx<'_>) -> gpui_kit::AnyElement {
         .on_mouse_down(MouseButton::Left, move |_, _, _| {
             if let Some(dispatch) = &backdrop_dispatch { dispatch(Intent::CloseModal); }
         });
-    let dialog = super::widgets::with_accessibility(
+    let dialog = div().occlude()
+        .shadow(super::widgets::modal_shadow_styles(cx.mode))
+        .w(px(width)).max_h(px(max_h)).rounded(px(12.))
+        .border_1().border_color(p.border).bg(p.surface)
+        .p(px(20.)).flex().flex_col().gap(px(10.))
+        .child(div().flex().items_center().gap(px(8.))
+            .child(super::widgets::text(title.clone(), 14., p.ink, gpui_kit::FontWeight::SEMIBOLD))
+            .child(div().ml_auto().child(close)))
+        .child(label(hint, 10.5, p.ink_faint))
+        .child(div().h(px(1.)).bg(p.border))
+        .child(div().flex_1().min_h(px(0.)).min_w(px(0.)).scroll_y().child(body))
+        .when_some(footer, |el, footer| el
+            .child(div().h(px(1.)).bg(p.border))
+            .child(footer));
+    let dialog = if let Some(focus_handle) = focus_handle {
+        dialog
+            .id("reqora-modal-dialog")
+            .tab_stop(false)
+            .role(Role::Dialog)
+            .aria_label(title)
+            .focus_trap("reqora-modal-focus-trap", focus_handle)
+            .into_any_element()
+    } else {
+        super::widgets::with_accessibility(
         // Block mouse hit-testing from falling through the dialog to
         // the backdrops behind it: otherwise every click on content
         // inside the dialog also triggers the backdrop's CloseModal.
-        div().occlude()
-            .shadow(super::widgets::modal_shadow_styles(cx.mode))
-            .w(px(width)).max_h(px(max_h)).rounded(px(12.))
-            .border_1().border_color(p.border).bg(p.surface)
-            .p(px(20.)).flex().flex_col().gap(px(10.))
-            .child(div().flex().items_center().gap(px(8.))
-                .child(super::widgets::text(title.clone(), 14., p.ink, gpui_kit::FontWeight::SEMIBOLD))
-                .child(div().ml_auto().child(close)))
-            .child(label(hint, 10.5, p.ink_faint))
-            .child(div().h(px(1.)).bg(p.border))
-            .child(div().flex_1().min_h(px(0.)).min_w(px(0.)).scroll_y().child(body))
-            .when_some(footer, |el, footer| el
-                .child(div().h(px(1.)).bg(p.border))
-                .child(footer)),
+        dialog,
         "reqora-modal-dialog",
         gpui_kit::Role::Dialog,
         title,
-    );
+        )
+    };
     super::widgets::entrance_animation(
         div().absolute().inset_0().flex().items_center().justify_center()
             .child(backdrop)

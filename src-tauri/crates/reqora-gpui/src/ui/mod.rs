@@ -1568,6 +1568,7 @@ pub struct AppView {
     split_v: gpui_kit::Entity<ResizableState>,
     sidebar_split: gpui_kit::Entity<ResizableState>,
     focus_handle: gpui_kit::FocusHandle,
+    modal_focus_handle: gpui_kit::FocusHandle,
     /// Id of the currently focused registered input (cached once per render
     /// from `sync_inputs`, so keystroke handlers locate it in O(1)).
     focused_input_id: Option<String>,
@@ -1637,6 +1638,77 @@ fn should_sync_input(sync: bool, focused: bool, context_changed: bool) -> bool {
     sync && (!focused || context_changed)
 }
 
+fn modal_allows_workspace_shortcut(modal: &str) -> bool {
+    modal.is_empty()
+}
+
+fn modal_input_prefix(modal: &str) -> Option<&'static str> {
+    match modal {
+        "collection-create" => Some("modal:collection.create."),
+        "collection-rename" => Some("modal:collection.rename."),
+        "collection-folder-create" => Some("modal:collection.folder."),
+        "folder-rename" => Some("modal:folder.rename."),
+        "collection-auth" => Some("modal:collection.auth."),
+        "request-create" => Some("modal:request.create."),
+        "request-rename" => Some("modal:request.rename."),
+        "request-actions" => Some("modal:request."),
+        "case-create" => Some("modal:case.create."),
+        "case-edit" => Some("modal:case.edit."),
+        "scenario-create" => Some("modal:scenario.create."),
+        "scenario-edit" => Some("modal:scenario.edit."),
+        "step-edit" => Some("modal:step."),
+        "extract-add" => Some("modal:extract."),
+        "dataset-edit" => Some("modal:dataset."),
+        "suite-create" => Some("modal:suite.create."),
+        "suite-edit" => Some("modal:suite.edit."),
+        "model-generate" => Some("modal:model.gen."),
+        "doc-create" => Some("modal:doc.create."),
+        "mock-rule" => Some("modal:mock.rule."),
+        "ai-generate" => Some("modal:ai."),
+        "project-switcher" => Some("modal:project."),
+        "curl-current" => Some("modal:curl."),
+        "bulk-query" | "bulk-edit-rows" => Some("modal:bulk.text"),
+        "bulk-edit" => Some("modal:bulk.method"),
+        "script-save" => Some("modal:script.saveName"),
+        "mcp" => Some("modal:mcp."),
+        "grpc" => Some("modal:grpc."),
+        _ => None,
+    }
+}
+
+fn modal_input_ids(snap: &WorkspaceSnapshot) -> Vec<String> {
+    let mode = snap.modal.as_str();
+    let prefix = modal_input_prefix(mode);
+    collect_input_specs(snap)
+        .into_iter()
+        .filter(|spec| match mode {
+            "search" => spec.id == "search.input",
+            "settings" => {
+                spec.id.starts_with("setting:")
+                    || spec.id == "modal:settings.search"
+                    || spec.id == "modal:loginName"
+                    || spec.id == "modal:loginPassword"
+                    || spec.id.starts_with("modal:snippet.")
+                    || spec.id.starts_with("modal:db.")
+                    || spec.id == "modal:project.newName"
+            }
+            "environment" => {
+                spec.id.starts_with("envv:")
+                    || spec.id.starts_with("envh:")
+                    || spec.id.starts_with("modal:env.")
+            }
+            "import-export" => {
+                spec.id.starts_with("modal:import.") || spec.id.starts_with("modal:export.")
+            }
+            "sync-mode" => {
+                spec.id == "modal:gitSyncDir" || spec.id == "modal:gitCommitMessage"
+            }
+            _ => prefix.is_some_and(|prefix| spec.id.starts_with(prefix)),
+        })
+        .map(|spec| spec.id)
+        .collect()
+}
+
 /// S2: layout values to apply on this render. Returns `None` while the
 /// workspace is still loading so the initial frame keeps its default geometry,
 /// and re-emits the values whenever an external reload changes them.
@@ -1676,6 +1748,7 @@ impl AppView {
         let workspace = crate::workspace::Workspace::start();
         workspace.dispatch(Intent::LoadWorkspace);
         let focus_handle = cx.focus_handle();
+        let modal_focus_handle = cx.focus_handle();
         let split_h = cx.new(|_| ResizableState::default());
         let split_v = cx.new(|_| ResizableState::default());
         let sidebar_split = cx.new(|_| ResizableState::default());
@@ -1693,8 +1766,7 @@ impl AppView {
         let weak = cx.weak_entity();
         let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = weak.update(cx, |view, cx| {
-                if !view.handle_modal_focus_trap(event, window, cx)
-                    && !view.handle_picker_keystroke(event, cx)
+                if !view.handle_picker_keystroke(event, cx)
                     && !view.handle_script_tab_keystroke(event, window, cx)
                 {
                     view.handle_var_keystroke(event, window, cx);
@@ -1716,6 +1788,7 @@ impl AppView {
             split_v,
             sidebar_split,
             focus_handle,
+            modal_focus_handle,
             focused_input_id: None,
             applied_lang: None,
             var_highlight: 0,
@@ -1851,46 +1924,6 @@ impl AppView {
             return true;
         }
         false
-    }
-
-    /// Focus handles of currently mounted modal inputs (inputs and textareas
-    /// are rebuilt from the active modal's specs on each context change).
-    fn modal_focus_handles(&self, cx: &Context<Self>) -> Vec<gpui_kit::FocusHandle> {
-        self.inputs.values()
-            .map(|entity| entity.read(cx).focus_handle(cx))
-            .chain(self.textareas.values()
-                .map(|entity| entity.read(cx).focus_handle(cx)))
-            .collect()
-    }
-
-    /// Modal focus trap: Tab / Shift-Tab cycle strictly inside the open modal
-    /// instead of escaping to the workbench behind the backdrop.
-    fn handle_modal_focus_trap(
-        &mut self,
-        event: &gpui_kit::KeystrokeEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let snap = self.workspace.snapshot();
-        if snap.modal.is_empty() || event.keystroke.key.as_str() != "tab" {
-            return false;
-        }
-        let handles = self.modal_focus_handles(cx);
-        if handles.is_empty() {
-            return false;
-        }
-        let current = handles.iter().position(|handle| handle.is_focused(window));
-        let shift = event.keystroke.modifiers.shift;
-        let next = match (current, shift) {
-            (Some(index), true) => (index + handles.len() - 1) % handles.len(),
-            (Some(index), false) => (index + 1) % handles.len(),
-            (None, true) => handles.len() - 1,
-            (None, false) => 0,
-        };
-        window.focus(&handles[next], cx);
-        cx.stop_propagation();
-        cx.notify();
-        true
     }
 
     /// Keyboard navigation for topbar / editor picker dropdowns: Arrow keys,
@@ -2121,11 +2154,32 @@ impl AppView {
             window.focus(&handle, cx);
         }
         if context_changed && !snap.modal.is_empty() {
-            let handles = self.modal_focus_handles(cx);
-            if !handles.iter().any(|handle| handle.is_focused(window))
-                && let Some(handle) = handles.first()
-            {
-                window.focus(handle, cx);
+            let modal_ids = modal_input_ids(snap);
+            let modal_focused = modal_ids.iter().any(|id| {
+                self.inputs
+                    .get(id)
+                    .is_some_and(|entity| entity.read(cx).focus_handle(cx).is_focused(window))
+                    || self
+                        .textareas
+                        .get(id)
+                        .is_some_and(|entity| entity.read(cx).focus_handle(cx).is_focused(window))
+            });
+            if !modal_focused {
+                let first = modal_ids.iter().find_map(|id| {
+                    self.inputs
+                        .get(id)
+                        .map(|entity| entity.read(cx).focus_handle(cx))
+                        .or_else(|| {
+                            self.textareas
+                                .get(id)
+                                .map(|entity| entity.read(cx).focus_handle(cx))
+                        })
+                });
+                if let Some(handle) = first {
+                    window.focus(&handle, cx);
+                } else {
+                    window.focus(&self.modal_focus_handle, cx);
+                }
             }
         }
     }
@@ -2263,48 +2317,60 @@ impl Render for AppView {
         div().relative().size_full().flex().flex_col().bg(p.surface).text_color(p.ink)
             .font_family("-apple-system")
             .track_focus(&self.focus_handle)
+            .tab_group()
             .key_context("Workspace")
             .on_action(cx.listener(|this: &mut AppView, _: &SendAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::SendCurrent);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &SaveAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::SaveRequest);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &CancelAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::CancelSend(String::new()));
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &ConsoleAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::ToggleConsole);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &SearchAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::OpenModal("search".into()));
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &ThemeAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::ToggleTheme);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &NewTabAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::NewRequest);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &CloseTabAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::CloseActiveTab);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &ProtocolDockAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::ToggleProtocolDock);
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &SettingsAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 this.workspace.dispatch(Intent::OpenModal("settings".into()));
                 cx.notify();
             }))
             .on_action(cx.listener(|this: &mut AppView, _: &LangAction, _: &mut Window, cx: &mut Context<Self>| {
+                if !modal_allows_workspace_shortcut(&this.workspace.snapshot().modal) { return; }
                 let next = Lang::from_code(&this.workspace.snapshot().lang).toggle().code().to_string();
                 this.workspace.dispatch(Intent::UpdateSettings("lang".into(), next));
                 cx.notify();
@@ -2369,7 +2435,10 @@ impl Render for AppView {
             .child(statusbar(&render_cx))
             .child(modals::load_overlay(&render_cx))
             .child(widgets::toast_bar(&render_cx))
-            .child(modals::modal_overlay(&render_cx))
+            .child(modals::modal_overlay_with_focus(
+                &render_cx,
+                &self.modal_focus_handle,
+            ))
             .children(self::context_menu::overlay(
                 &render_cx,
                 snap.context_menu.as_ref(),
@@ -2554,6 +2623,17 @@ mod tests {
         let switched = input_sync_context(&snap);
         snap.settings_tab = "ai".into();
         assert_ne!(input_sync_context(&snap), switched, "switching settings tab forces sync");
+    }
+
+    #[test]
+    fn open_modal_blocks_workspace_shortcuts() {
+        assert!(modal_allows_workspace_shortcut(""));
+        for modal in ["settings", "search", "collection-create", "confirm"] {
+            assert!(
+                !modal_allows_workspace_shortcut(modal),
+                "{modal} must keep save/send/search/close-tab shortcuts off the background workbench"
+            );
+        }
     }
 }
 
