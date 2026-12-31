@@ -1109,3 +1109,334 @@ test("flushBeforeSwitch uses the optimistic lock and skips unneeded full writes"
   await assert.doesNotReject(() => ctx.flushBeforeSwitch());
   assert.equal(ctx.runtime.pendingFullSave, false);
 });
+
+test("resetWorkspace in flight must not seed the project that becomes active", async () => {
+  const { createRequestRunSlice } = await import("../src/store/workspace/slices/requestRun.ts");
+  const snapshotA = snapshotWithRequest("req-a");
+  const snapshotB = snapshotWithRequest("req-b");
+  const runtime = {
+    workspaceEpoch: 0,
+    workspaceAbort: new AbortController(),
+    persistTimer: undefined,
+  };
+  let state;
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  let cleared = 0;
+  const slice = createRequestRunSlice({
+    set,
+    get,
+    runtime,
+    recordHistory: () => {},
+    clearPending: () => {
+      cleared += 1;
+    },
+  });
+  state = {
+    ...slice,
+    snapshot: snapshotA,
+    projectsState: {
+      activeProjectId: "project-a",
+      projects: [{ id: "project-a", name: "A", active: true }],
+    },
+    workspaceRev: 1,
+    isLoading: false,
+  };
+
+  const reset = deferred();
+  const commands = [];
+  invokeHandler = (command) => {
+    commands.push(command);
+    if (command === "reset_workspace") return reset.promise;
+    if (command === "save_workspace") return Promise.resolve({ rev: 5 });
+    return Promise.resolve(null);
+  };
+
+  const pending = slice.resetWorkspace();
+  await flush();
+
+  // The user switches to project B while the destructive reset is still in
+  // flight; reinitialize() bumps the epoch and replaces the snapshot.
+  runtime.workspaceEpoch += 1;
+  set({
+    snapshot: snapshotB,
+    projectsState: {
+      activeProjectId: "project-b",
+      projects: [{ id: "project-b", name: "B", active: true }],
+    },
+    workspaceRev: 9,
+    isLoading: false,
+  });
+  const clearedBefore = cleared;
+
+  reset.resolve(null);
+  await pending;
+  await flush();
+
+  assert.equal(
+    commands.includes("save_workspace"),
+    false,
+    "a stale reset must not save the seed snapshot into the newly active project",
+  );
+  assert.equal(state.snapshot, snapshotB);
+  assert.equal(state.workspaceRev, 9);
+  assert.equal(cleared, clearedBefore, "a stale reset must not drop the new project's queued edits");
+});
+
+test("retrySave completing after a project switch must not clear the new project's baseline", async () => {
+  const { createRequestRunSlice } = await import("../src/store/workspace/slices/requestRun.ts");
+  const snapshotA = snapshotWithRequest("req-a");
+  const snapshotB = snapshotWithRequest("req-b");
+  const runtime = {
+    workspaceEpoch: 0,
+    workspaceAbort: new AbortController(),
+    persistTimer: undefined,
+  };
+  let state;
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  let cleared = 0;
+  const slice = createRequestRunSlice({
+    set,
+    get,
+    runtime,
+    recordHistory: () => {},
+    clearPending: () => {
+      cleared += 1;
+    },
+  });
+  state = {
+    ...slice,
+    snapshot: snapshotA,
+    workspaceRev: 3,
+    saveError: "写数据失败",
+  };
+
+  const save = deferred();
+  invokeHandler = (command) => {
+    if (command === "save_workspace") return save.promise;
+    return Promise.resolve(null);
+  };
+
+  const pending = slice.retrySave();
+  await flush();
+
+  runtime.workspaceEpoch += 1;
+  set({
+    snapshot: snapshotB,
+    workspaceRev: 12,
+    saveError: null,
+    pendingEditsMarker: "project-b",
+  });
+  const clearedBefore = cleared;
+
+  save.resolve({ rev: 4 });
+  await pending;
+  await flush();
+
+  assert.equal(cleared, clearedBefore, "a stale retry must not drop project B's pending edits");
+  assert.equal(state.workspaceRev, 12, "a stale retry must not roll back project B's revision baseline");
+  assert.equal(state.snapshot, snapshotB);
+  assert.equal(state.saveError, null);
+});
+
+test("force-overwriting a conflict after a project switch must not clear the new project's pending state", async () => {
+  const { createCoreSlice } = await import("../src/store/workspace/slices/core.ts");
+  const snapshotA = snapshotWithRequest("req-a");
+  const snapshotB = snapshotWithRequest("req-b");
+  const runtime = {
+    workspaceEpoch: 0,
+    workspaceAbort: new AbortController(),
+    persistTimer: undefined,
+  };
+  let state;
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  let cleared = 0;
+  const core = createCoreSlice({
+    set,
+    get,
+    runtime,
+    hydrateCloud: () => {},
+    flushBeforeSwitch: async () => {},
+    clearPending: () => {
+      cleared += 1;
+    },
+  });
+  state = {
+    ...core,
+    snapshot: snapshotA,
+    workspaceRev: 3,
+    workspaceConflict: "external change",
+    saveError: null,
+    projectsState: {
+      activeProjectId: "project-a",
+      projects: [{ id: "project-a", name: "A", active: true }],
+    },
+  };
+
+  const backup = deferred();
+  const commands = [];
+  invokeHandler = (command) => {
+    commands.push(command);
+    if (command === "backup_workspace") return backup.promise;
+    if (command === "save_workspace") return Promise.resolve({ rev: 4 });
+    return Promise.resolve(null);
+  };
+
+  const pending = core.resolveWorkspaceConflict("overwrite");
+  await flush();
+
+  runtime.workspaceEpoch += 1;
+  set({
+    snapshot: snapshotB,
+    workspaceRev: 20,
+    workspaceConflict: null,
+    saveError: null,
+    projectsState: {
+      activeProjectId: "project-b",
+      projects: [{ id: "project-b", name: "B", active: true }],
+    },
+  });
+  const clearedBefore = cleared;
+
+  backup.resolve("/tmp/backup");
+  await pending;
+  await flush();
+
+  assert.equal(
+    commands.includes("save_workspace"),
+    false,
+    "a stale conflict overwrite must not force-save project A's snapshot after switching",
+  );
+  assert.equal(cleared, clearedBefore, "a stale conflict overwrite must not drop project B's pending edits");
+  assert.equal(state.workspaceRev, 20);
+  assert.equal(state.workspaceConflict, null);
+});
+
+test("a TCP debug response from the previous project cannot paint into the new project", async () => {
+  const { createProtocolsSlice } = await import("../src/store/workspace/slices/protocols.ts");
+  const runtime = {
+    workspaceEpoch: 0,
+    workspaceAbort: new AbortController(),
+    persistTimer: undefined,
+  };
+  let state;
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  const slice = createProtocolsSlice({ set, get, runtime, mutate: () => {} });
+  state = {
+    ...slice,
+    snapshot: snapshotWithRequest("req-a"),
+    draft: { ...emptyRequest(), id: "req-a", protocol: "tcp", url: "tcp://127.0.0.1:9000" },
+    tcpRunning: false,
+    tcpResult: null,
+    tcpError: null,
+    tcpEncoding: "text",
+    tcpNewline: "lf",
+    tcpPayload: "",
+    tcpReadTimeoutMs: 2000,
+  };
+
+  const reply = deferred();
+  invokeHandler = (command) => {
+    if (command === "tcp_debug") return reply.promise;
+    return Promise.resolve(null);
+  };
+
+  const pending = slice.runTcpDebug();
+  await flush();
+
+  runtime.workspaceEpoch += 1;
+  set({
+    snapshot: snapshotWithRequest("req-b"),
+    tcpRunning: false,
+    tcpResult: null,
+    tcpError: null,
+  });
+
+  reply.resolve({ ok: true, data: "from project A", timeMs: 5 });
+  await pending;
+  await flush();
+
+  assert.equal(state.tcpResult, null, "stale TCP output must not appear in the new project");
+  assert.equal(state.tcpRunning, false);
+  assert.equal(state.tcpError, null);
+});
+
+test("clearing history in flight must not wipe the new project's loaded runs", async () => {
+  const { createHistorySlice } = await import("../src/store/workspace/slices/history.ts");
+  let state;
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  const slice = createHistorySlice({ set, get });
+  const oldRun = { id: "run-a", projectId: "project-a", kind: "request", name: "A" };
+  const newRun = { id: "run-b", projectId: "project-b", kind: "request", name: "B" };
+  state = {
+    ...slice,
+    snapshot: emptySnapshot(),
+    draft: emptyRequest(),
+    projectsState: {
+      activeProjectId: "project-a",
+      projects: [
+        { id: "project-a", name: "A", active: true },
+        { id: "project-b", name: "B", active: false },
+      ],
+    },
+    historyRuns: [oldRun],
+    historyKind: "all",
+    historySearch: "",
+  };
+
+  const clear = deferred();
+  invokeHandler = (command) => {
+    if (command === "history_clear") return clear.promise;
+    if (command === "history_stats") return Promise.resolve({ total: 1, ok: 1, failed: 0 });
+    return Promise.resolve(null);
+  };
+
+  const pending = slice.clearHistoryRuns("project");
+  await flush();
+
+  set({
+    projectsState: {
+      activeProjectId: "project-b",
+      projects: [
+        { id: "project-a", name: "A", active: false },
+        { id: "project-b", name: "B", active: true },
+      ],
+    },
+    historyRuns: [newRun],
+  });
+
+  clear.resolve(1);
+  await pending;
+  await flush();
+
+  assert.deepEqual(state.historyRuns, [newRun], "stale clear must not wipe project B's history list");
+});

@@ -152,7 +152,9 @@ export function normalizePostmanVar(s: string): string {
   return s
     .replace(POSTMAN_COLON_VAR, "{{$1}}")
     .replace(POSTMAN_DYNAMIC_TOKEN, (whole, name: string) => {
-      const mapped = POSTMAN_DYNAMIC_MAP[name];
+      const mapped = Object.prototype.hasOwnProperty.call(POSTMAN_DYNAMIC_MAP, name)
+        ? POSTMAN_DYNAMIC_MAP[name]
+        : undefined;
       return mapped ? `{{$${mapped}}}` : whole;
     });
 }
@@ -161,7 +163,10 @@ export function normalizePostmanVar(s: string): string {
 export function warnUnknownDynamicTokens(text: string, warnings: string[]): void {
   const unknown = new Set<string>();
   for (const match of text.matchAll(POSTMAN_DYNAMIC_TOKEN)) {
-    if (!REQORA_DYNAMIC_NAMES.has(`$${match[1]}`) && !(match[1] in POSTMAN_DYNAMIC_MAP)) {
+    if (
+      !REQORA_DYNAMIC_NAMES.has(`$${match[1]}`) &&
+      !Object.prototype.hasOwnProperty.call(POSTMAN_DYNAMIC_MAP, match[1])
+    ) {
       unknown.add(`{{$${match[1]}}}`);
     }
   }

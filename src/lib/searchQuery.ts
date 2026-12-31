@@ -57,15 +57,19 @@ export function parseSearchQuery(raw: string): ParsedSearch {
   // `is:xxx` / `type:xxx` — type-only, no free text.
   const typeOnly = /^(?:is|type):(\S*)$/.exec(lower);
   if (typeOnly) {
-    const kind = TYPE_ONLY_MAP[typeOnly[1]];
-    return kind ? { needle: "", kind, typed: true } : { needle: trimmed, kind: null, typed: false };
+    const kind = Object.prototype.hasOwnProperty.call(TYPE_ONLY_MAP, typeOnly[1])
+      ? TYPE_ONLY_MAP[typeOnly[1]]
+      : null;
+    return kind ? { needle: "", kind, typed: true } : { needle: lower, kind: null, typed: false };
   }
 
   // `<prefix>:<term>` — split at the first colon.
   const colon = trimmed.indexOf(":");
   if (colon > 0) {
     const prefix = lower.slice(0, colon).trim();
-    const kind = PREFIX_MAP[prefix];
+    const kind = Object.prototype.hasOwnProperty.call(PREFIX_MAP, prefix)
+      ? PREFIX_MAP[prefix]
+      : null;
     if (kind) {
       return { needle: trimmed.slice(colon + 1).trim().toLowerCase(), kind, typed: true };
     }

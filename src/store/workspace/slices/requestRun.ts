@@ -314,6 +314,8 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
       runtime.workspaceAbort?.abort();
       runtime.workspaceAbort = new AbortController();
       runtime.workspaceEpoch = (runtime.workspaceEpoch ?? 0) + 1;
+      const originEpoch = runtime.workspaceEpoch;
+      const isOriginWorkspace = () => runtime.workspaceEpoch === originEpoch;
       get().abortController?.abort();
       set({
         isLoading: true,
@@ -328,11 +330,15 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
       });
       try {
         await api.resetWorkspace();
+        // A project switch/reload while the reset IPC was in flight replaced
+        // the active workspace; seeding now would overwrite the new project.
+        if (!isOriginWorkspace()) return;
         // 与首次初始化同一条路径：seedSnapshot 只填首批字段，必须过
         // normalizeSnapshot 补齐 scriptLibrary / dbConnections / mcpServers
         // 等字段，否则选择器的 `?? []` 每次渲染返回新数组会触发无限重渲染。
         const seeded = normalizeSnapshot(seedSnapshot());
         const saved = await api.saveWorkspace(seeded);
+        if (!isOriginWorkspace()) return;
         // 种子整份覆盖也推进了磁盘版本号：乐观锁基线必须跟上，否则下一次
         // 自动保存会拿旧 rev 误报冲突，外部变更监视也会一直失灵。
         const savedRev =
@@ -357,6 +363,7 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
           isLoading: false,
         });
       } catch (error) {
+        if (!isOriginWorkspace()) return;
         set({ isLoading: false, loadError: messageOf(error) });
       }
     },
@@ -368,8 +375,10 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
         clearTimeout(runtime.persistTimer);
         runtime.persistTimer = undefined;
       }
+      const originEpoch = runtime.workspaceEpoch;
       try {
         const saved = await api.saveWorkspace(get().snapshot);
+        if (runtime.workspaceEpoch !== originEpoch) return;
         // 手动重试走整份保存，已覆盖全部 pending。
         clearPending();
         set({
@@ -378,6 +387,7 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
             typeof saved?.rev === "number" ? saved.rev : (get().workspaceRev ?? null),
         });
       } catch (error) {
+        if (runtime.workspaceEpoch !== originEpoch) return;
         set({ saveError: t("store.save.failed", { message: messageOf(error) }) });
       }
     },

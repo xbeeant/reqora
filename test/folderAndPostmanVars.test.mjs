@@ -227,3 +227,34 @@ test("Collection.folders 经行模型拆行 / 重组后保留", () => {
   const rows2 = snapshotToRows({ ...snapshot, collections: [collection({ id: "c1", items: [] })] });
   assert.deepEqual(rows2.folders[0].data, {});
 });
+
+test("Postman 未知动态变量命中 Object.prototype 名称时原样保留并告警", () => {
+  const withProtoNames = importPostman(
+    JSON.stringify({
+      info: { name: "proto", schema: "v2.1.0" },
+      item: [
+        {
+          name: "r",
+          request: {
+            method: "GET",
+            header: [{ key: "X-Probe", value: "{{$constructor}} {{$toString}} {{$__proto__}}" }],
+            url: { raw: "https://a.b/ok", host: ["a.b"] },
+          },
+        },
+      ],
+    }),
+  );
+  const item = withProtoNames.collections[0].items[0];
+  const probe = item.headers.find((header) => header.key === "X-Probe");
+  assert.equal(probe.value, "{{$constructor}} {{$toString}} {{$__proto__}}");
+  for (const name of ["constructor", "toString", "__proto__"]) {
+    assert.ok(
+      withProtoNames.warnings.some((warning) => warning.includes(`{{$${name}}}`)),
+      `expected a warning for {{$${name}}}`,
+    );
+  }
+  assert.ok(
+    withProtoNames.warnings.every((warning) => !warning.includes("native code")),
+    "prototype functions must never leak into warnings",
+  );
+});

@@ -317,7 +317,9 @@ export function emitK6Script(plan: LoadPlan): string {
     "export default function () {",
     "  const target = TARGETS[exec.scenario.iterationInTest % TARGETS.length];",
     "  const res = http.request(target.method, target.url);",
-    "  check(res, { [`status < ${FAIL_ON_STATUS}`]: (r) => r.status < FAIL_ON_STATUS });",
+    // k6 reports status 0 when the request never produced a response (DNS,
+    // connection refused, timeout); those must not satisfy the status check.
+    "  check(res, { [`status < ${FAIL_ON_STATUS}`]: (r) => r.status > 0 && r.status < FAIL_ON_STATUS });",
     "  if (THINK_MS > 0) sleep(THINK_MS / 1000);",
     "}",
     "",

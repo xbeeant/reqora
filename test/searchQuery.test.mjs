@@ -94,3 +94,18 @@ test("matchesNeedle handles empty and case-insensitive terms", () => {
   assert.equal(matchesNeedle(query, "logout"), false);
   assert.equal(matchesNeedle(parseSearchQuery("req:"), "anything"), true);
 });
+
+test("prototype property names are not treated as typed prefixes", () => {
+  for (const raw of ["constructor:foo", "__proto__:x", "is:constructor", "type:__proto__"]) {
+    const parsed = parseSearchQuery(raw);
+    assert.equal(parsed.kind, null, raw);
+    assert.equal(parsed.typed, false, raw);
+    assert.equal(parsed.needle, raw.toLowerCase(), raw);
+  }
+});
+
+test("unknown is:/type: aliases stay case-insensitive free text", () => {
+  const parsed = parseSearchQuery("is:FOO");
+  assert.deepEqual(parsed, { needle: "is:foo", kind: null, typed: false });
+  assert.equal(matchesNeedle(parsed, "the is:foo marker"), true);
+});

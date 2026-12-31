@@ -37,6 +37,8 @@ import type { ProtocolsSlice } from "../types.ts";
 
 export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
   const { set, get, mutate, runtime } = ctx;
+  // Latest TCP debug attempt; older completions must not overwrite it.
+  let tcpRunToken = 0;
   return {
     // ---- GraphQL introspection ----
 
@@ -588,6 +590,9 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
     runTcpDebug: async () => {
       const state = get();
       if (state.draft.protocol !== "tcp") return;
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
+      const token = ++tcpRunToken;
       const environment = state.snapshot.environments.find(
         (item) => item.id === state.snapshot.activeEnvironmentId,
       );
@@ -603,8 +608,10 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       set({ tcpRunning: true, tcpError: null });
       try {
         const result = await api.tcpDebug(spec);
+        if (token !== tcpRunToken || !isOriginWorkspace()) return;
         set({ tcpRunning: false, tcpResult: result });
       } catch (error) {
+        if (token !== tcpRunToken || !isOriginWorkspace()) return;
         set({ tcpRunning: false, tcpError: messageOf(error) });
       }
     },

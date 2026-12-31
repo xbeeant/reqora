@@ -125,7 +125,7 @@ test("emitK6Script reproduces plan concurrency, ramp, think time and status thre
   assert.match(script, /const FAIL_ON_STATUS = 500;/);
   assert.match(
     script,
-    /check\(res, \{ \[`status < \$\{FAIL_ON_STATUS\}`\]: \(r\) => r\.status < FAIL_ON_STATUS \}\);/,
+    /check\(res, \{ \[`status < \$\{FAIL_ON_STATUS\}`\]: \(r\) => r\.status > 0 && r\.status < FAIL_ON_STATUS \}\);/,
   );
   assert.match(script, /if \(THINK_MS > 0\) sleep\(THINK_MS \/ 1000\);/);
 });

@@ -335,8 +335,10 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
     },
 
     deleteHistoryRun: async (id) => {
+      const originProject = historyContextOf(get()).projectId;
       try {
         await api.historyDelete(id);
+        if (historyContextOf(get()).projectId !== originProject) return;
         set((state) => ({
           historyRuns: state.historyRuns.filter((entry) => entry.id !== id),
           historySelectedId: state.historySelectedId === id ? null : state.historySelectedId,
@@ -345,14 +347,19 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
         }));
         void refreshStats();
       } catch (error) {
+        if (historyContextOf(get()).projectId !== originProject) return;
         set({ historyError: messageOf(error) });
       }
     },
 
     clearHistoryRuns: async (scope) => {
+      const context = historyContextOf(get());
+      const originProject = context.projectId;
       try {
-        const context = historyContextOf(get());
         await api.historyClear(scope, context.projectId);
+        // Clear targeted the project that was active when the user asked;
+        // a switch while it ran must not wipe the new project's loaded list.
+        if (historyContextOf(get()).projectId !== originProject) return;
         set({
           historyRuns: [],
           historyDetail: null,
@@ -364,6 +371,7 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
         });
         void refreshStats();
       } catch (error) {
+        if (historyContextOf(get()).projectId !== originProject) return;
         set({ historyError: messageOf(error) });
       }
     },

@@ -401,9 +401,15 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         await get().reinitialize();
         return;
       }
+      const originEpoch = runtime.workspaceEpoch;
+      const isOriginWorkspace = () => runtime.workspaceEpoch === originEpoch;
       try {
         await api.backupWorkspace("before-force-overwrite");
+        // The user may have switched projects while the backup ran; forcing
+        // the old snapshot through now would land on the new active workspace.
+        if (!isOriginWorkspace()) return;
         const rev = await api.saveWorkspace(get().snapshot, { force: true });
+        if (!isOriginWorkspace()) return;
         // 整份强写覆盖磁盘全部行，pending 队列一并作废（失败则保留待重试）。
         clearPending();
         set({
@@ -412,6 +418,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
           saveError: null,
         });
       } catch (error) {
+        if (!isOriginWorkspace()) return;
         set({
           saveError: t("store.save.conflictOverwriteFailed", { message: messageOf(error) }),
         });
