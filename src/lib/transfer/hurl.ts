@@ -54,21 +54,23 @@ function splitEntries(lines: string[]): Entry[] {
       if (/^#/.test(trimmed)) pendingComments.push(trimmed.replace(/^#\s*/, ""));
       continue;
     }
+    if (fence) {
+      if (/^```/.test(trimmed)) fence = null;
+      else current.body.push(line);
+      continue;
+    }
+    const fenceMatch = /^```(\w*)/.exec(trimmed);
+    if (fenceMatch) {
+      fence = fenceMatch[1] || "raw";
+      section = "body";
+      continue;
+    }
     if (/^\[Asserts\]$/i.test(trimmed)) {
       section = "asserts";
       continue;
     }
     if (/^\[Captures\]$/i.test(trimmed)) {
       section = "captures";
-      continue;
-    }
-    const fenceMatch = /^```(\w*)/.exec(trimmed);
-    if (fenceMatch) {
-      if (fence) fence = null;
-      else {
-        fence = fenceMatch[1] || "raw";
-        section = "body";
-      }
       continue;
     }
     if (fence) {

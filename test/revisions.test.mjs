@@ -109,6 +109,43 @@ test("normalizeRevisions：非法条目过滤、截断", () => {
   assert.deepEqual(normalizeRevisions(undefined), {});
 });
 
+test("malformed revision snapshots are dropped before they can crash the diff UI", () => {
+  const revisions = normalizeRevisions({
+    r1: [
+      { id: "array", at: 3, snapshot: [] },
+      { id: "empty", at: 2, snapshot: {} },
+      { id: "legacy", at: 2, snapshot: { id: "old", name: "旧快照" } },
+      { id: "valid", at: 1, snapshot: draft() },
+    ],
+  });
+  assert.deepEqual(revisions.r1.map((item) => item.id), ["legacy", "valid"]);
+  for (const revision of revisions.r1) {
+    assert.doesNotThrow(() => revisionDiff(draft({ url: "https://next" }), revision.snapshot));
+  }
+});
+
+test("snapshot recovery normalizes nested rows inside revision snapshots", () => {
+  const snapshot = normalizeSnapshot({
+    version: 1,
+    revisions: {
+      r1: [
+        {
+          id: "revision",
+          at: 1,
+          snapshot: draft({
+            headers: [null, { key: 5, value: 7 }],
+            query: [null],
+          }),
+        },
+      ],
+    },
+  });
+  const revision = snapshot.revisions.r1[0];
+  assert.ok(revision.snapshot.headers.every((row) => typeof row.key === "string"));
+  assert.ok(revision.snapshot.query.every((row) => typeof row.key === "string"));
+  assert.doesNotThrow(() => revisionDiff(draft(), revision.snapshot));
+});
+
 test("normalizeSnapshot：revisions 字段随快照往返", () => {
   const snapshot = normalizeSnapshot({
     version: 1,

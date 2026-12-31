@@ -411,6 +411,28 @@ test("26 MqttPacketParser 多字节 remaining length 跨 chunk 拼接", () => {
   assert.deepEqual(arr(out[0].payload), arr(body));
 });
 
+test("parser batch does not repeatedly copy its unconsumed input buffer", () => {
+  const stream = join(...Array.from({ length: 20_000 }, () => u8(0xd0, 0x00)));
+  const originalSlice = Uint8Array.prototype.slice;
+  let largePrefixCopies = 0;
+  Uint8Array.prototype.slice = function countedSlice(start, end) {
+    const result = originalSlice.call(this, start, end);
+    if (result.byteLength > 2) largePrefixCopies += 1;
+    return result;
+  };
+  let packets;
+  try {
+    packets = new MqttPacketParser().push(stream);
+  } finally {
+    Uint8Array.prototype.slice = originalSlice;
+  }
+  assert.equal(packets.length, 20_000);
+  assert.ok(
+    largePrefixCopies < 10,
+    `parsing should retain only the incomplete tail, not copy ${largePrefixCopies} large prefixes`,
+  );
+});
+
 test("27 MQTT_CONTROL_TYPES 常量", () => {
   assert.equal(MQTT_CONTROL_TYPES.CONNECT, 1);
   assert.equal(MQTT_CONTROL_TYPES.CONNACK, 2);

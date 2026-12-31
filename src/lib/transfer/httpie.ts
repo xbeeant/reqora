@@ -97,10 +97,6 @@ export function importHttpie(text: string): ImportResult {
         jsonMode = true;
         return true;
       }
-      if (token === "--auth" || token === "-a") {
-        warnings.push(`HTTPie 标志 ${token} 需要凭据，已跳过。`);
-        return true;
-      }
       if (token === "-b" || token === "--ignore-stdin") {
         warnings.push(`HTTPie 标志 ${token} 无需参数，已忽略。`);
         return true;
@@ -112,11 +108,29 @@ export function importHttpie(text: string): ImportResult {
       return false;
     };
     let index = 1;
-    while (index < tokens.length && applyFlag(tokens[index])) index += 1;
-    const method: HttpMethod = tokens[index] && new RegExp(`^(${METHODS})$`, "i").test(tokens[index])
+    const skipCredentialFlag = (): boolean => {
+      const token = tokens[index];
+      if (!token) return false;
+      const exact = token === "--auth" || token === "-a";
+      const attached =
+        token.startsWith("--auth=") ||
+        (token.startsWith("-a") && !token.startsWith("--") && token.length > 2);
+      if (!exact && !attached) return false;
+      const flagName = token.startsWith("--auth") ? "--auth" : "-a";
+      warnings.push(`HTTPie 标志 ${flagName} 需要凭据，已跳过。`);
+      index += exact && tokens[index + 1] !== undefined ? 2 : 1;
+      return true;
+    };
+    while (index < tokens.length) {
+      if (skipCredentialFlag()) continue;
+      if (!applyFlag(tokens[index])) break;
+      index += 1;
+    }
+    const explicitMethod = tokens[index] && new RegExp(`^(${METHODS})$`, "i").test(tokens[index])
       ? tokens[index].toUpperCase() as HttpMethod
-      : "GET";
-    if (method !== "GET") index += 1;
+      : null;
+    const method: HttpMethod = explicitMethod ?? "GET";
+    if (explicitMethod) index += 1;
     const host = tokens[index] ?? "";
     if (!host) {
       warnings.push(`跳过缺少地址的 HTTPie 命令：${truncateCodePoints(line, 60)}`);
@@ -124,8 +138,10 @@ export function importHttpie(text: string): ImportResult {
     }
     index += 1;
     let url = /^[a-z][a-z0-9+.-]*:\/\//i.test(host) ? host : `${scheme}://${host}`;
-    for (; index < tokens.length; index += 1) {
+    while (index < tokens.length) {
+      if (skipCredentialFlag()) continue;
       const token = tokens[index];
+      index += 1;
       if (applyFlag(token)) continue;
       // `:=` must be tested before `Header: value` — otherwise `age:=30`
       // would be captured as a header named `age` with value `=30`.

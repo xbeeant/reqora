@@ -2,6 +2,7 @@ import type {
   ScenarioDbExtract,
   ScenarioDbAssert,
   ApiCase,
+  AssertionSpec,
   CaseGroup,
   AuthSpec,
   CodeTemplate,
@@ -90,6 +91,101 @@ export function emptyRequest(): RequestDraft {
 }
 
 const DOC_STATUSES = new Set(["开发中", "联调中", "已完成", "已废弃"]);
+const ASSERTION_SOURCES = new Set<AssertionSpec["source"]>([
+  "status",
+  "json",
+  "header",
+  "text",
+  "latency",
+]);
+const ASSERTION_OPS = new Set<AssertionSpec["op"]>([
+  "eq",
+  "ne",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "contains",
+  "matches",
+  "exists",
+]);
+
+function normalizeAssertions(value: unknown): AssertionSpec[] {
+  if (!Array.isArray(value)) return [];
+  const assertions: AssertionSpec[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const record = asObject(value[index]);
+    if (!record) continue;
+    assertions.push({
+      id:
+        typeof record.id === "string" && record.id !== ""
+          ? record.id
+          : `assertion:${index + 1}`,
+      enabled: record.enabled !== false,
+      name: typeof record.name === "string" ? record.name : "",
+      source: ASSERTION_SOURCES.has(record.source as AssertionSpec["source"])
+        ? (record.source as AssertionSpec["source"])
+        : "status",
+      path: typeof record.path === "string" ? record.path : "$",
+      op: ASSERTION_OPS.has(record.op as AssertionSpec["op"])
+        ? (record.op as AssertionSpec["op"])
+        : "eq",
+      value: typeof record.value === "string" ? record.value : "",
+    });
+  }
+  return assertions;
+}
+
+function normalizeKeyValueRows(
+  value: unknown,
+  prefix: string,
+  fallbackRow: boolean,
+): KeyValue[] {
+  if (!Array.isArray(value)) {
+    return fallbackRow
+      ? [{ id: `${prefix}:empty`, key: "", value: "", enabled: true }]
+      : [];
+  }
+  const rows: KeyValue[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const record = asObject(value[index]);
+    if (!record) continue;
+    const row: KeyValue = {
+      ...(record as Partial<KeyValue>),
+      id:
+        typeof record.id === "string" && record.id !== ""
+          ? record.id
+          : `${prefix}:${index + 1}`,
+      key: typeof record.key === "string" ? record.key : "",
+      value: typeof record.value === "string" ? record.value : "",
+      enabled: record.enabled !== false,
+    };
+    if (record.secret === true || record.secret === false) row.secret = record.secret;
+    else delete row.secret;
+    rows.push(row);
+  }
+  return rows;
+}
+
+function normalizeRequestBody(raw: unknown): RequestDraft["body"] {
+  const body = asObject(raw);
+  if (!body || typeof body.type !== "string") return { type: "none" };
+  if (body.type === "formUrlEncoded") {
+    return {
+      ...(body as unknown as RequestDraft["body"]),
+      type: "formUrlEncoded",
+      items: normalizeKeyValueRows(body.items, "form", false),
+    };
+  }
+  if (body.type === "formData") {
+    return {
+      ...(body as unknown as RequestDraft["body"]),
+      type: "formData",
+      items: normalizeKeyValueRows(body.items, "part", false),
+    };
+  }
+  return raw as RequestDraft["body"];
+}
 
 /**
  * Snapshots written by older versions have no script/assertion fields.
@@ -114,8 +210,8 @@ export function normalizeRequest(
   return {
     ...emptyRequest(),
     ...clean,
-    headers: Array.isArray(raw.headers) ? raw.headers : [emptyRow()],
-    query: Array.isArray(raw.query) ? raw.query : [emptyRow()],
+    headers: normalizeKeyValueRows(raw.headers, "header", true),
+    query: normalizeKeyValueRows(raw.query, "query", true),
     // Old snapshots have no pathVariables; normalise to a stable row shape so
     // the editor never sees undefined and saving never drops typed values.
     pathVariables: Array.isArray(raw.pathVariables)
@@ -131,8 +227,8 @@ export function normalizeRequest(
             ...(item.secret === undefined ? {} : { secret: item.secret }),
           }))
       : [],
-    body: raw.body ?? { type: "none" },
-    auth: raw.auth ?? { type: "none" },
+    body: normalizeRequestBody(raw.body),
+    auth: asObject(raw.auth) ? (raw.auth as AuthSpec) : { type: "none" },
     description: raw.description ?? "",
     folder: raw.folder ?? "",
     protocol:
@@ -142,7 +238,7 @@ export function normalizeRequest(
         : "http",
     preScript: raw.preScript ?? "",
     postScript: raw.postScript ?? "",
-    assertions: Array.isArray(raw.assertions) ? raw.assertions : [],
+    assertions: normalizeAssertions(raw.assertions),
     stream: raw.stream === "on" || raw.stream === "off" ? raw.stream : "auto",
     doc: {
       ...emptyDoc(),
@@ -467,9 +563,18 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
     })),
     environments: recordArray<Environment>(source.environments).map((environment) => ({
       ...environment,
-      variables: Array.isArray(environment.variables) ? environment.variables : [],
+      variables: normalizeKeyValueRows(environment.variables, "env-var", false),
       // 旧快照没有全局 Header 字段，补空数组避免 UI / 合并逻辑读到 undefined。
-      headers: Array.isArray(environment.headers) ? environment.headers : [],
+      headers: normalizeKeyValueRows(environment.headers, "env-header", false),
+      ...(environment.initialVariables !== undefined
+        ? {
+            initialVariables: normalizeKeyValueRows(
+              environment.initialVariables,
+              "env-initial",
+              false,
+            ),
+          }
+        : {}),
     })),
     history: recordArray<WorkspaceSnapshot["history"][number]>(source.history).map((entry) => ({
       ...entry,
@@ -517,7 +622,25 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
             : undefined,
       };
     }),
-    revisions: normalizeRevisions(source.revisions),
+    revisions: Object.fromEntries(
+      Object.entries(normalizeRevisions(source.revisions)).map(([requestId, revisions]) => [
+        requestId,
+        revisions.map((revision) => {
+          const snapshot = revision.snapshot;
+          const completeRequest =
+            typeof snapshot.method === "string" &&
+            typeof snapshot.url === "string" &&
+            Array.isArray(snapshot.headers) &&
+            Array.isArray(snapshot.query) &&
+            asObject(snapshot.body) !== null &&
+            asObject(snapshot.auth) !== null;
+          return {
+            ...revision,
+            snapshot: completeRequest ? normalizeRequest(snapshot) : snapshot,
+          };
+        }),
+      ]),
+    ),
     scriptLibrary: recordArray<ScriptSnippet>(source.scriptLibrary).map((snippet) => ({
       ...snippet,
       name: typeof snippet.name === "string" ? snippet.name : "未命名片段",

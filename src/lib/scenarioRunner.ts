@@ -114,6 +114,8 @@ export interface RunResult {
   steps: ScenarioStepResult[];
   /** Final scenario variable table (base + dataset row + extracts). */
   variables: Record<string, string>;
+  /** Base/dataset variables explicitly removed by a step script. */
+  removedVariables?: string[];
   summary: ScenarioRunSummary;
   /** True when every executed step passed and nothing failed. */
   ok: boolean;
@@ -161,7 +163,7 @@ interface IterationOutcome {
 
 async function runIteration(
   step: ScenarioStep,
-  iterVars: Record<string, string>,
+  variables: Record<string, string>,
   options: RunOptions,
 ): Promise<IterationOutcome> {
   const base = emptyResult(step);
@@ -187,7 +189,7 @@ async function runIteration(
         },
       };
     }
-    const db = await options.dbTransport(step, { ...(options.baseVariables ?? {}), ...iterVars });
+    const db = await options.dbTransport(step, { ...variables });
     return {
       result: {
         ...base,
@@ -210,7 +212,6 @@ async function runIteration(
   }
 
   const ownerRequestId = resolveStepOwnerRequestId(step, options.cases);
-  const variables = { ...(options.baseVariables ?? {}), ...iterVars };
   const result = await options.transport(request, variables, ownerRequestId);
 
   const scriptFailed = (result.tests ?? []).filter((item) => !item.ok).length;
@@ -266,13 +267,33 @@ function mergeScriptVariables(
   scenarioVars: Record<string, string>,
   baseVariables: Record<string, string>,
   active: Record<string, string> | undefined,
+  overrides: Set<string>,
+  removedVariables: Set<string>,
 ) {
   if (!active) return;
+  const currentKeys = new Set([
+    ...Object.keys(baseVariables),
+    ...Object.keys(scenarioVars),
+  ]);
+  for (const key of currentKeys) {
+    if (Object.getOwnPropertyDescriptor(active, key) !== undefined) continue;
+    delete baseVariables[key];
+    delete scenarioVars[key];
+    overrides.delete(key);
+    removedVariables.add(key);
+  }
   for (const [key, value] of Object.entries(active)) {
+    removedVariables.delete(key);
     const hasBase = Object.getOwnPropertyDescriptor(baseVariables, key) !== undefined;
-    if (!hasBase || baseVariables[key] !== value) {
-      setOwn(scenarioVars, key, value);
+    if (hasBase && baseVariables[key] === value) {
+      if (overrides.has(key)) {
+        delete scenarioVars[key];
+        overrides.delete(key);
+      }
+      continue;
     }
+    setOwn(scenarioVars, key, value);
+    overrides.add(key);
   }
 }
 
@@ -285,8 +306,10 @@ export async function runSteps(
   options: RunOptions,
   datasetRow: Record<string, string> = {},
 ): Promise<RunResult> {
-  const baseVariables = { ...(options.baseVariables ?? {}), ...datasetRow };
+  const baseVariables = { ...(options.baseVariables ?? {}) };
   const scenarioVars: Record<string, string> = { ...datasetRow };
+  const overrides = new Set<string>();
+  const removedVariables = new Set<string>();
   const results: ScenarioStepResult[] = [];
   const startedAt = Date.now();
   let stopChain = false;
@@ -335,7 +358,11 @@ export async function runSteps(
     }
 
     if (step.source.kind === "wait") {
-      const { result } = await runIteration(step, scenarioVars, options);
+      const { result } = await runIteration(
+        step,
+        { ...baseVariables, ...scenarioVars },
+        options,
+      );
       results.push(result);
       options.onStep?.(result);
       continue;
@@ -368,12 +395,22 @@ export async function runSteps(
     for (const iteration of iterations) {
       const outcome = await runIteration(
         step,
-        { ...scenarioVars, ...iteration.bindings },
+        { ...baseVariables, ...scenarioVars, ...iteration.bindings },
         options,
       );
       const result = outcome.result;
-      mergeScriptVariables(scenarioVars, baseVariables, outcome.scriptVariables);
+      mergeScriptVariables(
+        scenarioVars,
+        baseVariables,
+        outcome.scriptVariables,
+        overrides,
+        removedVariables,
+      );
       assignOwn(scenarioVars, result.extracted);
+      for (const key of Object.keys(result.extracted)) {
+        overrides.add(key);
+        removedVariables.delete(key);
+      }
       assignOwn(aggregated.extracted, result.extracted);
       // Fold per-iteration evidence detail into the aggregated row; ids carry
       // the iteration label so repeated steps stay individually attributable.
@@ -418,6 +455,7 @@ export async function runSteps(
   return {
     steps: results,
     variables: scenarioVars,
+    ...(removedVariables.size > 0 ? { removedVariables: [...removedVariables] } : {}),
     summary,
     ok: summary.failed === 0,
   };
@@ -443,6 +481,7 @@ export async function runScenario(
     const label = rounds.length > 1 ? `第 ${index + 1}/${rounds.length} 轮` : "";
     const round = await runSteps(scenario.steps, options, row);
     roundResults.push(round);
+    for (const key of round.removedVariables ?? []) delete allVariables[key];
     assignOwn(allVariables, round.variables);
     const toNote = (options.roundLabelTarget ?? "name") === "note";
     for (const step of round.steps) {

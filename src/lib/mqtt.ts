@@ -487,24 +487,34 @@ export class MqttPacketParser {
   buffer: Uint8Array = new Uint8Array(0);
 
   push(bytes: Uint8Array): MqttPacket[] {
-    if (bytes.length > 0) this.buffer = concat([this.buffer, bytes]);
+    const incoming =
+      this.buffer.length === 0
+        ? bytes
+        : bytes.length === 0
+          ? this.buffer
+          : concat([this.buffer, bytes]);
     const packets: MqttPacket[] = [];
+    let offset = 0;
 
-    while (this.buffer.length >= 2) {
-      const head = readRemainingLength(this.buffer, 1);
+    while (incoming.length - offset >= 2) {
+      const head = readRemainingLength(incoming, offset + 1);
       if (head === null) break; // 剩余长度还没收齐
       const [remainingLength, bodyStart] = head;
       const end = bodyStart + remainingLength;
-      if (end > this.buffer.length) break; // 报文体还没收齐
+      if (end > incoming.length) break; // 报文体还没收齐
 
-      const first = this.buffer[0];
+      const first = incoming[offset];
       packets.push({
         type: first >> 4,
         flags: first & 0x0f,
-        payload: this.buffer.slice(bodyStart, end),
+        payload: incoming.slice(bodyStart, end),
       });
-      this.buffer = this.buffer.slice(end);
+      offset = end;
     }
+    this.buffer =
+      offset === incoming.length
+        ? new Uint8Array(0)
+        : incoming.slice(offset);
     return packets;
   }
 }

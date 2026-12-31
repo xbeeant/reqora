@@ -45,9 +45,16 @@ export function revisionDiff(current: RequestDraft, previous: RequestDraft): str
   if (current.url !== previous.url) {
     changes.push(`URL 已修改`);
   }
-  const enabled = (rows: { enabled: boolean; key: string; value: string }[]) =>
-    rows
-      .filter((row) => row.enabled && row.key.trim() !== "")
+  const enabled = (rows: unknown) =>
+    (Array.isArray(rows) ? rows : [])
+      .filter(
+        (row): row is { enabled: boolean; key: string; value: string } =>
+          row !== null &&
+          typeof row === "object" &&
+          (row as { enabled?: unknown }).enabled === true &&
+          typeof (row as { key?: unknown }).key === "string" &&
+          (row as { key: string }).key.trim() !== "",
+      )
       .map((row) => `${row.key}: ${row.value}`);
   const currentHeaders = enabled(current.headers);
   const previousHeaders = enabled(previous.headers);
@@ -63,7 +70,11 @@ export function revisionDiff(current: RequestDraft, previous: RequestDraft): str
     changes.push("路径变量已修改");
   }
   if (JSON.stringify(current.body) !== JSON.stringify(previous.body)) {
-    changes.push(`请求体已修改（${bodyKindLabel(previous.body.type)} → ${bodyKindLabel(current.body.type)}）`);
+    const beforeBody = previous.body as { type?: unknown } | undefined;
+    const afterBody = current.body as { type?: unknown } | undefined;
+    changes.push(
+      `请求体已修改（${bodyKindLabel(typeof beforeBody?.type === "string" ? beforeBody.type : "none")} → ${bodyKindLabel(typeof afterBody?.type === "string" ? afterBody.type : "none")}）`,
+    );
   }
   if (JSON.stringify(current.auth) !== JSON.stringify(previous.auth)) {
     changes.push(`鉴权配置已修改`);
@@ -125,11 +136,30 @@ export function normalizeRevisions(
     if (!Array.isArray(list)) continue;
     const cleaned = list
       .filter(
-        (item): item is RequestRevision =>
-          item !== null &&
-          typeof item === "object" &&
-          typeof item.snapshot === "object" &&
-          item.snapshot !== null,
+        (item): item is RequestRevision => {
+          if (
+            item === null ||
+            typeof item !== "object" ||
+            Array.isArray(item)
+          ) {
+            return false;
+          }
+          const snapshot = (item as Partial<RequestRevision>).snapshot;
+          if (
+            snapshot === null ||
+            typeof snapshot !== "object" ||
+            Array.isArray(snapshot)
+          ) {
+            return false;
+          }
+          const candidate = snapshot as Partial<RequestDraft>;
+          return (
+            typeof candidate.id === "string" ||
+            typeof candidate.name === "string" ||
+            typeof candidate.method === "string" ||
+            typeof candidate.url === "string"
+          );
+        },
       )
       .slice(0, REVISION_CAP)
       .map((item) => ({

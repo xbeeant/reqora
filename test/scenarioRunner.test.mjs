@@ -281,6 +281,36 @@ test("提取结果对后续步骤可见，脚本变量也会传递", async () =>
   assert.equal(run.variables.token, "abc");
 });
 
+test("脚本明确删除的变量不会继续传给后续步骤或留在汇总变量中", async () => {
+  const seen = [];
+  const transport = async (_request, variables) => {
+    seen.push({ ...variables });
+    return {
+      response: response("{}"),
+      timeMs: 1,
+      error: null,
+      tests: [],
+      assertions: [],
+      activeVariables: seen.length === 1 ? { keep: "yes" } : { keep: "yes", restored: "later" },
+    };
+  };
+  const steps = [step({ id: "s1" }), step({ id: "s2", name: "第二步" })];
+  const run = await runSteps(steps, {
+    cases: [caseItem],
+    transport,
+    baseVariables: { token: "secret", keep: "yes" },
+  });
+  assert.equal(seen[0].token, "secret");
+  assert.equal(Object.hasOwn(seen[1], "token"), false);
+  assert.equal(Object.hasOwn(run.variables, "token"), false);
+
+  const scenarioRun = await runScenario(
+    { id: "scn", name: "删除变量", steps },
+    { cases: [caseItem], transport, baseVariables: { token: "secret", keep: "yes" } },
+  );
+  assert.equal(Object.hasOwn(scenarioRun.variables, "token"), false);
+});
+
 test("数据库步骤在进程外明确失败而不是静默通过", async () => {
   const { calls, transport } = recorder();
   const run = await runSteps(

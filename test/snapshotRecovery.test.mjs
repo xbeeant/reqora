@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { normalizeSnapshot } from "../src/lib/defaults.ts";
+import { normalizeRequest, normalizeSnapshot } from "../src/lib/defaults.ts";
+import { variablesFrom } from "../src/lib/template.ts";
 
 test("normalizeSnapshot replaces wrong container types with empty collections", () => {
   const snapshot = normalizeSnapshot({
@@ -94,4 +95,63 @@ test("normalizeSnapshot treats a non-object root as an empty workspace", () => {
     assert.deepEqual(snapshot.environments, []);
     assert.deepEqual(snapshot.settings.sseMerge !== undefined, true);
   }
+});
+
+test("normalize recovery repairs malformed nested key/value rows", () => {
+  const request = normalizeRequest({
+    auth: [],
+    assertions: [
+      null,
+      "bad",
+      { id: "bad-fields", source: "unknown", op: "wat", value: 7 },
+    ],
+    headers: [null, { key: 5, value: 7 }, { key: "X-Ok", value: "yes" }],
+    query: [null, "bad", { key: "page", value: 2 }],
+    body: {
+      type: "formData",
+      items: [null, { key: "file", value: "chosen" }],
+    },
+  });
+  assert.deepEqual(
+    request.headers.map((row) => [row.key, row.value]),
+    [
+      ["", ""],
+      ["X-Ok", "yes"],
+    ],
+  );
+  assert.deepEqual(request.query.map((row) => [row.key, row.value]), [["page", ""]]);
+  assert.deepEqual(request.body.items.map((row) => [row.key, row.value]), [["file", "chosen"]]);
+  assert.deepEqual(request.auth, { type: "none" });
+  assert.deepEqual(request.assertions, [
+    {
+      id: "bad-fields",
+      enabled: true,
+      name: "",
+      source: "status",
+      path: "$",
+      op: "eq",
+      value: "",
+    },
+  ]);
+
+  const snapshot = normalizeSnapshot({
+    version: 1,
+    environments: [
+      {
+        id: "env",
+        name: "env",
+        variables: [null, { key: 5, value: 7 }, { key: "base", value: "https://a" }],
+        headers: [null, { key: "X-Env", value: "yes" }],
+        initialVariables: [null, { key: "seed", value: "1" }],
+      },
+    ],
+  });
+  const environment = snapshot.environments[0];
+  assert.doesNotThrow(() => variablesFrom(environment.variables));
+  assert.deepEqual(variablesFrom(environment.variables), { base: "https://a" });
+  assert.deepEqual(environment.headers.map((row) => [row.key, row.value]), [["X-Env", "yes"]]);
+  assert.deepEqual(
+    environment.initialVariables.map((row) => [row.key, row.value]),
+    [["seed", "1"]],
+  );
 });

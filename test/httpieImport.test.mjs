@@ -59,6 +59,24 @@ test("unsupported flags and file fields are warned", () => {
   assert.equal(request.body.type, "json");
 });
 
+test("auth credentials do not consume the method or URL in either position", () => {
+  for (const command of [
+    "http --auth alice:secret GET example.com/api",
+    "http GET example.com/api --auth alice:secret",
+    "http GET example.com/api",
+    "http -aalice:secret example.com/api",
+  ]) {
+    const result = importHttpie(command);
+    const request = result.collections[0].items[0];
+    assert.equal(request.method, "GET");
+    assert.equal(request.url, "http://example.com/api");
+    assert.equal(request.query.length, 0);
+    if (command.includes("auth") || command.includes("-a")) {
+      assert.ok(result.warnings.some((warning) => warning.includes("凭据")));
+    }
+  }
+});
+
 test("warning previews truncate by Unicode characters without splitting emoji", () => {
   const line = `ftp://${"a".repeat(53)}😀z`;
   const result = importHttpie(line);

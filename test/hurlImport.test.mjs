@@ -76,6 +76,19 @@ weird: cookie "sid"
   assert.ok(result.warnings.some((warning) => warning.includes("cookie")));
 });
 
+test("section headings inside a fenced body remain body text", () => {
+  const result = importHurl(`POST https://a.test/echo
+\`\`\`text
+[Asserts]
+status == 500
+\`\`\`
+`);
+  const [request] = result.collections[0].items;
+  assert.equal(request.body.content, "[Asserts]\nstatus == 500");
+  assert.equal(request.assertions.length, 0);
+  assert.equal(result.warnings.length, 0);
+});
+
 test("previewImport reports the hurl format and request count", () => {
   const preview = previewImport(sample);
   assert.equal(preview.format, "hurl");
