@@ -183,11 +183,11 @@ test("11 encodeSubscribe 3.1.1 手工字节序列（0x82 / packet id / options�
   assert.equal(bytes[13], 1); // 第二个订阅的 QoS
 });
 
-test("12 5.0 SUBSCRIBE：properties length=0 位于 packet id 之前", () => {
+test("12 5.0 SUBSCRIBE：packet id 位于 properties length=0 之前", () => {
   const bytes = encodeSubscribe(1, [{ topic: "a", qos: 0 }], "5");
-  assert.deepEqual(arr(bytes), [0x82, 0x07, 0x00, 0x00, 0x01, 0x00, 0x01, 0x61, 0x00]);
-  assert.equal(bytes[2], 0x00); // properties length
-  assert.deepEqual(arr(bytes.subarray(3, 5)), [0x00, 0x01]); // packet id
+  assert.deepEqual(arr(bytes), [0x82, 0x07, 0x00, 0x01, 0x00, 0x00, 0x01, 0x61, 0x00]);
+  assert.deepEqual(arr(bytes.subarray(2, 4)), [0x00, 0x01]); // packet id
+  assert.equal(bytes[4], 0x00); // properties length
 });
 
 test("13 encodeUnsubscribe 3.1.1 / 5.0 手工字节序列", () => {
@@ -196,9 +196,9 @@ test("13 encodeUnsubscribe 3.1.1 / 5.0 手工字节序列", () => {
   ]);
   const v5 = encodeUnsubscribe(7, ["a", "b/c"], "5");
   assert.deepEqual(arr(v5), [
-    0xa2, 0x0b, 0x00, 0x00, 0x07, 0x00, 0x01, 0x61, 0x00, 0x03, 0x62, 0x2f, 0x63,
+    0xa2, 0x0b, 0x00, 0x07, 0x00, 0x00, 0x01, 0x61, 0x00, 0x03, 0x62, 0x2f, 0x63,
   ]);
-  assert.equal(v5[2], 0x00); // properties length 在 packet id 之前
+  assert.equal(v5[4], 0x00); // properties length 在 packet id 之后
 });
 
 test("14 decodeSuback 3.1.1 返回 return codes", () => {
@@ -230,13 +230,13 @@ test("17 encodePublish qos1 / dup / retain 手工字节序列", () => {
   );
 });
 
-test("18 5.0 PUBLISH：properties length=0 位于 topic 之后", () => {
+test("18 5.0 PUBLISH：packet id 位于 properties length=0 之前", () => {
   assert.deepEqual(arr(encodePublish({ topic: "t", payload: "x", version: "5" })), [
     0x30, 0x05, 0x00, 0x01, 0x74, 0x00, 0x78,
   ]);
   assert.deepEqual(
     arr(encodePublish({ topic: "t", payload: "x", qos: 1, packetId: 7, version: "5" })),
-    [0x32, 0x07, 0x00, 0x01, 0x74, 0x00, 0x00, 0x07, 0x78],
+    [0x32, 0x07, 0x00, 0x01, 0x74, 0x00, 0x07, 0x00, 0x78],
   );
 });
 
@@ -477,4 +477,30 @@ test("29 非法 qos / 越界 packet id 抛错", () => {
   assert.throws(() => encodeUnsubscribe(65536, ["a"]), RangeError);
   assert.throws(() => encodeConnect({ clientId: "c", keepAliveSecs: 70000 }), RangeError);
   assert.throws(() => decodePublish(u8(0x00), 3), RangeError);
+});
+
+test("30 MQTT 5 的 packet identifier 位于 properties 之前", () => {
+  // MQTT 5.0 §3.8.2: Packet Identifier precedes Properties.
+  assert.deepEqual(arr(encodeSubscribe(1, [{ topic: "a", qos: 1 }], "5")), [
+    0x82, 0x07, 0x00, 0x01, 0x00, 0x00, 0x01, 0x61, 0x01,
+  ]);
+  // MQTT 5.0 §3.10.2: Packet Identifier precedes Properties.
+  assert.deepEqual(arr(encodeUnsubscribe(7, ["a", "b/c"], "5")), [
+    0xa2, 0x0b, 0x00, 0x07, 0x00, 0x00, 0x01, 0x61, 0x00, 0x03, 0x62, 0x2f, 0x63,
+  ]);
+  // MQTT 5.0 §3.3.2: Topic Name, Packet Identifier, Properties, Payload.
+  const publish = encodePublish({
+    topic: "t",
+    payload: "x",
+    qos: 1,
+    packetId: 7,
+    version: "5",
+  });
+  assert.deepEqual(arr(publish), [0x32, 0x07, 0x00, 0x01, 0x74, 0x00, 0x07, 0x00, 0x78]);
+  assert.deepEqual(decodePublish(bodyOf(publish), 1, "5"), {
+    topic: "t",
+    payload: "x",
+    packetId: 7,
+    propertiesLength: 0,
+  });
 });

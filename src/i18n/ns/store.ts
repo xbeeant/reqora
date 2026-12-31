@@ -43,6 +43,8 @@ export const zh = {
   "store.ws.disconnectedManual": "已断开（手动）",
 
   "store.mqtt.brokerRequired": "请先填写 Broker 地址",
+  "store.mqtt.websocketUnsupported":
+    "暂不支持 MQTT over WebSocket；请使用 mqtt:// 或 mqtts:// 的 TCP/TLS 地址",
   "store.mqtt.connected": "已连接 {url}",
   "store.mqtt.subscribed": "已订阅 {topics}",
   "store.mqtt.unsubscribed": "已取消订阅 {topics}",
@@ -159,6 +161,8 @@ export const en = {
   "store.ws.disconnectedManual": "Disconnected (manual)",
 
   "store.mqtt.brokerRequired": "Enter a broker address first",
+  "store.mqtt.websocketUnsupported":
+    "MQTT over WebSocket is not supported yet; use an mqtt:// or mqtts:// TCP/TLS address",
   "store.mqtt.connected": "Connected {url}",
   "store.mqtt.subscribed": "Subscribed {topics}",
   "store.mqtt.unsubscribed": "Unsubscribed {topics}",

@@ -84,7 +84,7 @@ bun run typecheck        # tsc --noEmit
 bun run test             # node --test，前端纯逻辑
 bun run build            # tsc && vite build
 
-cd src-tauri && cargo test --lib   # Rust 单测（cwd 必须在 src-tauri/ 内）
+cd src-tauri && cargo test --workspace --lib   # Rust 单测（包括桌面壳/引擎/GPUI）
 ```
 
 > `bun run dev` 只启动 Vite；Tauri 的 `beforeDevCommand` 正是它，不要改成 `tauri dev`，否则会递归。Rust 测试需在 `src-tauri/` 目录内执行，以加载该目录 `.cargo/config.toml` 里 HTTP/3 所需的 rustflags。更多约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
@@ -135,7 +135,7 @@ bun run contract:check                     # wire 契约生成物一致性
 node --test test/dualImplementation.test.mjs   # TS ↔ Rust 双实现 golden vectors
 ```
 
-> 仓库根还有 `bun run cargo:test` / `bun run cargo:clippy`，分别等价于整个 workspace 的 `cargo test --lib` 与 `cargo clippy -- -D warnings`（CI 口径）。
+> 仓库根还有 `bun run cargo:test` / `bun run cargo:clippy`，分别等价于整个 workspace 的 `cargo test --workspace --lib` 与 `cargo clippy -- -D warnings`（CI 口径）。
 
 ## 🧭 三端一体
 
@@ -213,7 +213,7 @@ reqora/
 ```bash
 bun run test              # 前端纯逻辑：由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
 bun run lint              # Biome 静态检查（格式不震荡，warn 债务可见）
-cd src-tauri && cargo test --lib
+cd src-tauri && cargo test --workspace --lib
 cd server && ./gradlew build                  # JUnit（可选后端）
 node bin/evidence.mjs --gate                  # reqora.run.v1 证据门禁
 bun run supply-chain                          # 依赖供应链检查
@@ -223,6 +223,7 @@ bun run supply-chain                          # 依赖供应链检查
 
 - 鉴权暂不支持 Digest / NTLM / Hawk / OAuth 1.0；mTLS 的 PKCS#12 需先转 PEM。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
+- MQTT 当前仅支持 `mqtt://` / `mqtts://` 的 TCP/TLS 直连；MQTT over WebSocket（`ws://` / `wss://`）暂未实现，界面会明确拒绝而不是按 TCP 发送。
 - 数据库步骤无法在进程外执行，需在桌面端运行。
 - 静态加密不防同一 OS 用户下的其他进程；Windows 暂无原生钥匙串集成，多用户机器请勿存放生产凭据。
 - 0.0.1 为首个可交付版本，发布产物可能未签名，详见发布说明。

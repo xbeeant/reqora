@@ -114,7 +114,7 @@ jobs:
             src-tauri/crates/reqora-gpui/tests/events.rs
       - name: Cargo tests
         shell: bash
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
       - name: GPUI event-level tests (TestApp)
         shell: bash
         run: cargo test --manifest-path src-tauri/Cargo.toml -p reqora-gpui --test events

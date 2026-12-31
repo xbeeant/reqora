@@ -397,6 +397,7 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
           },
           sessionId,
           (message: WsClientMessage) => {
+            if (get().wsSessions[requestId]?.sessionId !== sessionId) return;
             const current = get().wsSessions[requestId];
             if (!current) return;
             switch (message.kind) {
@@ -480,6 +481,7 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
           },
         );
       } catch (error) {
+        if (get().wsSessions[requestId]?.sessionId !== sessionId) return;
         const message = messageOf(error);
         set((current2) => ({
           wsSessions: {
@@ -505,20 +507,25 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       const requestId = state.activeTab.id;
       const session = state.wsSessions[requestId];
       if (!session || session.status !== "open") return;
+      const sessionId = session.sessionId;
       try {
-        const atMs = await api.wsSend(session.sessionId, text);
-        set((current) => ({
-          wsSessions: {
-            ...current.wsSessions,
-            [requestId]: {
-              ...current.wsSessions[requestId],
-              messages: [
-                ...current.wsSessions[requestId].messages,
-                { id: uid(), direction: "out", data: text, atMs, at: Date.now() },
-              ],
+        const atMs = await api.wsSend(sessionId, text);
+        set((current) => {
+          const target = current.wsSessions[requestId];
+          if (!target || target.sessionId !== sessionId) return current;
+          return {
+            wsSessions: {
+              ...current.wsSessions,
+              [requestId]: {
+                ...target,
+                messages: [
+                  ...target.messages,
+                  { id: uid(), direction: "out", data: text, atMs, at: Date.now() },
+                ],
+              },
             },
-          },
-        }));
+          };
+        });
         get().pushConsole({ level: "info", source: "ws", text: t("store.ws.sentMessage", { count: text.length }) });
       } catch (error) {
         get().pushConsole({ level: "error", source: "ws", text: t("store.ws.sendFailed", { message: messageOf(error) }) });
@@ -531,14 +538,15 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       const requestId = state.activeTab.id;
       const session = state.wsSessions[requestId];
       if (!session) return;
+      const sessionId = session.sessionId;
       try {
-        await api.wsClose(session.sessionId);
+        await api.wsClose(sessionId);
       } catch {
         // Session may already be gone; treat as closed either way.
       }
       set((current) => {
         const target = current.wsSessions[requestId];
-        if (!target) return current;
+        if (!target || target.sessionId !== sessionId) return current;
         return {
           wsSessions: {
             ...current.wsSessions,
@@ -638,6 +646,15 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
         get().pushConsole({ level: "error", source: "mqtt", text: messageOf(error) });
         return;
       }
+      if (parsed.transport !== "tcp") {
+        set({ mqttBusy: false });
+        get().pushConsole({
+          level: "error",
+          source: "mqtt",
+          text: t("store.mqtt.websocketUnsupported"),
+        });
+        return;
+      }
       const sessionId = uid();
       const requestId = draft.id;
       const startedAt = Date.now();
@@ -674,6 +691,8 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
         });
       const line = (direction: "in" | "out" | "sys", text: string, extra: Partial<MqttTimelineEntry> = {}) =>
         append({ direction, data: text, at: Date.now(), atMs: Date.now() - startedAt, ...extra });
+      const isCurrentSession = () =>
+        get().mqttSessions[requestId]?.sessionId === sessionId;
 
       set({ mqttBusy: true });
       openSession({ sessionId, status: "connecting", messages: [], subscriptions: [], error: undefined });
@@ -691,6 +710,7 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       };
       try {
         await api.mqttConnect(spec, sessionId, (raw) => {
+          if (!isCurrentSession()) return;
           const message = raw as MqttClientMessage;
           if (!message || typeof message !== "object") return;
           switch (message.kind) {
@@ -699,7 +719,14 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
               line("sys", t("store.mqtt.connected", { url }));
               break;
             case "subscribed":
-              openSession({ subscriptions: (message.topics ?? []).map((topic) => ({ topic, qos: 0 })) });
+              openSession({
+                subscriptions: (message.topics ?? []).map((topic) => {
+                  const known =
+                    get().mqttSessions[requestId]?.subscriptions?.find((item) => item.topic === topic) ??
+                    mqtt?.subscriptions?.find((item) => item.topic === topic);
+                  return { topic, qos: known?.qos ?? get().mqttSubQos };
+                }),
+              });
               line("sys", t("store.mqtt.subscribed", { topics: message.topics.join(", ") }));
               break;
             case "unsubscribed":
@@ -717,12 +744,12 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
             case "closed":
               openSession({ status: "closed" });
               line("sys", t("store.mqtt.closed", { reason: message.reason }));
-              set({ mqttBusy: false });
+              if (isCurrentSession()) set({ mqttBusy: false });
               break;
             case "error":
               openSession({ status: "error", error: message.message });
               line("sys", t("store.mqtt.error", { message: message.message }), { error: true });
-              set({ mqttBusy: false });
+              if (isCurrentSession()) set({ mqttBusy: false });
               break;
           }
         });
@@ -731,22 +758,26 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
         if (topics.length) {
           await api.mqttSubscribe(sessionId, topics.map((item) => ({ topic: item.topic, qos: item.qos })));
         }
-        set({ mqttBusy: false });
+        if (isCurrentSession()) set({ mqttBusy: false });
       } catch (error) {
+        if (!isCurrentSession()) return;
         openSession({ status: "error", error: messageOf(error) });
         get().pushConsole({ level: "error", source: "mqtt", text: messageOf(error) });
-        set({ mqttBusy: false });
+        if (isCurrentSession()) set({ mqttBusy: false });
       }
     },
 
     disconnectMqtt: async () => {
       const session = get().mqttSessions[get().draft.id];
       if (!session) return;
+      const requestId = get().draft.id;
+      const sessionId = session.sessionId;
       set({ mqttBusy: true });
       try {
-        await api.mqttDisconnect(session.sessionId);
-        set({ mqttBusy: false });
+        await api.mqttDisconnect(sessionId);
+        if (get().mqttSessions[requestId]?.sessionId === sessionId) set({ mqttBusy: false });
       } catch (error) {
+        if (get().mqttSessions[requestId]?.sessionId !== sessionId) return;
         get().pushConsole({ level: "error", source: "mqtt", text: messageOf(error) });
         set({ mqttBusy: false });
       }
@@ -756,17 +787,20 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       const state = get();
       const session = state.mqttSessions[state.draft.id];
       if (!session || session.status !== "open" || !state.mqttPublish.topic.trim()) return;
+      const requestId = state.draft.id;
+      const sessionId = session.sessionId;
       set({ mqttBusy: true });
       try {
         await api.mqttPublish(
-          session.sessionId,
+          sessionId,
           state.mqttPublish.topic,
           state.mqttPublish.payload,
           state.mqttPublish.qos,
           state.mqttPublish.retain,
         );
-        set({ mqttBusy: false });
+        if (get().mqttSessions[requestId]?.sessionId === sessionId) set({ mqttBusy: false });
       } catch (error) {
+        if (get().mqttSessions[requestId]?.sessionId !== sessionId) return;
         get().pushConsole({ level: "error", source: "mqtt", text: messageOf(error) });
         set({ mqttBusy: false });
       }
@@ -777,9 +811,16 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       const session = state.mqttSessions[state.draft.id];
       const topic = state.mqttSubInput.trim();
       if (!session || session.status !== "open" || !topic) return;
+      const requestId = state.draft.id;
+      const sessionId = session.sessionId;
       set({ mqttBusy: true });
       try {
-        await api.mqttSubscribe(session.sessionId, [{ topic, qos: state.mqttSubQos }]);
+        await api.mqttSubscribe(sessionId, [{ topic, qos: state.mqttSubQos }]);
+        if (get().mqttSessions[requestId]?.sessionId !== sessionId) return;
+        if (get().draft.id !== requestId) {
+          set({ mqttBusy: false });
+          return;
+        }
         const draft = state.draft;
         const current = draft.mqtt ?? {
           url: draft.url || "mqtt://127.0.0.1:1883",
@@ -797,8 +838,23 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
             subscriptions: [...subscriptions, { topic, qos: state.mqttSubQos }],
           },
         });
+        set((currentState) => {
+          const target = currentState.mqttSessions[requestId];
+          if (!target || target.sessionId !== sessionId) return currentState;
+          const retained = target.subscriptions.filter((item) => item.topic !== topic);
+          return {
+            mqttSessions: {
+              ...currentState.mqttSessions,
+              [requestId]: {
+                ...target,
+                subscriptions: [...retained, { topic, qos: state.mqttSubQos }],
+              },
+            },
+          };
+        });
         set({ mqttBusy: false, mqttSubInput: "" });
       } catch (error) {
+        if (get().mqttSessions[requestId]?.sessionId !== sessionId) return;
         get().pushConsole({ level: "error", source: "mqtt", text: messageOf(error) });
         set({ mqttBusy: false });
       }
@@ -808,9 +864,25 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       const state = get();
       const session = state.mqttSessions[state.draft.id];
       if (!session) return;
+      const requestId = state.draft.id;
+      const sessionId = session.sessionId;
       try {
-        await api.mqttUnsubscribe(session.sessionId, [topic]);
-        const current = state.draft.mqtt;
+        await api.mqttUnsubscribe(sessionId, [topic]);
+        set((currentState) => {
+          const target = currentState.mqttSessions[requestId];
+          if (!target || target.sessionId !== sessionId) return currentState;
+          return {
+            mqttSessions: {
+              ...currentState.mqttSessions,
+              [requestId]: {
+                ...target,
+                subscriptions: target.subscriptions.filter((item) => item.topic !== topic),
+              },
+            },
+          };
+        });
+        if (get().draft.id !== requestId) return;
+        const current = get().draft.mqtt;
         if (current?.subscriptions) {
           get().setDraft({
             mqtt: {

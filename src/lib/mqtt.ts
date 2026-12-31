@@ -9,9 +9,9 @@
  *
  * 5.0 的 properties 均写成 0 长度（单个 0x00 字节），位置按约定：
  *   CONNECT     协议名 / level / flags / keepAlive / properties / 载荷
- *   PUBLISH     topic / properties / [packetId] / 载荷   （properties 在 topic 之后）
- *   SUBSCRIBE   properties / packetId / 订阅项          （properties 在 packetId 之前）
- *   UNSUBSCRIBE properties / packetId / topic filters   （与 SUBSCRIBE 一致）
+ *   PUBLISH     topic / [packetId] / properties / 载荷   （packetId 在 properties 之前）
+ *   SUBSCRIBE   packetId / properties / 订阅项          （packetId 在 properties 之前）
+ *   UNSUBSCRIBE packetId / properties / topic filters   （与 SUBSCRIBE 一致）
  *   PUBACK      packetId / properties
  *   DISCONNECT  properties
  */
@@ -248,9 +248,8 @@ export function encodeSubscribe(
   topics: Array<{ topic: string; qos: MqttQos }>,
   version: MqttVersion = "3.1.1",
 ): Uint8Array {
-  const parts: Uint8Array[] = [];
-  if (version === "5") parts.push(new Uint8Array([0])); // properties length = 0（packetId 之前）
-  parts.push(uint16(packetId));
+  const parts: Uint8Array[] = [uint16(packetId)];
+  if (version === "5") parts.push(new Uint8Array([0])); // properties length = 0
   for (const entry of topics) {
     assertQos(entry.qos);
     parts.push(encodeUtf(entry.topic));
@@ -264,9 +263,8 @@ export function encodeUnsubscribe(
   topics: string[],
   version: MqttVersion = "3.1.1",
 ): Uint8Array {
-  const parts: Uint8Array[] = [];
-  if (version === "5") parts.push(new Uint8Array([0])); // properties length = 0（packetId 之前）
-  parts.push(uint16(packetId));
+  const parts: Uint8Array[] = [uint16(packetId)];
+  if (version === "5") parts.push(new Uint8Array([0])); // properties length = 0
   for (const topic of topics) parts.push(encodeUtf(topic));
   return buildPacket(0xa2, concat(parts));
 }
@@ -304,8 +302,8 @@ export function encodePublish(o: {
   if (o.retain) header |= 0x01;
 
   const parts: Uint8Array[] = [encodeUtf(o.topic)];
-  if (version === "5") parts.push(new Uint8Array([0])); // properties length = 0（topic 之后）
   if (qos > 0) parts.push(uint16(o.packetId ?? 1));
+  if (version === "5") parts.push(new Uint8Array([0])); // properties length = 0
   parts.push(payloadBytes(o.payload));
 
   return buildPacket(header, concat(parts));
@@ -321,18 +319,17 @@ export function decodePublish(
   let cursor = afterTopic;
   let propertiesLength: number | undefined;
 
-  if (version === "5") {
-    const [length, next] = decodeRemainingLength(payload, cursor);
-    propertiesLength = length;
-    cursor = next + length;
-    if (cursor > payload.length) throw new Error("PUBLISH properties 越界");
-  }
-
   let packetId: number | undefined;
   if (qos > 0) {
     const [id, next] = readUint16(payload, cursor);
     packetId = id;
     cursor = next;
+  }
+  if (version === "5") {
+    const [length, next] = decodeRemainingLength(payload, cursor);
+    propertiesLength = length;
+    cursor = next + length;
+    if (cursor > payload.length) throw new Error("PUBLISH properties 越界");
   }
 
   const result: {

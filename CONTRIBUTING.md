@@ -31,7 +31,7 @@ bun run typecheck        # tsc --noEmit
 bun run test             # 由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
 bun run build            # tsc && vite build
 
-cargo test --lib   # 在 src-tauri/ 目录内执行（需加载其 .cargo/config.toml 的 rustflags）
+cargo test --workspace --lib   # 在 src-tauri/ 目录内执行（需加载该目录 .cargo/config.toml 的 rustflags）
 
 cd server && ./gradlew build     # 后端单元测试
 node bin/reqora.mjs --help  # CLI 冒烟
@@ -69,7 +69,7 @@ node bin/reqora.mjs --help  # CLI 冒烟
 提交信息用 `type: 简述`，type 取 `feat` / `fix` / `docs` / `refactor` / `test` / `chore`。PR 请说明动机、改动范围与验证结果，并确认：
 
 - [ ] `bun run typecheck`、`bun run test`、`bun run build` 通过
-- [ ] `cargo test --lib`（在 `src-tauri/` 内）通过
+- [ ] `cargo test --workspace --lib`（在 `src-tauri/` 内）通过
 - [ ] 涉及后端时 `./gradlew build` 与 `scripts/smoke.mjs` 通过
 - [ ] 新增行为有对应测试
 - [ ] 没有改动 Flyway 迁移文件，没有提交任何凭据

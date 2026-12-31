@@ -168,6 +168,12 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
       );
       const controller = new AbortController();
       const startedAt = Date.now();
+      const originTab = state.activeTab;
+      const isOriginActive = () => {
+        const activeTab = get().activeTab;
+        if (!originTab) return !activeTab;
+        return activeTab !== null && activeTab.kind === originTab.kind && activeTab.id === originTab.id;
+      };
       set({
         isSending: true,
         sendError: null,
@@ -202,20 +208,23 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
           ),
           signal: controller.signal,
           startedAt,
-          onSse: (sse) => set({ sse }),
+          onSse: (sse) => {
+            if (isOriginActive()) set({ sse });
+          },
           forceBuffered: download,
           skipFullBodyMaterialization: download,
         },
       );
 
-      set({
-        response: result.response,
-        scriptOutcome: result.outcome,
-        sse: result.sse,
-        sendError: result.error,
-        isSending: false,
-        abortController: null,
-      });
+      set({ isSending: false, abortController: null });
+      if (isOriginActive()) {
+        set({
+          response: result.response,
+          scriptOutcome: result.outcome,
+          sse: result.sse,
+          sendError: result.error,
+        });
+      }
       if (result.aborted) {
         get().pushConsole({ level: "warn", source: "http", text: t("store.log.cancelled", { method: original.method, url: original.url }) });
         return;
