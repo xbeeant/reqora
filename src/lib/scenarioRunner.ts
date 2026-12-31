@@ -305,6 +305,7 @@ export async function runSteps(
   steps: ScenarioStep[],
   options: RunOptions,
   datasetRow: Record<string, string> = {},
+  budget: { executed: number } = { executed: 0 },
 ): Promise<RunResult> {
   const baseVariables = { ...(options.baseVariables ?? {}) };
   const scenarioVars: Record<string, string> = { ...datasetRow };
@@ -314,10 +315,9 @@ export async function runSteps(
   const startedAt = Date.now();
   let stopChain = false;
   const maxSteps = options.maxSteps ?? Number.POSITIVE_INFINITY;
-  let executedSteps = 0;
 
   for (const step of steps) {
-    if (executedSteps >= maxSteps) {
+    if (budget.executed >= maxSteps) {
       results.push({
         ...emptyResult(step),
         ok: false,
@@ -358,7 +358,7 @@ export async function runSteps(
       }
     }
 
-    executedSteps += 1;
+    budget.executed += 1;
 
     if (step.source.kind === "wait") {
       const { result } = await runIteration(
@@ -479,10 +479,11 @@ export async function runScenario(
   const allSteps: ScenarioStepResult[] = [];
   const allVariables: Record<string, string> = { ...(options.baseVariables ?? {}) };
   const roundResults: RunResult[] = [];
+  const budget = { executed: 0 };
 
   for (const [index, row] of rounds.entries()) {
     const label = rounds.length > 1 ? `第 ${index + 1}/${rounds.length} 轮` : "";
-    const round = await runSteps(scenario.steps, options, row);
+    const round = await runSteps(scenario.steps, options, row, budget);
     roundResults.push(round);
     for (const key of round.removedVariables ?? []) delete allVariables[key];
     assignOwn(allVariables, round.variables);

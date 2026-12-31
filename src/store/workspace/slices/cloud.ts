@@ -668,6 +668,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
           slug.trim(),
           "由 Reqora 桌面端创建",
         );
+        if (!isCurrent()) return;
         // 本地为空时同样以云端名称为准：projects.json 里的项目名必须等于
         // 服务端确认过的空间名，而不是留在本地默认名。
         const localEmpty = isShareableRowsEmpty(snapshotToRows(get().snapshot));
@@ -693,6 +694,7 @@ export const createCloudSlice = (ctx: StoreContext): CloudSlice => {
         });
         await get().cloudImport();
       } catch (error) {
+        if (!isCurrent()) return;
         set({ cloudSpacesBusy: false, cloudSpacesError: messageOf(error) });
       }
     },

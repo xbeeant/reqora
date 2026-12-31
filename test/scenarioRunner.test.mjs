@@ -458,3 +458,20 @@ test("数据行多轮可把轮次标签写到 note 上（桌面端形态）", as
   assert.equal(run.steps[0].name, "提交订单");
   assert.match(run.steps[0].note, /第 1\/2 轮/u);
 });
+
+test("maxSteps is shared across dataset rounds in one scenario run", async () => {
+  const { calls, transport } = recorder();
+  const run = await runScenario(
+    {
+      id: "sc-budget",
+      name: "预算",
+      steps: [step({ id: "s1" }), step({ id: "s2" })],
+      dataSet: { columns: ["id"], rows: [{ id: "1" }, { id: "2" }] },
+    },
+    { cases: [caseItem], transport, maxSteps: 3 },
+  );
+  assert.equal(calls.length, 3);
+  assert.equal(run.steps.length, 4);
+  assert.equal(run.steps[3].skipped, true);
+  assert.match(run.steps[3].note, /上限 3/u);
+});

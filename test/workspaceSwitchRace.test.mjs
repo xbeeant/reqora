@@ -1534,3 +1534,88 @@ test("clearing history in flight must not wipe the new project's loaded runs", a
 
   assert.deepEqual(state.historyRuns, [newRun], "stale clear must not wipe project B's history list");
 });
+
+test("cloud space creation completing after a switch cannot rename the old or new project", async () => {
+  const { createCloudSlice } = await import("../src/store/workspace/slices/cloud.ts");
+  const connection = await import("../src/lib/cloudConnection.ts");
+  const gate = deferred();
+  let requested = false;
+  const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/api/v1/projects") {
+      requested = true;
+      gate.promise.then(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            code: 0,
+            data: { id: 9, name: "Created", slug: "created" },
+          }),
+        );
+      });
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ code: 1004, message: "not found" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+
+  try {
+    connection.resetCloudConnection();
+    connection.setCloudBaseUrl(`http://127.0.0.1:${port}`);
+    connection.setCloudSession(
+      { access: "test-access", refresh: "test-refresh" },
+      null,
+    );
+
+    const harness = makeStateHarness();
+    const renames = [];
+    const slice = createCloudSlice({
+      ...harness.ctx,
+      persistFull: () => {},
+      cloudView: () => ({}),
+      cloudConflictsView: async () => ({
+        cloudConflicts: [],
+        cloudConflictRecord: null,
+      }),
+    });
+    harness.setState({
+      ...slice,
+      snapshot: emptySnapshot(),
+      projectsState: {
+        activeProjectId: "project-a",
+        projects: [{ id: "project-a", name: "A", active: true }],
+      },
+      cloudSpacesBusy: false,
+      cloudSpacesError: null,
+      renameProject: async (id, name) => {
+        renames.push([id, name]);
+      },
+    });
+
+    const pending = slice.cloudCreateAndBindSpace("Created", "created");
+    for (let i = 0; i < 200 && !requested; i += 1) await flush();
+    assert.equal(requested, true, "create request never reached the backend");
+
+    harness.runtime.workspaceEpoch += 1;
+    harness.setState({
+      snapshot: emptySnapshot(),
+      projectsState: {
+        activeProjectId: "project-b",
+        projects: [{ id: "project-b", name: "B", active: true }],
+      },
+      cloudSpacesBusy: false,
+      cloudSpacesError: null,
+    });
+
+    gate.resolve();
+    await pending;
+    await flush();
+
+    assert.deepEqual(renames, [], "stale creation must not rename project A or B");
+    assert.equal(harness.getState().projectsState.activeProjectId, "project-b");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    connection.resetCloudConnection();
+  }
+});
