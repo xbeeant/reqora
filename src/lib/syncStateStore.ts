@@ -123,10 +123,14 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
 
   function putTomb(projectKey: string): void {
     try {
-      storage()?.setItem(tombKey(projectKey), String(Date.now()));
+      storage()?.setItem(tombKey(projectKey), String(Math.max(Date.now(), tombAt(projectKey) + 1)));
     } catch {
       // ignore：内存标记仍然生效
     }
+  }
+
+  function nextSavedAt(projectKey: string): number {
+    return Math.max(Date.now(), tombAt(projectKey) + 1);
   }
 
   function isBlocked(projectKey: string, value: SyncStateValue): boolean {
@@ -134,7 +138,7 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
     if (invalidatedAll && !savedSinceInvalidation.has(projectKey)) return true;
     const clearedAt = tombAt(projectKey);
     const savedAt = typeof value.savedAt === "number" ? value.savedAt : 0;
-    return clearedAt > 0 && savedAt < clearedAt;
+    return clearedAt > 0 && savedAt <= clearedAt;
   }
 
   /** 串行队列：即便前一个操作失败，后续操作也照常执行。 */
@@ -176,7 +180,7 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
   async function save(projectKey: string, value: SyncStateValue): Promise<void> {
     // savedAt 是墓碑判断的依据：每次保存都刷新，避免「清 → 存残差记录」
     // 时被旧时间戳误判为已作废。
-    const stamped: SyncStateValue = { ...value, savedAt: Date.now() };
+    const stamped: SyncStateValue = { ...value, savedAt: nextSavedAt(projectKey) };
     if (isDesktop()) {
       try {
         await api.saveSyncBaseline(dbKey(projectKey), stamped);

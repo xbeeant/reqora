@@ -294,10 +294,9 @@ export function emitK6Script(plan: LoadPlan): string {
     `const TARGETS = ${JSON.stringify(targets, null, 2)};`,
     "",
     "export default function () {",
-    "  for (const target of TARGETS) {",
-    "    const res = http.request(target.method, target.url);",
-    "    check(res, { 'status < 400': () => res.status < 400 });",
-    "  }",
+    "  const target = TARGETS[exec.scenario.iterationInTest % TARGETS.length];",
+    "  const res = http.request(target.method, target.url);",
+    "  check(res, { 'status < 400': () => res.status < 400 });",
     "}",
     "",
   ].join("\n");

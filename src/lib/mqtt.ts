@@ -143,6 +143,7 @@ function readRemainingLength(bytes: Uint8Array, offset: number): [number, number
     consumed++;
     cursor++;
     if ((digit & 0x80) === 0) break;
+    if (consumed === 4) throw new Error("Malformed remaining length: 超过 4 字节");
     multiplier *= 128;
   }
   if (value > MAX_REMAINING_LENGTH) {
@@ -456,7 +457,10 @@ export function parseMqttUrl(url: string): {
       throw new Error(`不支持的 MQTT URL scheme: ${scheme}`);
   }
   if (parsed.port !== "") port = Number(parsed.port);
-  if (!parsed.hostname) throw new Error("MQTT URL 缺少主机");
+  const rawHost = parsed.hostname;
+  const host =
+    rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
+  if (!host) throw new Error("MQTT URL 缺少主机");
 
   const result: {
     host: string;
@@ -466,7 +470,7 @@ export function parseMqttUrl(url: string): {
     path?: string;
     username?: string;
     password?: string;
-  } = { host: parsed.hostname, port, useTls, transport };
+  } = { host, port, useTls, transport };
 
   const path = parsed.pathname + parsed.search;
   if (transport === "ws" || path !== "") result.path = path || "/";

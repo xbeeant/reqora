@@ -106,3 +106,14 @@ test("emitK6Script uses the redacted plan without embedding credentials", () => 
   assert.match(script, /"iterations": 6/);
   assert.ok(!script.includes("supersecret123"));
 });
+
+test("emitK6Script keeps iterations as total requests across all targets", () => {
+  const { plan } = buildLoadPlan(snapshot, { collection: "Smoke" }, {
+    iterations: 6,
+    concurrency: 2,
+  });
+  const script = emitK6Script(plan);
+  assert.match(script, /exec\.scenario\.iterationInTest % TARGETS\.length/);
+  assert.equal((script.match(/http\.request\(/g) ?? []).length, 1);
+  assert.doesNotMatch(script, /for \(const target of TARGETS\)/);
+});

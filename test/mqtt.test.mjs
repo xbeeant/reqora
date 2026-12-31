@@ -60,6 +60,15 @@ test("02 remaining length 非法输入与畸形数据抛错", () => {
   assert.throws(() => decodeRemainingLength(u8()));
 });
 
+test("02b parser rejects a fourth continuation byte without waiting for a fifth", () => {
+  const parser = new MqttPacketParser();
+  assert.throws(
+    () => parser.push(u8(0x30, 0x80, 0x80, 0x80, 0x80)),
+    /超过 4 字节/,
+  );
+  assert.equal(parser.buffer.length, 0, "畸形前缀不能留在增量缓冲区里等待下一次网络分片");
+});
+
 test("03 decodeRemainingLength 支持 offset", () => {
   assert.deepEqual(decodeRemainingLength(u8(0xaa, 0x80, 0x01, 0xbb), 1), [128, 3]);
   assert.deepEqual(decodeRemainingLength(u8(0x00)), [0, 1]);
@@ -352,6 +361,12 @@ test("23 parseMqttUrl：四种 scheme、默认端口、显式端口、path 与�
   assert.equal(creds.port, 1883);
   assert.equal(creds.username, "user");
   assert.equal(creds.password, "p@ss"); // 只断言，不打印
+  assert.deepEqual(parseMqttUrl("mqtt://[2001:db8::1]:1883"), {
+    host: "2001:db8::1",
+    port: 1883,
+    useTls: false,
+    transport: "tcp",
+  });
   assert.throws(() => parseMqttUrl("http://broker.example.com"));
   assert.throws(() => parseMqttUrl("not-a-url"));
 });
