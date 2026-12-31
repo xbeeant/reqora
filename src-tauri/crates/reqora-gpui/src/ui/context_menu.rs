@@ -624,6 +624,53 @@ pub fn picker_action_count(snap: &crate::workspace::WorkspaceSnapshot, target: &
     }
 }
 
+/// Initial keyboard row for a picker. Opening a select-like control must make
+/// Enter activate the current value (or the first actionable row), while
+/// destructive tree/tab context menus retain the safer no-implicit-action state.
+pub fn initial_highlight(
+    snap: &crate::workspace::WorkspaceSnapshot,
+    target: &ContextMenuTarget,
+) -> Option<usize> {
+    let count = picker_action_count(snap, target);
+    if count == 0 {
+        return None;
+    }
+    match target {
+        ContextMenuTarget::EnvPicker { .. } => {
+            let active = snap.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
+            let index = snap.snapshot.get("environments").and_then(Value::as_array)
+                .and_then(|rows| rows.iter().position(|row| row.get("id").and_then(Value::as_str) == active))
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            Some(index.min(count - 1))
+        }
+        ContextMenuTarget::ProjectPicker { .. } => {
+            let active = snap.project.get("id").and_then(Value::as_str)
+                .or_else(|| snap.snapshot.get("projectId").and_then(Value::as_str));
+            Some(snap.projects.iter()
+                .position(|row| row.get("id").and_then(Value::as_str) == active)
+                .unwrap_or(0)
+                .min(count - 1))
+        }
+        ContextMenuTarget::MethodPicker { current } => Some(
+            HTTP_METHODS.iter().position(|method| method == current).unwrap_or(0)
+        ),
+        ContextMenuTarget::HistoryKindPicker { current } => Some(
+            HISTORY_KINDS.iter().position(|(kind, _)| kind == current).unwrap_or(0)
+        ),
+        ContextMenuTarget::DraftSelect { options, current, .. }
+        | ContextMenuTarget::ModalSelect { options, current, .. }
+        | ContextMenuTarget::RowSelect { options, current, .. } => Some(
+            options.iter().position(|(value, _)| value == current).unwrap_or(0)
+        ),
+        ContextMenuTarget::ScriptLibraryPicker { .. } => Some(0),
+        ContextMenuTarget::TreeRequest { .. }
+        | ContextMenuTarget::TreeFolder { .. }
+        | ContextMenuTarget::Tab { .. } => None,
+    }
+            .filter(|index| *index < count)
+}
+
 /// Intents dispatched by activating a picker row with the keyboard (Enter).
 pub fn picker_intents(snap: &crate::workspace::WorkspaceSnapshot, target: &ContextMenuTarget, index: usize) -> Vec<Intent> {
     match target {
@@ -952,6 +999,63 @@ mod tests {
             assert!(matches!(click.as_slice(), [Intent::CloseContextMenu, Intent::SetDraftField(..)]));
         }
         assert_eq!(HTTP_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+    }
+
+    #[test]
+    fn opening_a_picker_selects_the_current_row_for_immediate_enter() {
+        let snap = crate::workspace::WorkspaceSnapshot {
+            snapshot: json!({
+                "environments": [
+                    { "id": "e1", "name": "local" },
+                    { "id": "e2", "name": "staging" }
+                ],
+                "activeEnvironmentId": "e2"
+            }),
+            project: json!({ "id": "p2" }),
+            projects: vec![
+                json!({ "id": "p1", "name": "one" }),
+                json!({ "id": "p2", "name": "two" })
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            initial_highlight(&snap, &ContextMenuTarget::EnvPicker {
+                width: 248.,
+                estimated_height: 180.,
+            }),
+            Some(2)
+        );
+        assert_eq!(
+            initial_highlight(&snap, &ContextMenuTarget::ProjectPicker { width: 320. }),
+            Some(1)
+        );
+        assert_eq!(
+            initial_highlight(
+                &snap,
+                &ContextMenuTarget::MethodPicker {
+                    current: "PATCH".into()
+                },
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            initial_highlight(
+                &snap,
+                &ContextMenuTarget::ModalSelect {
+                    key: "role".into(),
+                    title: "Role".into(),
+                    options: vec![("a".into(), "A".into()), ("b".into(), "B".into())],
+                    current: "b".into(),
+                },
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            initial_highlight(&snap, &tree_request()),
+            None,
+            "destructive right-click menus must not gain an implicit Enter action"
+        );
     }
 
     #[test]

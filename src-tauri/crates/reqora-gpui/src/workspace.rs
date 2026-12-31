@@ -1959,7 +1959,7 @@ fn save_active_request(state: &mut WorkspaceSnapshot) -> Result<String, String> 
     let draft = state.draft.clone();
     let mut id = draft.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     if id.is_empty() {
-        id = format!("req-{}", state.generation);
+        id = next_request_id(state, state.generation, "req");
     }
     let mut item = item_from_draft(&draft, &id);
     let mut found = false;
@@ -3537,7 +3537,9 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         "create-collection" => {
             let name = str_at("name");
             let name = if name.trim().is_empty() { format!("新集合 {}", state.generation) } else { name };
-            let id = format!("col-{}", state.generation);
+            let id = state.snapshot.get("collections").and_then(Value::as_array)
+                .map(|rows| next_generated_id(rows, "col", state.generation))
+                .unwrap_or_else(|| format!("col-{}", state.generation));
             if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
                 cols.push(json!({ "id": id, "name": name, "items": [] }));
             }
@@ -3599,7 +3601,7 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let collection_id = str_at("collectionId");
             let name = str_at("name");
             let name = if name.trim().is_empty() { unique_request_name(state) } else { name };
-            let id = format!("req-{}", state.generation);
+            let id = next_request_id(state, state.generation, "req");
             if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut) {
                 if cols.is_empty() {
                     cols.push(json!({ "id": "col-default", "name": "默认集合", "items": [] }));
@@ -3692,7 +3694,7 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 'outer: for col in cols {
                     if let Some(items) = col.get("items").and_then(Value::as_array)
                         && let Some(item) = items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-                            let new_id = format!("req-{}", state.generation);
+                            let new_id = next_request_id(state, state.generation, "req");
                             let mut duplicate = item.clone();
                             let name = format!("{} 副本", item.get("name").and_then(Value::as_str).unwrap_or("未命名请求"));
                             duplicate["id"] = json!(new_id);
@@ -4088,7 +4090,9 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let envs_len = state.snapshot.get("environments").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
             let name = str_at("name");
             let name = if name.trim().is_empty() { format!("环境 {}", envs_len + 1) } else { name };
-            let id = format!("env-{}", state.generation);
+            let id = state.snapshot.get("environments").and_then(Value::as_array)
+                .map(|rows| next_generated_id(rows, "env", state.generation))
+                .unwrap_or_else(|| format!("env-{}", state.generation));
             if let Some(envs) = state.snapshot.get_mut("environments").and_then(Value::as_array_mut) {
                 envs.push(json!({ "id": id, "name": name, "variables": [], "headers": [] }));
             }
@@ -4120,7 +4124,14 @@ fn apply_env_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 .cloned();
             if let Some(source) = source {
                 let count = state.snapshot.get("environments").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-                let id = format!("env-{}-dup-{}", now_ms(), count);
+                let mut id = format!("env-{}-dup-{}", now_ms(), count);
+                let mut suffix = 2usize;
+                while state.snapshot.get("environments").and_then(Value::as_array).is_some_and(|envs| {
+                    envs.iter().any(|env| env.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                }) {
+                    id = format!("env-{}-dup-{}-{suffix}", now_ms(), count);
+                    suffix += 1;
+                }
                 let base_name = source.get("name").and_then(Value::as_str).unwrap_or("").trim();
                 let base_name = if base_name.is_empty() { "环境" } else { base_name };
                 let copy_rows = |rows: &[Value]| -> Vec<Value> {
@@ -4731,7 +4742,13 @@ fn apply_model_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "create" | "update" => {
-            let id = if str_at("id").is_empty() { format!("model-{}", state.generation) } else { str_at("id") };
+            let id = if str_at("id").is_empty() {
+                state.snapshot.get("dataModels").and_then(Value::as_array)
+                    .map(|rows| next_generated_id(rows, "model", state.generation))
+                    .unwrap_or_else(|| format!("model-{}", state.generation))
+            } else {
+                str_at("id")
+            };
             let existing = state.snapshot.get("dataModels").and_then(Value::as_array).and_then(|list| {
                 list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
             });
@@ -4776,7 +4793,13 @@ fn apply_model_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 Ok(parsed) => {
                     let schema = infer_schema(&parsed);
                     let schema_text = serde_json::to_string_pretty(&schema).unwrap_or_default();
-                    let id = if str_at("id").is_empty() { format!("model-{}", state.generation) } else { str_at("id") };
+                    let id = if str_at("id").is_empty() {
+                        state.snapshot.get("dataModels").and_then(Value::as_array)
+                            .map(|rows| next_generated_id(rows, "model", state.generation))
+                            .unwrap_or_else(|| format!("model-{}", state.generation))
+                    } else {
+                        str_at("id")
+                    };
                     let name = if str_at("name").is_empty() { "由示例生成的模型".to_string() } else { str_at("name") };
                     apply_model_op(state, &json!({
                         "op": "update", "id": id, "name": name,
@@ -4816,7 +4839,13 @@ fn apply_doc_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "create" | "update" => {
-            let id = if str_at("id").is_empty() { format!("doc-{}", state.generation) } else { str_at("id") };
+            let id = if str_at("id").is_empty() {
+                state.snapshot.get("docPages").and_then(Value::as_array)
+                    .map(|rows| next_generated_id(rows, "doc", state.generation))
+                    .unwrap_or_else(|| format!("doc-{}", state.generation))
+            } else {
+                str_at("id")
+            };
             let existing = state.snapshot.get("docPages").and_then(Value::as_array).and_then(|list| {
                 list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned()
             });
@@ -5586,7 +5615,9 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "create" => {
-            let id = format!("scenario-{}", state.generation);
+            let id = state.snapshot.get("scenarios").and_then(Value::as_array)
+                .map(|rows| next_generated_id(rows, "scenario", state.generation))
+                .unwrap_or_else(|| format!("scenario-{}", state.generation));
             let name = if str_at("name").is_empty() { format!("场景 {}", state.generation) } else { str_at("name") };
             let scenario = json!({
                 "id": id, "name": name, "description": str_at("description"),
@@ -5627,7 +5658,13 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         "add-step" => {
             let scenario_id = str_at("scenarioId");
             let kind = if str_at("kind").is_empty() { "inline".to_string() } else { str_at("kind") };
-            let step_id = format!("step-{}", state.generation);
+            let step_id = state.snapshot.get("scenarios").and_then(Value::as_array)
+                .and_then(|scenarios| scenarios.iter()
+                    .find(|item| item.get("id").and_then(Value::as_str) == Some(scenario_id.as_str())))
+                .and_then(|scenario| scenario.get("steps"))
+                .and_then(Value::as_array)
+                .map(|steps| next_generated_id(steps, "step", state.generation))
+                .unwrap_or_else(|| format!("step-{}", state.generation));
             let repeat_update = match parse_step_repeat_update(payload) {
                 Ok(value) => value,
                 Err(error) => { state.error = Some(error); return; }
@@ -5813,8 +5850,9 @@ fn apply_scenario_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                         && let Some(step) = steps.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(step_id.as_str())) {
                             let extracts = field_mut(step, "extracts", || json!([]));
                             if let Some(rows) = extracts.as_array_mut() {
+                                let extract_id = next_generated_id(rows, "extract", state.generation);
                                 rows.push(json!({
-                                    "id": format!("extract-{}", state.generation),
+                                    "id": extract_id,
                                     "varName": var_name, "source": source, "path": path,
                                 }));
                             }
@@ -5843,7 +5881,9 @@ fn apply_suite_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "create" => {
-            let id = format!("suite-{}", state.generation);
+            let id = state.snapshot.get("suites").and_then(Value::as_array)
+                .map(|rows| next_generated_id(rows, "suite", state.generation))
+                .unwrap_or_else(|| format!("suite-{}", state.generation));
             let name = if str_at("name").is_empty() { format!("套件 {}", state.generation) } else { str_at("name") };
             let suite = json!({
                 "id": id, "name": name, "description": str_at("description"),
@@ -5890,8 +5930,9 @@ fn apply_suite_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             if let Some(list) = state.snapshot.get_mut("suites").and_then(Value::as_array_mut)
                 && let Some(suite) = list.iter_mut().find(|item| item.get("id").and_then(Value::as_str) == Some(suite_id.as_str())) {
                     if let Some(items) = suite.get_mut("items").and_then(Value::as_array_mut) {
+                        let item_id = next_generated_id(items, "suite-item", state.generation);
                         items.push(json!({
-                            "id": format!("suite-item-{}", state.generation),
+                            "id": item_id,
                             "kind": kind, "refId": ref_id,
                         }));
                     }
@@ -7164,7 +7205,7 @@ fn apply_template(state: &mut WorkspaceSnapshot, template: &str) {
         "assertion" => {
             let assertions = field_mut(&mut draft, "assertions", || json!([]));
             if let Some(rows) = assertions.as_array_mut() {
-                let id = format!("row-tpl-{}", state.generation);
+                let id = next_generated_id(rows, "row-tpl", state.generation);
                 rows.push(json!({ "id": id, "expression": "status == 200", "enabled": true }));
             }
             "状态码断言已添加"
@@ -7417,7 +7458,13 @@ async fn apply_mock_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let str_at = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     match op {
         "add-rule" | "update-rule" => {
-            let id = if str_at("id").is_empty() { format!("mock-rule-{}", state.generation) } else { str_at("id") };
+            let id = if str_at("id").is_empty() {
+                state.snapshot.get("mockRules").and_then(Value::as_array)
+                    .map(|rows| next_generated_id(rows, "mock-rule", state.generation))
+                    .unwrap_or_else(|| format!("mock-rule-{}", state.generation))
+            } else {
+                str_at("id")
+            };
             let method = if str_at("method").is_empty() { "GET".to_string() } else { str_at("method").to_ascii_uppercase() };
             let path = if str_at("path").is_empty() { "/".to_string() } else { str_at("path") };
             let status = payload.get("status").and_then(Value::as_u64).unwrap_or(200);
@@ -8694,8 +8741,9 @@ async fn apply_inner(
         }
         Intent::OpenContextMenu(target, x, y) => {
             let (width, height) = current_viewport();
+            let highlight = crate::ui::context_menu::initial_highlight(&state, &target);
             let mut menu = crate::ui::context_menu::ContextMenu {
-                target: *target, x, y, highlight: None,
+                target: *target, x, y, highlight,
             };
             menu.clamp(width, height);
             state.context_menu = Some(menu);
@@ -8967,7 +9015,7 @@ async fn apply_inner(
         }
         Intent::NewRequest | Intent::NewTab => {
             ensure_arrays(&mut state.snapshot);
-            let id = format!("req-new-{generation}");
+            let id = next_request_id(&state, generation, "req-new");
             let name = unique_request_name(&state);
             let mut draft = default_draft(&id, &name, "GET");
             if let Some(settings) = state.snapshot.get("settings")
@@ -9275,22 +9323,30 @@ async fn apply_inner(
             if active_tab_frozen(&state) {
                 return state;
             }
+            let mut draft = state.draft.clone();
             let (key, new_row) = match (target.as_str(), kind.as_str()) {
-                ("headers", _) => ("headers", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
-                ("query", _) => ("query", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "enabled": true })),
+                ("headers", _) => {
+                    let id = next_row_id(draft_rows(&draft, "headers"), "row", generation);
+                    ("headers", json!({ "id": id, "key": "", "value": "", "enabled": true }))
+                }
+                ("query", _) => {
+                    let id = next_row_id(draft_rows(&draft, "query"), "row", generation);
+                    ("query", json!({ "id": id, "key": "", "value": "", "enabled": true }))
+                }
                 ("body", "formUrlEncoded") | ("body", "form-urlencoded") => {
-                    ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
+                    let id = next_row_id(draft_rows(&draft, "body.items"), "row", generation);
+                    ("body.items", json!({ "id": id, "key": "", "value": "", "type": "text", "enabled": true }))
                 }
                 ("body", "formData") | ("body", "form-data") => {
-                    ("body.items", json!({ "id": format!("row-{generation}"), "key": "", "value": "", "type": "text", "enabled": true }))
+                    let id = next_row_id(draft_rows(&draft, "body.items"), "row", generation);
+                    ("body.items", json!({ "id": id, "key": "", "value": "", "type": "text", "enabled": true }))
                 }
-                ("assertions", _) => (
-                    "assertions",
-                    crate::assertion_tools::default_assertion_row(&format!("row-{generation}")),
-                ),
+                ("assertions", _) => {
+                    let id = next_row_id(draft_rows(&draft, "assertions"), "row", generation);
+                    ("assertions", crate::assertion_tools::default_assertion_row(&id))
+                }
                 _ => return state,
             };
-            let mut draft = state.draft.clone();
             if target == "body" {
                 let canonical = if kind == "formData" || kind == "form-data" { "formData" } else { "formUrlEncoded" };
                 let body = field_mut(&mut draft, "body", || json!({ "type": canonical }));
@@ -9305,18 +9361,27 @@ async fn apply_inner(
             if active_tab_frozen(&state) {
                 return state;
             }
-            let id = format!("row-{}", generation);
+            let mut draft = state.draft.clone();
             let (arr_name, row) = match target.as_str() {
-                "headers" => ("headers", json!({ "id": id, "key": key, "value": value, "enabled": true })),
-                "query" => ("query", json!({ "id": id, "key": key, "value": value, "enabled": true })),
+                "headers" => {
+                    let id = next_row_id(draft_rows(&draft, "headers"), "row", generation);
+                    ("headers", json!({ "id": id, "key": key, "value": value, "enabled": true }))
+                }
+                "query" => {
+                    let id = next_row_id(draft_rows(&draft, "query"), "row", generation);
+                    ("query", json!({ "id": id, "key": key, "value": value, "enabled": true }))
+                }
                 "assertions" => {
+                    let id = next_row_id(draft_rows(&draft, "assertions"), "row", generation);
                     let expression = if value.trim().is_empty() { key } else { value };
                     ("assertions", json!({ "id": id, "expression": expression, "enabled": true }))
                 }
-                "body" => ("body.items", json!({ "id": id, "key": key, "value": value, "type": "text", "enabled": true })),
+                "body" => {
+                    let id = next_row_id(draft_rows(&draft, "body.items"), "row", generation);
+                    ("body.items", json!({ "id": id, "key": key, "value": value, "type": "text", "enabled": true }))
+                }
                 _ => return state,
             };
-            let mut draft = state.draft.clone();
             set_draft_array_item(&mut draft, arr_name, row);
             commit_draft(&mut state, draft);
         }
@@ -9966,6 +10031,17 @@ fn set_draft_array_item(draft: &mut Value, path: &str, item: Value) {
     }
 }
 
+fn draft_rows<'a>(draft: &'a Value, path: &str) -> &'a [Value] {
+    let mut current = draft;
+    for part in path.split('.') {
+        let Some(next) = current.get(part) else {
+            return &[];
+        };
+        current = next;
+    }
+    current.as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
 fn set_draft_path(draft: &mut Value, path: &str, value: String) {
     let parts: Vec<&str> = path.split('.').collect();
     let mut current: &mut Value = draft;
@@ -10026,6 +10102,46 @@ fn next_row_id(rows: &[Value], prefix: &str, generation: Generation) -> String {
             .iter()
             .any(|row| row.get("id").and_then(Value::as_str) == Some(candidate.as_str()))
         {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn next_generated_id(rows: &[Value], prefix: &str, generation: Generation) -> String {
+    let base = format!("{prefix}-{generation}");
+    if !rows.iter().any(|row| row.get("id").and_then(Value::as_str) == Some(base.as_str())) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !rows.iter().any(|row| row.get("id").and_then(Value::as_str) == Some(candidate.as_str())) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn next_request_id(state: &WorkspaceSnapshot, generation: Generation, prefix: &str) -> String {
+    let exists = |candidate: &str| {
+        state.tabs.iter().any(|tab| tab.id == candidate)
+            || state.snapshot.get("collections").and_then(Value::as_array).is_some_and(|collections| {
+                collections.iter().any(|collection| {
+                    collection.get("items").and_then(Value::as_array).is_some_and(|items| {
+                        items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(candidate))
+                    })
+                })
+            })
+    };
+    let base = format!("{prefix}-{generation}");
+    if !exists(&base) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !exists(&candidate) {
             return candidate;
         }
         suffix += 1;
@@ -13865,5 +13981,224 @@ mod p1_p2_regression_tests {
         let b = workspace.snapshot();
         assert!(Arc::ptr_eq(&a, &b), "render must share the published Arc, not deep clone");
         workspace.close();
+    }
+
+    #[test]
+    fn generated_ids_never_collide_with_preloaded_entities() {
+        let mut state = WorkspaceSnapshot {
+            generation: 7,
+            snapshot: json!({
+                "collections": [{ "id": "col-default", "name": "默认", "items": [
+                    { "id": "req-new-7", "name": "已有请求", "method": "GET" }
+                ]}],
+                "environments": [{ "id": "env-7", "name": "已有环境" }],
+                "dataModels": [{ "id": "model-7", "name": "已有模型" }],
+                "docPages": [{ "id": "doc-7", "title": "已有文档" }],
+                "scenarios": [{ "id": "scenario-7", "name": "已有场景", "steps": [] }],
+                "suites": [{ "id": "suite-7", "name": "已有套件", "items": [] }],
+                "projectId": "default"
+            }),
+            ..Default::default()
+        };
+
+        state = smol::block_on(apply(
+            7,
+            state,
+            Intent::EnvOp(json!({ "op": "create", "name": "新环境" })),
+        ));
+        state = smol::block_on(apply(
+            7,
+            state,
+            Intent::ModelOp(json!({ "op": "create", "name": "新模型" })),
+        ));
+        state = smol::block_on(apply(
+            7,
+            state,
+            Intent::DocOp(json!({ "op": "create", "title": "新文档" })),
+        ));
+        state = smol::block_on(apply(
+            7,
+            state,
+            Intent::ScenarioOp(json!({ "op": "create", "name": "新场景" })),
+        ));
+        state = smol::block_on(apply(
+            7,
+            state,
+            Intent::SuiteOp(json!({ "op": "create", "name": "新套件" })),
+        ));
+        state = smol::block_on(apply(7, state, Intent::NewRequest));
+
+        let unique_count = |rows: &Value| {
+            let ids: std::collections::HashSet<_> = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row["id"].as_str())
+                .collect();
+            (ids.len(), rows.as_array().unwrap().len())
+        };
+        for (name, rows) in [
+            ("environments", &state.snapshot["environments"]),
+            ("dataModels", &state.snapshot["dataModels"]),
+            ("docPages", &state.snapshot["docPages"]),
+            ("scenarios", &state.snapshot["scenarios"]),
+            ("suites", &state.snapshot["suites"]),
+        ] {
+            let (unique, total) = unique_count(rows);
+            assert_eq!(unique, total, "{name} contains a duplicate generated id");
+        }
+        let request_ids: std::collections::HashSet<_> = state.snapshot["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|collection| collection["items"].as_array().into_iter().flatten())
+            .filter_map(|request| request["id"].as_str())
+            .collect();
+        let request_count = state.snapshot["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|collection| collection["items"].as_array().map(Vec::len).unwrap_or(0))
+            .sum::<usize>();
+        assert_eq!(request_ids.len(), request_count);
+    }
+
+    #[test]
+    fn request_creation_duplicate_and_unsaved_save_use_unique_ids() {
+        let mut state = WorkspaceSnapshot {
+            generation: 7,
+            snapshot: json!({
+                "collections": [{ "id": "col-7", "name": "集合", "items": [{
+                    "id": "req-7", "name": "原始", "method": "GET", "url": "https://old.test"
+                }] }],
+                "environments": [], "settings": {}
+            }),
+            draft: json!({ "id": "", "name": "未保存", "method": "POST", "url": "https://new.test" }),
+            ..Default::default()
+        };
+
+        state = smol::block_on(apply(
+            7,
+            state,
+            Intent::CollectionOp(json!({ "op": "duplicate-request", "id": "req-7" })),
+        ));
+        let ids: std::collections::HashSet<_> = state.snapshot["collections"][0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), 2, "duplicating req-7 must not reuse its own id");
+        assert_eq!(
+            state.snapshot["collections"][0]["items"][0]["name"],
+            "原始"
+        );
+
+        state = smol::block_on(apply(7, state, Intent::SaveRequest));
+        let rows = state.snapshot["collections"][0]["items"].as_array().unwrap();
+        assert_eq!(rows[0]["url"], "https://old.test", "saving must not overwrite req-7");
+        assert!(rows.iter().any(|row| row["url"] == "https://new.test"));
+        let ids: std::collections::HashSet<_> = rows.iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(ids.len(), rows.len());
+
+        state.generation = 8;
+        state.snapshot["collections"].as_array_mut().unwrap().push(json!({
+            "id": "col-8",
+            "name": "已有集合",
+            "items": [{
+                "id": "req-8", "name": "已有请求", "method": "GET", "url": "https://eight.test"
+            }]
+        }));
+        state = smol::block_on(apply(
+            8,
+            state,
+            Intent::CollectionOp(json!({
+                "op": "create-collection", "name": "第二集合"
+            })),
+        ));
+        let second_collection_id = state.snapshot["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "第二集合")
+            .and_then(|row| row["id"].as_str())
+            .unwrap()
+            .to_string();
+        assert_eq!(second_collection_id, "col-8-2");
+        state.generation = 8;
+        state = smol::block_on(apply(
+            8,
+            state,
+            Intent::CollectionOp(json!({
+                "op": "create-request", "collectionId": second_collection_id, "name": "新请求"
+            })),
+        ));
+        let collection_ids: std::collections::HashSet<_> = state.snapshot["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert_eq!(collection_ids.len(), state.snapshot["collections"].as_array().unwrap().len());
+        let request_ids: std::collections::HashSet<_> = state.snapshot["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|collection| collection["items"].as_array().into_iter().flatten())
+            .filter_map(|row| row["id"].as_str())
+            .collect();
+        assert!(request_ids.contains("req-8"));
+        assert!(
+            request_ids.contains("req-8-2"),
+            "unexpected request ids: {request_ids:?}"
+        );
+    }
+
+    #[test]
+    fn add_row_intents_never_reuse_preloaded_or_existing_ids() {
+        let mut state = WorkspaceSnapshot::default();
+        state.draft["headers"] = json!([
+            { "id": "row-1", "key": "Authorization", "value": "Bearer test", "enabled": true }
+        ]);
+        state.draft["query"] = json!([
+            { "id": "row-1", "key": "page", "value": "1", "enabled": true }
+        ]);
+        state.draft["body"] = json!({
+            "type": "formData",
+            "items": [{ "id": "row-1", "key": "file", "value": "v", "enabled": true }]
+        });
+        state.draft["assertions"] = json!([
+            { "id": "row-1", "expression": "status == 200", "enabled": true }
+        ]);
+
+        for intent in [
+            Intent::AddRow("headers".into(), "row".into()),
+            Intent::AddRow("headers".into(), "row".into()),
+            Intent::AddRow("query".into(), "row".into()),
+            Intent::AddRow("body".into(), "formData".into()),
+            Intent::AddRow("assertions".into(), "row".into()),
+            Intent::AddRowWithValues("headers".into(), "Accept".into(), "application/json".into()),
+            Intent::AddRowWithValues("query".into(), "limit".into(), "10".into()),
+            Intent::AddRowWithValues("body".into(), "name".into(), "value".into()),
+            Intent::AddRowWithValues("assertions".into(), "".into(), "status == 201".into()),
+        ] {
+            state = smol::block_on(apply(1, state, intent));
+        }
+
+        for rows in [
+            &state.draft["headers"],
+            &state.draft["query"],
+            &state.draft["body"]["items"],
+            &state.draft["assertions"],
+        ] {
+            let rows = rows.as_array().unwrap();
+            let ids: std::collections::HashSet<_> = rows
+                .iter()
+                .filter_map(|row| row["id"].as_str())
+                .collect();
+            assert_eq!(ids.len(), rows.len(), "duplicate row id in {rows:?}");
+        }
     }
 }
