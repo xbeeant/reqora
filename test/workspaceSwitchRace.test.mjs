@@ -554,6 +554,9 @@ test("switching projects closes protocol sessions and drops their late events", 
     historyHasMore: true,
     historyTabRecords: { "run-a": { id: "run-a" } },
     wsSessions: {},
+    grpcBusy: "invoke",
+    grpcResult: { responseJson: '{"project":"old"}', statusCode: "OK" },
+    grpcError: "old grpc error",
     pushConsole: () => {},
   };
 
@@ -603,6 +606,9 @@ test("switching projects closes protocol sessions and drops their late events", 
   assert.equal(state.historyCursor, null);
   assert.equal(state.historyHasMore, false);
   assert.deepEqual(state.historyTabRecords, {});
+  assert.equal(state.grpcBusy, null);
+  assert.equal(state.grpcResult, null);
+  assert.equal(state.grpcError, null);
   // A late frame from the old socket must not resurrect or paint anything.
   emitChannel(channel, { kind: "message", data: "late", atMs: 1 }, 1);
   assert.deepEqual(state.wsSessions, {});

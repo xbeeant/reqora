@@ -1,5 +1,6 @@
 import type { RequestDraft, RequestRevision } from "../types.ts";
 import { uid } from "./id.ts";
+import { setOwn } from "./ownProperties.ts";
 
 /**
  * 接口变更历史（P1-7）：保存接口时把被覆盖的旧版本快照推入
@@ -116,16 +117,18 @@ export function pushRevision(
   requestId: string,
   previous: RequestDraft,
 ): Record<string, RequestRevision[]> {
-  const existing = revisions[requestId] ?? [];
+  const stored = Object.prototype.hasOwnProperty.call(revisions, requestId)
+    ? revisions[requestId]
+    : undefined;
+  const existing = Array.isArray(stored) ? stored : [];
   const fingerprint = requestFingerprint(previous);
   if (existing.length > 0 && requestFingerprint(existing[0].snapshot) === fingerprint) {
     return revisions;
   }
   const revision: RequestRevision = { id: uid(), at: Date.now(), snapshot: previous };
-  return {
-    ...revisions,
-    [requestId]: [revision, ...existing].slice(0, REVISION_CAP),
-  };
+  const next = { ...revisions };
+  setOwn(next, requestId, [revision, ...existing].slice(0, REVISION_CAP));
+  return next;
 }
 
 export function normalizeRevisions(
@@ -167,7 +170,7 @@ export function normalizeRevisions(
         at: typeof item.at === "number" ? item.at : 0,
         snapshot: item.snapshot,
       }));
-    if (cleaned.length > 0) out[requestId] = cleaned;
+    if (cleaned.length > 0) setOwn(out, requestId, cleaned);
   }
   return out;
 }

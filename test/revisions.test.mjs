@@ -171,3 +171,20 @@ test("revisionDiff keeps an unknown body kind literal instead of resolving Objec
   );
   assert.ok(changes.some((line) => line.includes("无 → constructor")), changes.join("\n"));
 });
+
+test("revision maps preserve prototype-named request ids without throwing", () => {
+  for (const requestId of ["__proto__", "constructor", "toString"]) {
+    const normalized = normalizeRevisions(
+      JSON.parse(
+        `{"${requestId}":[{"id":"rev","at":1,"snapshot":{"id":"${requestId}","name":"旧版本"}}]}`,
+      ),
+    );
+    assert.ok(Object.hasOwn(normalized, requestId), `${requestId} should remain an own key`);
+    assert.equal(normalized[requestId][0].id, "rev");
+
+    const pushed = pushRevision(normalized, requestId, draft({ url: `https://${requestId}` }));
+    assert.equal(pushed[requestId].length, 2);
+    assert.equal(pushed[requestId][1].id, "rev");
+    assert.equal(pushed[requestId][0].snapshot.url, `https://${requestId}`);
+  }
+});

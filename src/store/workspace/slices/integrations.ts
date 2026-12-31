@@ -13,8 +13,9 @@ import type { GrpcStreamMessage } from "../../../types.ts";
 import type { IntegrationsSlice } from "../types.ts";
 
 export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice => {
-  const { set, get, mutate } = ctx;
+  const { set, get, mutate, runtime } = ctx;
   let grpcInvokeToken = 0;
+  let grpcSchemaToken = 0;
   return {
     // ---- MCP 服务器 ----
     setMcpModalOpen: (open) => {
@@ -140,10 +141,16 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
     },
 
     pickProto: async () => {
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
+      const runToken = ++grpcSchemaToken;
+      grpcInvokeToken += 1;
       set({ grpcBusy: "compile", grpcError: null, grpcResult: null });
       try {
         const files = await api.pickProtoFiles();
+        if (runToken !== grpcSchemaToken || !isOriginWorkspace()) return;
         const schema = await api.grpcCompile(files);
+        if (runToken !== grpcSchemaToken || !isOriginWorkspace()) return;
         set({
           grpcFiles: files,
           grpcSchema: schema,
@@ -151,15 +158,20 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
           grpcMethodPath: firstInvokableMethod(schema),
         });
       } catch (error) {
+        if (runToken !== grpcSchemaToken || !isOriginWorkspace()) return;
         set({ grpcBusy: null, grpcError: messageOf(error) });
       }
     },
 
     // 无 .proto 时：通过 gRPC server reflection 从服务器拉取 service 定义。
     grpcReflect: async () => {
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
+      const runToken = ++grpcSchemaToken;
+      grpcInvokeToken += 1;
       const address = get().grpcAddress.trim();
       if (!address) {
-        set({ grpcError: t("store.grpc.addressRequired") });
+        set({ grpcBusy: null, grpcError: t("store.grpc.addressRequired") });
         return;
       }
       set({ grpcBusy: "reflect", grpcError: null, grpcResult: null });
@@ -168,6 +180,7 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
           verifyTls: get().grpcVerifyTls,
           caPem: get().grpcCaPem.trim() || undefined,
         });
+        if (runToken !== grpcSchemaToken || !isOriginWorkspace()) return;
         set({
           grpcFiles: [],
           grpcSchema: schema,
@@ -175,6 +188,7 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
           grpcMethodPath: firstInvokableMethod(schema),
         });
       } catch (error) {
+        if (runToken !== grpcSchemaToken || !isOriginWorkspace()) return;
         set({ grpcBusy: null, grpcError: messageOf(error) });
       }
     },
@@ -195,6 +209,8 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
     setGrpcCaPem: (caPem) => set({ grpcCaPem: caPem }),
 
     grpcInvoke: async () => {
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
       const {
         grpcSchema,
         grpcMethodPath,
@@ -222,10 +238,10 @@ export const createIntegrationsSlice = (ctx: StoreContext): IntegrationsSlice =>
           verifyTls: grpcVerifyTls,
           caPem: grpcCaPem.trim() || undefined,
         });
-        if (invokeToken !== grpcInvokeToken) return;
+        if (invokeToken !== grpcInvokeToken || !isOriginWorkspace()) return;
         set({ grpcBusy: null, grpcResult: result });
       } catch (error) {
-        if (invokeToken !== grpcInvokeToken) return;
+        if (invokeToken !== grpcInvokeToken || !isOriginWorkspace()) return;
         set({ grpcBusy: null, grpcError: messageOf(error) });
       }
     },
