@@ -74,6 +74,8 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
    * was reset and mix records from another project into it.
    */
   let epoch = 0;
+  let openTabEpoch = 0;
+  let detailEpoch = 0;
 
   /**
    * History always follows the project selected in the top bar. There is no
@@ -205,15 +207,18 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
      */
     openHistoryRunTab: async (id) => {
       const state = get();
+      const mine = ++openTabEpoch;
       let record = state.historyTabRecords[id] ?? null;
       if (!record) {
         set({ historyLoading: true, historyError: null });
         try {
           record = await api.historyGet(id);
         } catch (error) {
+          if (mine !== openTabEpoch) return;
           set({ historyLoading: false, historyError: messageOf(error) });
           return;
         }
+        if (mine !== openTabEpoch) return;
       }
       const request = record ? requestOfRun(record) : null;
       if (!record || !request) {
@@ -247,8 +252,14 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
     },
 
     selectHistoryRun: async (id) => {
+      const mine = ++detailEpoch;
       if (!id) {
-        set({ historySelectedId: null, historyDetail: null });
+        set({
+          historySelectedId: null,
+          historyDetail: null,
+          historyLoading: false,
+          historyError: null,
+        });
         return;
       }
       // Clear the previous detail immediately: a benchmark tab must not briefly
@@ -257,9 +268,10 @@ export const createHistorySlice = (ctx: StoreContext): HistorySlice => {
       try {
         const detail = await api.historyGet(id);
         // Ignore a slower response for a row the user has since deselected.
-        if (get().historySelectedId !== id) return;
+        if (mine !== detailEpoch || get().historySelectedId !== id) return;
         set({ historyDetail: detail, historyLoading: false });
       } catch (error) {
+        if (mine !== detailEpoch) return;
         set({ historyLoading: false, historyError: messageOf(error) });
       }
     },

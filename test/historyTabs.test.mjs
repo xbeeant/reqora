@@ -13,6 +13,7 @@ import { createDraftUiSlice } from "../src/store/workspace/slices/draftUi.ts";
 import { createHistorySlice } from "../src/store/workspace/slices/history.ts";
 import { requestOfRun } from "../src/store/workspace/slices/history.ts";
 import { emptyRequest } from "../src/lib/defaults.ts";
+import { api } from "../src/lib/api.ts";
 
 function makeStore() {
   let state;
@@ -80,6 +81,16 @@ function runRecord(overrides = {}) {
   };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 function withFixture() {
   const store = makeStore();
   store.patch({
@@ -143,4 +154,53 @@ test("requestOfRun falls back to a scenario step and normalises older snapshots"
   assert.equal(fromStep.url, "https://step.test");
   assert.equal(fromStep.id, "step-1");
   assert.equal(requestOfRun(runRecord({ request: null, steps: [] })), null);
+});
+
+test("opening a newer history run wins when an older uncached request finishes last", async () => {
+  const store = makeStore();
+  const first = deferred();
+  const second = deferred();
+  const original = api.historyGet;
+  api.historyGet = (id) => (id === "run-1" ? first.promise : second.promise);
+  try {
+    const openFirst = store.history.openHistoryRunTab("run-1");
+    const openSecond = store.history.openHistoryRunTab("run-2");
+    second.resolve(runRecord({ id: "run-2", response: { ...response, body: "second" } }));
+    await openSecond;
+    first.resolve(runRecord({ id: "run-1", response: { ...response, body: "first" } }));
+    await openFirst;
+    const state = store.getState();
+    assert.deepEqual(state.activeTab, { kind: "history", id: "run-2" });
+    assert.equal(state.response.body, "second");
+  } finally {
+    api.historyGet = original;
+  }
+});
+
+test("a stale history detail failure cannot replace a newer successful selection", async () => {
+  const store = makeStore();
+  const first = deferred();
+  const second = deferred();
+  const original = api.historyGet;
+  let call = 0;
+  api.historyGet = () => {
+    call += 1;
+    return call === 1 ? first.promise : second.promise;
+  };
+  try {
+    const firstSelection = store.history.selectHistoryRun("run-1");
+    const secondSelection = store.history.selectHistoryRun("run-1");
+    const newest = runRecord({ response: { ...response, body: "newest" } });
+    second.resolve(newest);
+    await secondSelection;
+    first.reject(new Error("stale detail failure"));
+    await firstSelection;
+    const state = store.getState();
+    assert.equal(state.historySelectedId, "run-1");
+    assert.equal(state.historyDetail.response.body, "newest");
+    assert.equal(state.historyLoading, false);
+    assert.equal(state.historyError, null);
+  } finally {
+    api.historyGet = original;
+  }
 });
