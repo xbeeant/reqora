@@ -398,3 +398,33 @@ test("目标为新建集合时不触碰其它集合的已有接口", () => {
   assert.equal(placed.placement.collections[0].items.length, 1);
   assert.equal(placed.placement.collections[1].items.length, 1);
 });
+
+test("paramMeta keeps __proto__ as an own key during request merge", () => {
+  const doc = (description, extra = "") => ({
+    summary: "",
+    description: "",
+    owner: "",
+    status: "开发中",
+    tags: [],
+    paramMeta: JSON.parse(`{"__proto__":{"description":"${description}"}${extra}}`),
+    responses: [],
+    updatedAt: 0,
+  });
+  const existing = req("existing", "https://api.example.com/users", {
+    query: [row("one", "page", "1")],
+    doc: doc("local", ',"q:one":{"description":"kept"}'),
+  });
+  const incoming = req("incoming", "https://api.example.com/users", {
+    query: [row("new-one", "page", "2")],
+    doc: doc("imported"),
+  });
+
+  const merged = mergeImportedRequest(existing, incoming);
+  assert.equal(Object.hasOwn(merged.doc.paramMeta, "__proto__"), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(merged.doc.paramMeta, "__proto__").value, {
+    description: "imported",
+  });
+  assert.equal(merged.doc.paramMeta["q:one"].description, "kept");
+  assert.equal(Object.getPrototypeOf(merged.doc.paramMeta), Object.prototype);
+  assert.equal(({}).description, undefined);
+});

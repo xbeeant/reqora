@@ -20,6 +20,7 @@
  * - 不 import 任何运行时依赖，便于 Node 单测直接加载。
  */
 import type { ThreeWayConflict } from "./workspaceRows.ts";
+import { setOwn } from "./ownProperties.ts";
 
 export type AnyRow = Record<string, unknown>;
 export type FieldSource = "local" | "remote" | "custom";
@@ -266,7 +267,9 @@ function recordChoice(
   ctx.choices.push(choice);
   if (!ctx.selections) return local;
 
-  const selection = ctx.selections[path];
+  const selection = Object.getOwnPropertyDescriptor(ctx.selections, path)?.value as
+    | FieldSelection
+    | undefined;
   const source = selection?.source ?? choice.defaultSource;
   if (source === "custom") {
     const raw = selection?.custom ?? "";
@@ -344,7 +347,7 @@ function mergeNode(
         get(local, key),
         get(remote, key),
       );
-      if (child !== MISSING) result[key] = child;
+      if (child !== MISSING) setOwn(result, key, child);
     }
     return result;
   }
@@ -528,10 +531,12 @@ function build(conflict: ThreeWayConflict, selections: FieldSelections | null) {
       get(local, key),
       get(remote, key),
     );
-    if (value !== MISSING) result[key] = value;
+    if (value !== MISSING) setOwn(result, key, value);
   }
   // 身份列必须存在，否则合成行会被当成新行 / 引用丢失。
-  if (result.id === undefined) result.id = local.id ?? conflict.id;
+  if (Object.getOwnPropertyDescriptor(result, "id") === undefined) {
+    setOwn(result, "id", local.id ?? conflict.id);
+  }
   return {
     row: result as AnyRow | null,
     plan: {
@@ -579,14 +584,16 @@ export function composeMergedRow(
 /** 默认选择：全部保留本地（与既有「冲突时保留本地」语义一致）。 */
 export function defaultSelections(plan: FieldMergePlan): FieldSelections {
   const result: FieldSelections = {};
-  for (const choice of plan.choices) result[choice.path] = { source: choice.defaultSource };
+  for (const choice of plan.choices) {
+    setOwn(result, choice.path, { source: choice.defaultSource });
+  }
   return result;
 }
 
 /** 一键「全用本地」/「全用云端」。 */
 export function uniformSelections(plan: FieldMergePlan, source: "local" | "remote"): FieldSelections {
   const result: FieldSelections = {};
-  for (const choice of plan.choices) result[choice.path] = { source };
+  for (const choice of plan.choices) setOwn(result, choice.path, { source });
   return result;
 }
 

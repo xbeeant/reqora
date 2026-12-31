@@ -277,6 +277,23 @@ test("mock generation keeps a __proto__ query parameter as an ordinary field", (
   assert.equal(Object.getPrototypeOf(generated), Object.prototype);
 });
 
+test("mock generation keeps nested __proto__ body paths without polluting prototypes", () => {
+  const before = Object.getOwnPropertyNames(Object.prototype).sort();
+  const base = request();
+  base.body = {
+    type: "json",
+    content: '{"__proto__":{"token":"kept"},"normal":"ok"}',
+  };
+  const generated = JSON.parse(generateMockBody(base, { ...base.doc, responses: [] }));
+
+  assert.deepEqual(Object.getOwnPropertyNames(Object.prototype).sort(), before);
+  assert.equal(Object.hasOwn(generated, "__proto__"), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(generated, "__proto__").value, {
+    token: "kept",
+  });
+  assert.equal(generated.normal, "ok");
+});
+
 test("normalizeRequest keeps doc fields across a persist round-trip", () => {
   const raw = request();
   const round = JSON.parse(JSON.stringify(raw));

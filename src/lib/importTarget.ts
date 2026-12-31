@@ -7,6 +7,7 @@ import type {
   ParamMeta,
   RequestDraft,
 } from "../types.ts";
+import { setOwn } from "./ownProperties.ts";
 
 /**
  * Where imported requests should land.
@@ -232,7 +233,11 @@ function remapParamMeta(
   for (const [key, value] of Object.entries(meta ?? {})) {
     const prefix = key.slice(0, 2);
     const id = key.slice(2);
-    out[prefix + (prefix === "q:" || prefix === "h:" ? (idMap.get(id) ?? id) : id)] = value;
+    setOwn(
+      out,
+      prefix + (prefix === "q:" || prefix === "h:" ? (idMap.get(id) ?? id) : id),
+      value,
+    );
   }
   return out;
 }
@@ -263,7 +268,7 @@ export function mergeImportedRequest(
   for (const [key, value] of Object.entries(existing.doc?.paramMeta ?? {})) {
     const prefix = key.slice(0, 2);
     if ((prefix === "q:" || prefix === "h:") && !liveRowIds.has(key.slice(2))) continue;
-    localMeta[key] = value;
+    setOwn(localMeta, key, value);
   }
   const oldDoc = existing.doc;
   const newDoc = incoming.doc;

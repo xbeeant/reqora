@@ -311,3 +311,37 @@ test("every row domain produces a usable plan", () => {
     assert.equal(composeMergedRow(plan, defaultSelections(plan)).name, "本地");
   }
 });
+
+test("__proto__ fields and selections stay ordinary data through merge", () => {
+  const base = JSON.parse(
+    '{"id":"r1","updatedAt":1,"__proto__":"base","data":{"extra":{"__proto__":{"safe":true},"keep":"base"}}}',
+  );
+  const local = clone(base);
+  local.data.extra.keep = "local";
+  Object.defineProperty(local, "__proto__", {
+    value: "local",
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+  const remote = clone(base);
+  Object.defineProperty(remote, "__proto__", {
+    value: "remote",
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+
+  const plan = planFieldMerge(conflict(base, local, remote));
+  const selections = defaultSelections(plan);
+  assert.equal(Object.hasOwn(selections, "__proto__"), true);
+  const merged = composeMergedRow(plan, selections);
+  assert.equal(Object.hasOwn(merged, "__proto__"), true);
+  assert.equal(Object.getOwnPropertyDescriptor(merged, "__proto__").value, "local");
+  assert.equal(Object.hasOwn(merged.data.extra, "__proto__"), true);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(merged.data.extra, "__proto__").value, {
+    safe: true,
+  });
+  assert.equal(Object.getPrototypeOf(merged.data.extra), Object.prototype);
+  assert.equal(({}).safe, undefined);
+});

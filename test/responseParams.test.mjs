@@ -442,3 +442,21 @@ test("response parameter schema generation never mutates Object.prototype", () =
   assert.equal(Object.hasOwn(nested.properties, "token"), true);
   assert.equal(nested.properties.token.type, "string");
 });
+
+test("custom response types named like Object.prototype members round-trip unchanged", () => {
+  for (const type of ["__proto__", "constructor", "toString"]) {
+    const schema = responseParamsToSchema([
+      {
+        id: "custom",
+        name: "value",
+        location: "body",
+        type,
+        required: false,
+        example: "",
+        description: "",
+      },
+    ]);
+    const parsed = schemaToResponseParams(schema);
+    assert.equal(parsed.find((row) => row.name === "value")?.type, type.toLowerCase());
+  }
+});

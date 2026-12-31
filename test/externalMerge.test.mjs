@@ -165,3 +165,17 @@ test("辅助表（history / trash / revisions / meta）变化时回退整份重�
   });
   assert.equal(next.cases[0].name, "用例1-改");
 });
+
+test("prototype-named unknown domains fall back to reload instead of throwing", () => {
+  const base = snapshot();
+  for (const domain of ["constructor", "__proto__", "toString"]) {
+    assert.equal(
+      mergeExternalDelta(base, {
+        rev: 15,
+        entries: [{ domain, position: 0, item: { id: "x" } }],
+      }),
+      null,
+      domain,
+    );
+  }
+});

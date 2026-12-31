@@ -262,7 +262,9 @@ function canonicalType(type: string): string {
   const value = type.trim().toLowerCase();
   const arrayMatch = /^array<(.+)>$/.exec(value) ?? /^(.+)\[\]$/.exec(value);
   if (arrayMatch) return `array<${canonicalType(arrayMatch[1])}>`;
-  return TYPE_ALIASES[value] ?? value;
+  return Object.prototype.hasOwnProperty.call(TYPE_ALIASES, value)
+    ? TYPE_ALIASES[value]
+    : value;
 }
 
 /** 宽松类型匹配：null / any 一律放行，integer 与 number 互相兼容。 */

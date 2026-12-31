@@ -75,6 +75,7 @@ function idOf(value: unknown): string {
 function domainFromSnapshot(snapshot: WorkspaceSnapshot, domain: string): AnyRecord[] | null {
   if (domain === "collections") return snapshot.collections as unknown as AnyRecord[];
   if (domain === "requests") return null; // 请求挂在集合内部，走专用路径
+  if (!Object.prototype.hasOwnProperty.call(SIMPLE_DOMAINS, domain)) return null;
   const key = SIMPLE_DOMAINS[domain];
   if (!key) return null;
   const value = snapshot[key];
@@ -111,10 +112,10 @@ export function mergeExternalDelta(
   // 同时有实体行变化，也必须整份重载，避免只合并一半导致 UI 少数据。
   if (delta.reset || delta.auxChanged || !Array.isArray(delta.entries)) return null;
 
-  const arrays: DomainArrays = {
+  const arrays: DomainArrays = Object.assign(Object.create(null) as DomainArrays, {
     collections: (snapshot.collections as unknown as AnyRecord[]).slice(),
     tombstones: (snapshot.tombstones ?? []).slice() as unknown as AnyRecord[],
-  };
+  });
   const touched = new Set<string>();
   const ensure = (domain: string): AnyRecord[] | null => {
     if (!arrays[domain]) {
@@ -156,7 +157,11 @@ export function mergeExternalDelta(
       else tombstones.push(tombstone as unknown as AnyRecord);
       touched.add("tombstones");
 
-      const domain = entry.domain || TOMBSTONE_DOMAINS[tombstone.kind];
+      const domain =
+        entry.domain ||
+        (Object.prototype.hasOwnProperty.call(TOMBSTONE_DOMAINS, tombstone.kind)
+          ? TOMBSTONE_DOMAINS[tombstone.kind]
+          : "");
       if (domain === "requests") {
         let changed = false;
         arrays.collections = arrays.collections.map((collection) => {

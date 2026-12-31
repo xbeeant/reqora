@@ -294,10 +294,11 @@ function buildFromFields(request: RequestDraft): unknown {
       if (index === parts.length - 1) {
         setOwn(cursor, part, mockValue(field));
       } else {
-        if (typeof cursor[part] !== "object" || cursor[part] === null) {
+        const existing = Object.getOwnPropertyDescriptor(cursor, part)?.value;
+        if (typeof existing !== "object" || existing === null) {
           setOwn(cursor, part, {});
         }
-        cursor = cursor[part] as Record<string, unknown>;
+        cursor = Object.getOwnPropertyDescriptor(cursor, part)?.value as Record<string, unknown>;
       }
     }
   }
