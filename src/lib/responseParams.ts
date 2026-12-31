@@ -103,8 +103,11 @@ function formatExample(value: unknown): string {
 }
 
 function sensitiveExample(path: string): boolean {
-  const leaf = path.split(".").pop() ?? path;
-  return SENSITIVE_FIELD.test(leaf.replace(/\[\d+\]$/, ""));
+  return responsePathTokens(path).some((token) => token !== "[]" && SENSITIVE_FIELD.test(token));
+}
+
+function responseExample(path: string, value: unknown): string {
+  return sensitiveExample(path) || value === undefined ? "" : formatExample(value);
 }
 
 function leafRow(path: string, type: string, example: string): ResponseParam {
@@ -357,7 +360,9 @@ export function responseParamsToSchema(params: unknown): Record<string, unknown>
         const description = row.description.trim();
         if (description) child.description = truncateText(description, MAX_TEXT);
         const example = row.example.trim();
-        if (example) child.example = coerceSchemaExample(example, row.type);
+        if (example && !sensitiveExample(row.name)) {
+          child.example = coerceSchemaExample(example, row.type);
+        }
         if (row.required) {
           const list = node.required ?? [];
           if (!list.includes(token)) list.push(token);
@@ -418,7 +423,7 @@ function walkSchema(
       location: "body",
       type,
       required: required.has(name.split(".").pop() ?? name),
-      example: record.example === undefined ? "" : formatExample(record.example),
+      example: responseExample(name, record.example),
       description: typeof record.description === "string" ? truncateText(record.description, MAX_TEXT) : "",
     });
   };
@@ -443,7 +448,7 @@ function walkSchema(
           location: "body",
           type: typeFromSchema(child),
           required: ownRequired.has(key),
-          example: child?.example === undefined ? "" : formatExample(child.example),
+          example: responseExample(childPath, child?.example),
           description: typeof child?.description === "string" ? truncateText(child.description, MAX_TEXT) : "",
         });
       }
@@ -484,8 +489,9 @@ export function schemaToResponseParams(schema: unknown, headers?: unknown): Resp
         location: "header",
         type: typeFromSchema(inner),
         required: entry?.required === true,
-        example:
-          entry?.example === undefined
+        example: sensitiveExample(name)
+          ? ""
+          : entry?.example === undefined
             ? inner?.example === undefined ? "" : formatExample(inner.example)
             : formatExample(entry.example),
         description: typeof entry?.description === "string" ? truncateText(entry.description, MAX_TEXT) : "",
@@ -503,16 +509,15 @@ export interface ResponseParamTable {
 
 /** 按位置分组，供文档站 / 单文件 HTML / Markdown 渲染只读表格。 */
 export function responseParamTables(params: unknown): ResponseParamTable[] {
-  const rows = normalizeResponseParams(params).filter((row) => row.name.trim() !== "");
-  const body = rows.filter((row) => row.location === "body");
-  // 文档是对外产物：凭据类响应头只发布字段名，不发布示例值。
-  const header = rows
-    .filter((row) => row.location === "header")
+  const rows = normalizeResponseParams(params)
+    .filter((row) => row.name.trim() !== "")
     .map((row) =>
-      row.example.trim() && SENSITIVE_FIELD.test(row.name.trim())
+      row.example.trim() && sensitiveExample(row.name)
         ? { ...row, example: "<请自行填写>" }
         : row,
     );
+  const body = rows.filter((row) => row.location === "body");
+  const header = rows.filter((row) => row.location === "header");
   const tables: ResponseParamTable[] = [];
   if (body.length > 0) tables.push({ label: "响应参数（Body）", location: "body", rows: body });
   if (header.length > 0) tables.push({ label: "响应参数（Header）", location: "header", rows: header });

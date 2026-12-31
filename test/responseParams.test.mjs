@@ -94,6 +94,46 @@ test("deriveResponseParams：嵌套对象、数组、类型推断与凭据脱敏
   assert.ok(derived.every((row) => row.location === "body" && row.required === false));
 });
 
+test("deriveResponseParams：父级凭据字段和导入导出链路都不扩散示例值", () => {
+  const derived = deriveResponseParams(JSON.stringify({
+    auth: { token: { value: "nested-secret" } },
+    credentials: [{ value: "credential-secret", count: 1 }],
+    safe: { value: "ok" },
+  }));
+  assert.equal(derived.find((row) => row.name === "auth.token.value").example, "");
+  assert.equal(derived.find((row) => row.name === "credentials[0].value").example, "");
+  assert.equal(derived.find((row) => row.name === "credentials[0].count").example, "");
+  assert.equal(derived.find((row) => row.name === "safe.value").example, "ok");
+
+  const sensitiveRow = {
+    id: "secret-row",
+    name: "auth.token.value",
+    location: "body",
+    type: "string",
+    required: false,
+    example: "do-not-export",
+    description: "",
+  };
+  const schema = responseParamsToSchema([sensitiveRow]);
+  assert.equal(schema.properties.auth.properties.token.properties.value.example, undefined);
+  const tables = responseParamTables([sensitiveRow]);
+  assert.equal(tables[0].rows[0].example, "<请自行填写>");
+
+  const imported = schemaToResponseParams({
+    type: "object",
+    properties: {
+      credentials: {
+        type: "object",
+        properties: {
+          value: { type: "string", example: "do-not-import" },
+        },
+      },
+    },
+  });
+  assert.equal(imported[0].name, "credentials.value");
+  assert.equal(imported[0].example, "");
+});
+
 test("deriveResponseParams：非法 JSON / 非 JSON 内容返回空数组", () => {
   assert.deepEqual(deriveResponseParams("not json", "application/json"), []);
   assert.deepEqual(deriveResponseParams("<html/>", "text/html"), []);
