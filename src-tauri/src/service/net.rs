@@ -17,6 +17,17 @@ pub(crate) type Target = (String, u16, bool);
 pub(crate) trait AsyncIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncIo for T {}
 
+fn parse_explicit_port(raw: &str) -> Result<u16, String> {
+    if raw.is_empty() || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("端口不合法：{raw}"));
+    }
+    let port = raw.parse::<u16>().map_err(|_| format!("端口超出范围：{raw}"))?;
+    if port == 0 {
+        return Err("端口必须在 1–65535 之间".into());
+    }
+    Ok(port)
+}
+
 /// `host:port` / `http://host:port` → plaintext; `https://host[:port]` → TLS.
 pub(crate) fn parse_address(address: &str) -> Result<Target, String> {
     let trimmed = address.trim();
@@ -34,17 +45,36 @@ pub(crate) fn parse_address(address: &str) -> Result<Target, String> {
     if rest.is_empty() {
         return Err("地址不合法".into());
     }
-    // IPv6 literals [::1]:50051 keep their brackets for connect.
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
-            (host.to_string(), port.parse::<u16>().unwrap_or(443))
+    let default_port = if use_tls { 443 } else { 80 };
+    // IPv6 literals [::1]:50051 keep their brackets for connect. Bracketed
+    // authorities must be closed, and an explicit port is never guessed.
+    let (host, port) = if rest.starts_with('[') {
+        let close = rest.find(']').ok_or_else(|| "IPv6 地址缺少右方括号 ]".to_string())?;
+        if close <= 1 {
+            return Err("IPv6 地址不能为空".into());
         }
-        _ => (rest.to_string(), if use_tls { 443 } else { 80 }),
+        let host_end = close + 1;
+        let suffix = &rest[host_end..];
+        let port = if suffix.is_empty() {
+            default_port
+        } else if let Some(raw) = suffix.strip_prefix(':') {
+            parse_explicit_port(raw)?
+        } else {
+            return Err("IPv6 地址右方括号后只能跟端口".into());
+        };
+        (&rest[..host_end], port)
+    } else if let Some((host, raw)) = rest.rsplit_once(':') {
+        if host.contains(':') {
+            return Err("IPv6 地址必须使用方括号，例如 [::1]:8080".into());
+        }
+        (host, parse_explicit_port(raw)?)
+    } else {
+        (rest, default_port)
     };
     if host.is_empty() {
         return Err("地址缺少主机名".into());
     }
-    Ok((host, port, use_tls))
+    Ok((host.to_string(), port, use_tls))
 }
 
 /// Wrap a TCP stream in TLS using the shared trust model, with ALPN supplied
@@ -93,7 +123,27 @@ mod tests {
         assert_eq!(parse_address("http://localhost:8080").unwrap(), ("localhost".into(), 8080, false));
         assert_eq!(parse_address("https://api.example.com").unwrap(), ("api.example.com".into(), 443, true));
         assert_eq!(parse_address("[::1]:9090").unwrap(), ("[::1]".into(), 9090, false));
+        assert_eq!(parse_address("[::1]").unwrap(), ("[::1]".into(), 80, false));
+        assert_eq!(parse_address("https://[::1]").unwrap(), ("[::1]".into(), 443, true));
         assert!(parse_address("").is_err());
         assert!(parse_address("https://").is_err());
+    }
+
+    #[test]
+    fn parse_address_rejects_invalid_explicit_ports_and_authorities() {
+        for address in [
+            "localhost:0",
+            "localhost:65536",
+            "localhost:99999",
+            "localhost:-1",
+            "localhost:",
+            "[::1",
+            "[::1]suffix",
+            "[::1]:",
+            "[::1]:0",
+            "::1",
+        ] {
+            assert!(parse_address(address).is_err(), "{address:?} must be rejected");
+        }
     }
 }

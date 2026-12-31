@@ -78,6 +78,21 @@ test("flattenJson covers nested objects, arrays and empty containers", () => {
   assert.equal(flat.get("$.g"), "{}");
 });
 
+test("flattenJson escapes ambiguous object keys without colliding with structural paths", () => {
+  const flat = flattenJson({
+    "a.b": 1,
+    a: { b: 2 },
+    "0": "object-zero",
+    list: ["array-zero"],
+    quote: { "\"x\"": 3 },
+  });
+  assert.equal(flat.get('$["a.b"]'), "1");
+  assert.equal(flat.get("$.a.b"), "2");
+  assert.equal(flat.get('$["0"]'), "object-zero");
+  assert.equal(flat.get("$.list[0]"), "array-zero");
+  assert.equal(flat.get('$.quote["\\"x\\""]'), "3");
+});
+
 test("flattenJson keeps JSON.stringify semantics for scalars and stays bounded", () => {
   const flat = flattenJson({ n: 12, bad: NaN, ok: true, none: null });
   assert.equal(flat.get("$.n"), "12");
@@ -101,6 +116,28 @@ test("diffJson classifies added, removed and changed paths", () => {
   assert.equal(byPath["$.b.d"].kind, "added");
   assert.equal(byPath["$.b.d"].after, "4");
   assert.equal(truncated, false);
+});
+
+test("diffJson reports changes in keys that resemble nested JSON paths", () => {
+  const { fields, truncated } = diffJson(
+    { "a.b": 1, a: { b: 0 } },
+    { "a.b": 2, a: { b: 0 } },
+  );
+  assert.deepEqual(fields, [{
+    path: '$["a.b"]',
+    kind: "changed",
+    before: "1",
+    after: "2",
+  }]);
+  assert.equal(truncated, false);
+});
+
+test("diffJson distinguishes an object numeric key from an array index", () => {
+  const { fields } = diffJson({ items: { "0": 1 } }, { items: [1] });
+  assert.deepEqual(
+    fields.map(({ path, kind }) => [path, kind]),
+    [["$.items[\"0\"]", "removed"], ["$.items[0]", "added"]],
+  );
 });
 
 test("diffJson keeps sorted output when key order is stable", () => {

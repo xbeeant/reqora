@@ -157,6 +157,26 @@ interface FlattenResult {
   truncated: boolean;
 }
 
+function objectChildPath(parent: string, key: string): string {
+  const first = key.charCodeAt(0);
+  const identifierStart =
+    (first >= 65 && first <= 90) ||
+    (first >= 97 && first <= 122) ||
+    first === 36 ||
+    first === 95;
+  let identifier = identifierStart;
+  for (let index = 1; identifier && index < key.length; index += 1) {
+    const code = key.charCodeAt(index);
+    identifier =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 36 ||
+      code === 95;
+  }
+  return identifier ? `${parent}.${key}` : `${parent}[${JSON.stringify(key)}]`;
+}
+
 function flattenJsonBounded(
   value: unknown,
   prefix = "$",
@@ -192,7 +212,7 @@ function flattenJsonBounded(
   let index = 0;
   for (; index < keys.length && out.size < MAX_PATHS; index += 1) {
     const key = keys[index];
-    flattenJsonBounded(record[key], `${prefix}.${key}`, out, depth + 1, result);
+    flattenJsonBounded(record[key], objectChildPath(prefix, key), out, depth + 1, result);
   }
   if (index < keys.length) result.truncated = true;
   return result;

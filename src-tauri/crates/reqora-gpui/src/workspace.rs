@@ -11998,6 +11998,90 @@ mod p0_tests {
         assert!(elapsed < Duration::from_secs(2), "cancel should abort promptly, took {elapsed:?}");
         assert_eq!(snapshot.response.as_ref().unwrap()["errorCode"], "cancelled");
     }
+
+    #[test]
+    fn cancel_send_does_not_abort_another_workspaces_request() {
+        use std::io::{Read, Write};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let start_server = || {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let (hit_tx, hit_rx) = mpsc::channel::<()>();
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let _ = hit_tx.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                    let body = "ok";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(), body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            (addr, hit_rx, release_tx)
+        };
+        let start_send = |workspace: &Workspace, addr: std::net::SocketAddr| {
+            let receiver = workspace.subscribe();
+            workspace.dispatch(Intent::SetUrl(format!("http://{addr}/slow")));
+            workspace.dispatch(Intent::SendCurrent);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                let snapshot = workspace.snapshot();
+                if snapshot.is_sending && snapshot.response.is_none() {
+                    return receiver;
+                }
+                let _ = receiver.recv_timeout(Duration::from_millis(50));
+            }
+            panic!("is_sending was not published");
+        };
+
+        let (addr_a, hit_rx_a, release_tx_a) = start_server();
+        let (addr_b, hit_rx_b, release_tx_b) = start_server();
+        let workspace_a = Workspace::start();
+        let workspace_b = Workspace::start();
+        let receiver_a = start_send(&workspace_a, addr_a);
+        let receiver_b = start_send(&workspace_b, addr_b);
+        hit_rx_a.recv_timeout(Duration::from_secs(5)).expect("request A reached loopback server");
+        hit_rx_b.recv_timeout(Duration::from_secs(5)).expect("request B reached loopback server");
+
+        workspace_a.dispatch(Intent::CancelSend(String::new()));
+        let cancel_at = Instant::now();
+        let mut cancelled_a = false;
+        while Instant::now() < cancel_at + Duration::from_secs(2) {
+            let snapshot = workspace_a.snapshot();
+            if snapshot.response.as_ref().and_then(|response| response.get("cancelled"))
+                .and_then(Value::as_bool) == Some(true) && !snapshot.is_sending
+            {
+                cancelled_a = true;
+                break;
+            }
+            let _ = receiver_a.recv_timeout(Duration::from_millis(50));
+        }
+        let _ = release_tx_a.send(());
+        assert!(cancelled_a, "workspace A should settle as cancelled");
+        assert!(workspace_b.snapshot().is_sending, "workspace B should still be in flight");
+
+        release_tx_b.send(()).expect("release workspace B response");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut completed_b = None;
+        while Instant::now() < deadline {
+            let snapshot = workspace_b.snapshot();
+            if !snapshot.is_sending && snapshot.response.is_some() {
+                completed_b = Some(snapshot);
+                break;
+            }
+            let _ = receiver_b.recv_timeout(Duration::from_millis(50));
+        }
+        let snapshot_b = completed_b.expect("workspace B should complete after workspace A is cancelled");
+        assert_eq!(snapshot_b.response.as_ref().unwrap()["status"], 200);
+        assert_eq!(snapshot_b.response.as_ref().unwrap()["body"], "ok");
+    }
 }
 
 #[cfg(test)]
