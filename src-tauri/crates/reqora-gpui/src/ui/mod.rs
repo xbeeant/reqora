@@ -2679,6 +2679,23 @@ mod visual_view_tests {
 
     fn smoke(snap: &WorkspaceSnapshot, mode: ThemeMode, view: SideView, detail_tab: DetailTab,
              editor_tab: EditorTab, response_tab: ResponseTab, settings_tab: &str) {
+        smoke_at(
+            snap, mode, view, detail_tab, editor_tab, response_tab, settings_tab, 1280., 820.,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn smoke_at(
+        snap: &WorkspaceSnapshot,
+        mode: ThemeMode,
+        view: SideView,
+        detail_tab: DetailTab,
+        editor_tab: EditorTab,
+        response_tab: ResponseTab,
+        settings_tab: &str,
+        window_width: f32,
+        window_height: f32,
+    ) {
         let mut owned = snap.clone();
         owned.settings_tab = settings_tab.to_string();
         let snap = &owned;
@@ -2690,7 +2707,7 @@ mod visual_view_tests {
             show_console: true, stacked: snap.stacked,
             dispatch: None, inputs: &inputs, textareas: &textareas, var_menu: None,
             context_menu: None,
-            window_width: 1280., window_height: 820., split_h: None, split_v: None,
+            window_width, window_height, split_h: None, split_v: None,
         };
         let _ = topbar(&cx);
         let _ = tabs(&cx);
@@ -3451,5 +3468,116 @@ mod visual_view_tests {
         bulk.modal_fields.insert("bulk.text".into(), "{".into());
         bulk.modal_fields.remove("bulk.copied");
         smoke(&bulk, ThemeMode::Dark, SideView::Apis, DetailTab::Debug, EditorTab::Headers, ResponseTab::Body, "request");
+    }
+
+    #[test]
+    fn every_view_and_panel_survives_extreme_data_at_narrow_and_wide_viewports() {
+        const VIEWS: [SideView; 7] = [
+            SideView::Apis,
+            SideView::Cases,
+            SideView::Scenarios,
+            SideView::Suites,
+            SideView::Models,
+            SideView::Docs,
+            SideView::History,
+        ];
+        let long = format!("{}{}", "超长标题😀".repeat(180), "🧪".repeat(80));
+        let mut extreme = rich_snapshot();
+        extreme.snapshot["collections"] = Value::Array((0..120).map(|index| json!({
+            "id": format!("c-{index}"),
+            "name": format!("{long}-{index}"),
+            "folders": ["父级/子级🪪"],
+            "items": [{
+                "id": format!("r-{index}"),
+                "name": format!("{long}-{index}"),
+                "method": "OPTIONS",
+                "url": format!("https://api.test/{}?value=😀中的空格", "x".repeat(400)),
+                "folder": "父级/子级🪪"
+            }]
+        })).collect());
+        extreme.snapshot["environments"] = json!([{
+            "id": "e-long",
+            "name": long,
+            "variables": [{ "key": long, "value": "🔐".repeat(1000), "enabled": true }]
+        }]);
+        extreme.snapshot["activeEnvironmentId"] = json!("missing-environment");
+        extreme.snapshot["cases"] = json!([{
+            "id": "case-long", "name": long, "request": extreme.draft.clone()
+        }]);
+        extreme.snapshot["scenarios"] = json!([{
+            "id": "scenario-long", "name": long, "description": long,
+            "steps": [{ "id": "step-long", "name": long, "source": { "kind": "wait", "ms": 0 } }]
+        }]);
+        extreme.snapshot["suites"] = json!([{
+            "id": "suite-long", "name": long,
+            "items": [{ "id": "item-long", "kind": "case", "refId": "missing-case" }]
+        }]);
+        extreme.snapshot["dataModels"] = json!([{
+            "id": "model-long", "name": long, "schemaText": "{broken",
+            "description": long
+        }]);
+        extreme.snapshot["docPages"] = json!([{
+            "id": "doc-long", "title": long, "group": long,
+            "body": format!("{long}\n# 结束"), "slug": "missing-resource"
+        }]);
+        extreme.tabs = vec![OpenTab {
+            id: "missing-request".into(),
+            kind: "request".into(),
+            name: long.clone(),
+            method: "OPTIONS".into(),
+            dirty: true,
+            frozen: false,
+        }];
+        extreme.draft["name"] = json!(long);
+        extreme.draft["url"] = json!(format!("https://api.test/{}", "路径😀".repeat(300)));
+        extreme.response = Some(json!({
+            "status": 500,
+            "headers": { "content-type": "application/json" },
+            "body": format!("{{\"broken\":\"{long}"),
+            "timeMs": u64::MAX,
+            "sizeBytes": u64::MAX
+        }));
+        extreme.logs = (0..1000).map(|index| format!("{index}: {long}")).collect();
+        extreme.log_times = (0..1000).collect();
+        extreme.log_sources = (0..1000)
+            .map(|index| if index % 2 == 0 { "http" } else { "ws" }.into())
+            .collect();
+
+        for (width, height) in [(320., 240.), (600., 480.), (1600., 1200.)] {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                for (index, view) in VIEWS.into_iter().enumerate() {
+                    smoke_at(
+                        &extreme,
+                        mode,
+                        view,
+                        DetailTab::ALL[index % DetailTab::ALL.len()],
+                        EditorTab::ALL[index % EditorTab::ALL.len()],
+                        ResponseTab::ALL[index % ResponseTab::ALL.len()],
+                        "request",
+                        width,
+                        height,
+                    );
+                }
+                let empty = WorkspaceSnapshot {
+                    loading: false,
+                    snapshot: json!({
+                        "collections": [], "environments": [], "cases": [], "scenarios": [],
+                        "suites": [], "models": [], "docPages": [], "history": []
+                    }),
+                    ..Default::default()
+                };
+                smoke_at(
+                    &empty,
+                    mode,
+                    SideView::Apis,
+                    DetailTab::Debug,
+                    EditorTab::Params,
+                    ResponseTab::Body,
+                    "request",
+                    width,
+                    height,
+                );
+            }
+        }
     }
 }

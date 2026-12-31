@@ -9,8 +9,8 @@ use gpui_kit::TestSupportExt;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    App, Context, Focusable, MouseButton, SharedString, StatefulInteractiveElement, TestAppContext,
-    Window, div, px,
+    App, ClipboardItem, Context, Focusable, MouseButton, SharedString, StatefulInteractiveElement,
+    TestAppContext, Window, div, px, size,
 };
 use reqora_gpui::state::{Intent, SideView};
 use reqora_gpui::theme::ThemeMode;
@@ -448,6 +448,68 @@ fn modal_focus_trap_cycles_in_dialog_and_never_enters_background(cx: &mut TestAp
                 "Shift-Tab step {step} escaped the modal focus trap"
             );
         }
+    })
+    .unwrap();
+
+    cx.simulate_window_resize(window, size(px(320.), px(240.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("in-modal:collection.create.name").is_some(),
+            "the dialog input must survive a live resize to a narrow viewport"
+        );
+        assert!(
+            modal_focus.contains_focused(window, cx),
+            "resizing must not move focus out of the modal trap"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn unicode_clipboard_paste_reaches_the_real_modal_input(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let modal_focus = cx.update(|cx| cx.focus_handle());
+    let background_before = cx.update(|cx| cx.focus_handle());
+    let background_after = cx.update(|cx| cx.focus_handle());
+    let input_focus_slot = Arc::new(Mutex::new(None));
+    let input_focus_slot_for_window = input_focus_slot.clone();
+    let input_entity: Arc<Mutex<Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>>> =
+        Arc::new(Mutex::new(None));
+    let input_entity_for_window = input_entity.clone();
+    let snap = WorkspaceSnapshot {
+        modal: "collection-create".into(),
+        ..Default::default()
+    };
+    let window = cx
+        .add_window(|window, cx| {
+            let input = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx).default_value("")
+            });
+            *input_entity_for_window.lock().unwrap() = Some(input.clone());
+            ModalFocusHarness {
+                modal_focus: modal_focus.clone(),
+                background_before,
+                background_after,
+                input,
+                input_focus_slot: input_focus_slot_for_window,
+                snap,
+            }
+        })
+        .into();
+    let input_entity = input_entity.lock().unwrap().clone().expect("input entity");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let input_focus = input_focus_slot
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("dialog input focus handle");
+        window.focus(&input_focus, cx);
+        window.render_frame(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("粘贴😀👩‍💻".into()));
+        window.press("secondary-v", cx);
+        assert_eq!(input_entity.read(cx).value(), "粘贴😀👩‍💻");
     })
     .unwrap();
 }
