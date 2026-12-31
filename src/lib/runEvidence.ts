@@ -17,6 +17,7 @@
  */
 
 import { redactFreeText } from "./redact.ts";
+import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
 import {
   generateFromSchema,
   schemaFromExample,
@@ -198,7 +199,9 @@ export function safeFreeText(input: unknown, limit = 512): string | null {
   text = text.replace(/\bhttps?:\/\/[^\s"']+/gi, (url) => safeUrl(url) ?? "[REDACTED]");
   text = text.replace(/\u0000P(\d+)\u0000/g, (_all, index: string) => placeholders[Number(index)] ?? "{{var}}");
   text = text.replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim();
-  if (text.length > limit) text = `${text.slice(0, limit)}…[truncated]`;
+  if (codePointLength(text) > limit) {
+    text = `${truncateCodePoints(text, limit)}…[truncated]`;
+  }
   return text || null;
 }
 
@@ -347,7 +350,9 @@ export function toEvidenceStep(row: EvidenceSourceStep, sequence: number): Evide
     skipped,
     skip_reason: skipped ? safeFreeText(row.skipReason ?? row.note ?? "未记录跳过原因", 256) : null,
     status,
-    method: typeof row.method === "string" ? row.method.slice(0, 16).toUpperCase() : null,
+    method: typeof row.method === "string"
+      ? truncateCodePoints(row.method.toUpperCase(), 16)
+      : null,
     url: safeUrl(row.url),
     assertions: sourceAssertions(row, id, skipped),
     extracted: safeNames(Object.keys(row.extracted ?? {})),

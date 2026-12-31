@@ -68,6 +68,22 @@ test("json: empty input is valid, malformed input reports a readable error", () 
   assert.match(bad.error, /^JSON 解析失败：/);
 });
 
+test("json: exact row limit only reports truncation when data is dropped", () => {
+  const atLimit = parseBulkText(
+    JSON.stringify(Array.from({ length: MAX_BULK_ROWS }, (_, index) => index)),
+    "json",
+  );
+  assert.equal(atLimit.rows.length, MAX_BULK_ROWS);
+  assert.equal(atLimit.truncated, false);
+
+  const overLimit = parseBulkText(
+    JSON.stringify(Array.from({ length: MAX_BULK_ROWS + 1 }, (_, index) => index)),
+    "json",
+  );
+  assert.equal(overLimit.rows.length, MAX_BULK_ROWS);
+  assert.equal(overLimit.truncated, true);
+});
+
 test("desc: last column is the description, colons in the value survive", () => {
   assert.deepEqual(
     rowsOf("page: 1: 页码\nurl: http://x:8080/a: 回调地址\nkeyword\tabc\t搜索词", "desc"),
@@ -88,6 +104,14 @@ test("parsing is bounded and reports truncation", () => {
   assert.equal(result.truncated, true);
   assert.equal(result.rows.length, MAX_BULK_ROWS);
   assert.equal(result.rows[0].key, "k0");
+});
+
+test("cell truncation counts Unicode characters without splitting surrogate pairs", () => {
+  const emoji = "😀";
+  const atLimit = parseBulkText(`k:${emoji.repeat(4096)}`, "kv").rows[0].value;
+  assert.equal(atLimit, emoji.repeat(4096));
+  const overLimit = parseBulkText(`k:${emoji.repeat(4097)}`, "kv").rows[0].value;
+  assert.equal(overLimit, emoji.repeat(4096));
 });
 
 test("case styles: camel / pascal / snake, non-ASCII keys untouched", () => {

@@ -7,6 +7,8 @@
  * untrusted data, and the WebView CSP forbids dynamic code generation.
  */
 
+import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
+
 export interface JsonPathMatch {
   /** Canonical path, e.g. `$['items'][0]['name']`. */
   path: string;
@@ -492,5 +494,5 @@ export function formatMatchValue(value: unknown): string {
     try { text = JSON.stringify(value); } catch { text = String(value); }
   }
   if (text === undefined) text = String(value);
-  return text.length > 160 ? `${text.slice(0, 157)}…` : text;
+  return codePointLength(text) > 160 ? `${truncateCodePoints(text, 157)}…` : text;
 }

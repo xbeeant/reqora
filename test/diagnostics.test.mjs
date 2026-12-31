@@ -224,6 +224,34 @@ test("logDiagnostic：直接传入的 message / stack 也必须脱敏", () => {
   assert.ok(!line.includes("ANOTHERSECRET"), "stack 里的 query token 必须脱敏");
 });
 
+test("logDiagnostic：各文本上限按 Unicode 字符计数，不拆 emoji 代理对", () => {
+  const lines = [];
+  collector((line) => lines.push(line));
+  const op = `${".".repeat(119)}😀x`;
+  const contextValue = `${".".repeat(199)}😀x`;
+  const message = `${".".repeat(4095)}😀`;
+  logDiagnostic({
+    level: "error",
+    op,
+    message,
+    context: { detail: contextValue },
+  });
+  const row = JSON.parse(lines[0]);
+  for (const value of [row.op, row.message, row.context.detail]) {
+    assert.equal(
+      Array.from(value).some((char) => {
+        const code = char.codePointAt(0);
+        return code >= 0xd800 && code <= 0xdfff;
+      }),
+      false,
+      "落盘文本不能包含孤立代理项",
+    );
+  }
+  assert.equal(row.op, `${".".repeat(119)}😀`);
+  assert.equal(row.context.detail, `${".".repeat(199)}😀`);
+  assert.equal(row.message, message);
+});
+
 test("recordIpcError：原始后端错误里的 query token 也必须脱敏", async () => {
   const { api } = await import("../src/lib/api.ts");
   const hadWindow = "window" in globalThis;
@@ -247,4 +275,37 @@ test("recordIpcError：原始后端错误里的 query token 也必须脱敏", as
   }
   assert.ok(entries.length > 0, "必须留下一条 IPC 错误日志");
   assert.ok(!entries.join("\n").includes("IPCSECRET123"), "raw / stack 里的 token 必须脱敏");
+});
+
+test("recordIpcError：4096 字诊断上限按 Unicode 字符计数，不拆 emoji", async () => {
+  const { api } = await import("../src/lib/api.ts");
+  const hadWindow = "window" in globalThis;
+  const originalWindow = globalThis.window;
+  const original = globalThis.__TAURI_INTERNALS__.invoke;
+  const cause = new Error(`${"x".repeat(4095)}😀`);
+  const entries = [];
+  globalThis.window = globalThis;
+  globalThis.__TAURI_INTERNALS__.invoke = async (command, args) => {
+    if (command === "append_error_log") {
+      entries.push(args.entry);
+      return "/tmp/errors.log";
+    }
+    throw cause;
+  };
+  try {
+    await assert.rejects(() => api.saveWorkspaceRows({ rows: {} }, { expectedRev: 1 }));
+  } finally {
+    globalThis.__TAURI_INTERNALS__.invoke = original;
+    if (hadWindow) globalThis.window = originalWindow;
+    else delete globalThis.window;
+  }
+  const entry = JSON.parse(entries.at(-1));
+  assert.equal(entry.raw, cause.message);
+  assert.equal(
+    Array.from(entries.at(-1)).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
 });

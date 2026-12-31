@@ -1,10 +1,12 @@
 /**
- * Zero-import naming helper for the "send and download" action.
+ * Dependency-free naming helper for the "send and download" action.
  *
  * Kept dependency-free so it can be unit-tested under plain Node. The shape
  * is intentionally structural: `ResponseData` and `RequestDraft` both satisfy
  * it without importing the (Tauri-flavoured) domain types here.
  */
+
+import { truncateCodePoints } from "./unicodeText.ts";
 
 export interface DownloadNameSource {
   headers?: { name: string; value: string }[];
@@ -76,12 +78,14 @@ function fromUrl(url: string | undefined): string | null {
 /** Keep Unicode file names, drop only characters illegal on Windows / POSIX. */
 function safe(name: string | null | undefined): string {
   if (!name) return "";
-  return name
-    .split(/[\\/]/).pop()!
-    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, "_")
-    .replace(/^\.+/, "")
-    .trim()
-    .slice(0, 120);
+  return truncateCodePoints(
+    name
+      .split(/[\\/]/).pop()!
+      .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, "_")
+      .replace(/^\.+/, "")
+      .trim(),
+    120,
+  );
 }
 
 function extensionFor(contentType: string): string {

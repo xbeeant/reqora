@@ -43,6 +43,7 @@ import {
   hasCrdtFile,
   planGitCrdtSync,
 } from "./gitCrdt.ts";
+import { truncateCodePoints } from "./unicodeText.ts";
 
 export const SYNC_ROW_DOMAINS = [
   "folders",
@@ -209,7 +210,7 @@ function yamlScalar(raw: string): unknown {
   if (value === "{}") return {};
   if (/^[+-]?\d+$/.test(value)) return Number.parseInt(value, 10);
   if (/^[+-]?\d*\.\d+$/.test(value)) return Number.parseFloat(value);
-  throw new Error(`无法识别的标量：${value.slice(0, 80)}`);
+  throw new Error(`无法识别的标量：${truncateCodePoints(value, 80)}`);
 }
 
 function parseYamlNode(lines: YLine[], i: number, indent: number): [unknown, number] {

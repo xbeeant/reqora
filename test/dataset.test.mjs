@@ -29,6 +29,28 @@ test("parseCsvDataset：双引号转义（引号内逗号与重复引号）", ()
 test("parseCsvDataset：只有表头 / 空表头列名报错", () => {
   assert.match(parseCsvDataset("a,b\n").error ?? "", /至少需要表头/);
   assert.match(parseCsvDataset("a,\n1,2\n").error ?? "", /空列名/);
+  assert.match(parseCsvDataset("a,b,a\n1,2,3\n").error ?? "", /重复列名/);
+});
+
+test("parseCsvDataset：引号字段中的换行保留并与导出往返", () => {
+  const original = {
+    columns: ["name", "note"],
+    rows: [
+      { name: "Alice", note: '第一行\n第二行, "引号"' },
+      { name: "Bob", note: "" },
+    ],
+  };
+  const csv = datasetToCsv(original);
+  const parsed = parseCsvDataset(csv);
+  assert.equal(parsed.error, undefined);
+  assert.deepEqual(parsed.columns, original.columns);
+  assert.deepEqual(parsed.rows, original.rows);
+});
+
+test("parseCsvDataset：字段中间的引号按普通字符处理", () => {
+  const parsed = parseCsvDataset('name,note\nAlice,He said "hi"\n');
+  assert.equal(parsed.error, undefined);
+  assert.deepEqual(parsed.rows, [{ name: "Alice", note: 'He said "hi"' }]);
 });
 
 test("parseCsvDataset：超过 200 行截断并提示", () => {
@@ -37,6 +59,16 @@ test("parseCsvDataset：超过 200 行截断并提示", () => {
   const parsed = parseCsvDataset(lines.join("\n"));
   assert.equal(parsed.rows.length, 200);
   assert.match(parsed.error ?? "", /超过上限/);
+});
+
+test("parseCsvDataset：单元格上限按 Unicode 字符计数且不拆代理对", () => {
+  const emoji = "😀";
+  const atLimit = parseCsvDataset(`value\n${emoji.repeat(4096)}`);
+  assert.equal(atLimit.rows[0].value, emoji.repeat(4096));
+
+  const overLimit = parseCsvDataset(`value\n${emoji.repeat(4097)}`);
+  assert.equal(overLimit.rows[0].value, emoji.repeat(4096));
+  assert.doesNotMatch(overLimit.rows[0].value, /[\uD800-\uDFFF]/u);
 });
 
 test("datasetToCsv：与 parseCsvDataset 往返一致（含转义）", () => {

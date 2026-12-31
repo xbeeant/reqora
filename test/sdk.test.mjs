@@ -223,6 +223,34 @@ test("generateTsSdk infers body type from literal JSON when no model is bound", 
   assert.match(file.content, /`https:\/\/api\.example\.com\/ping`/);
 });
 
+test("generateTsSdk truncates the request sample by Unicode characters", () => {
+  const sample = `${"a".repeat(119)}😀`;
+  const file = generateTsSdk(
+    snapshot({
+      collections: [
+        {
+          id: "c1",
+          name: "Demo",
+          items: [
+            request({
+              body: { type: "raw", content: sample },
+              doc: { ...emptyDoc(), summary: "raw" },
+            }),
+          ],
+        },
+      ],
+    }),
+  );
+  assert.ok(file.content.includes(`请求体示例：${sample}`));
+  assert.equal(
+    Array.from(file.content).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});
+
 test("generatePythonSdk builds requests client with f-string URLs and docstrings", () => {
   const snap = snapshot({
     environments: [

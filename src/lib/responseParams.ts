@@ -29,7 +29,11 @@ const SENSITIVE_FIELD =
   /(token|secret|password|passwd|authorization|api[-_]?key|credential|cookie|session|private[-_]?key)/i;
 
 function text(value: unknown, max = MAX_TEXT): string {
-  return typeof value === "string" ? value.slice(0, max) : "";
+  return typeof value === "string" ? truncateText(value, max) : "";
+}
+
+function truncateText(value: string, max: number): string {
+  return Array.from(value).slice(0, max).join("");
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -61,7 +65,7 @@ export function normalizeResponseParams(raw: unknown): ResponseParam[] {
     if (!item) continue;
     out.push({
       id: typeof item.id === "string" && item.id
-        ? item.id.slice(0, 128)
+        ? truncateText(item.id, 128)
         : `rparam-${index + 1}`,
       name: text(item.name, MAX_NAME),
       location: item.location === "header" ? "header" : "body",
@@ -87,9 +91,9 @@ export function inferResponseType(value: unknown): string {
 
 function formatExample(value: unknown): string {
   if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value.slice(0, MAX_EXAMPLE_CHARS);
+  if (typeof value === "string") return truncateText(value, MAX_EXAMPLE_CHARS);
   try {
-    return (JSON.stringify(value) ?? "").slice(0, MAX_EXAMPLE_CHARS);
+    return truncateText(JSON.stringify(value) ?? "", MAX_EXAMPLE_CHARS);
   } catch {
     return "";
   }
@@ -107,7 +111,7 @@ function leafRow(path: string, type: string, example: string): ResponseParam {
     location: "body",
     type,
     required: false,
-    example: sensitiveExample(path) ? "" : example.slice(0, MAX_EXAMPLE),
+    example: sensitiveExample(path) ? "" : truncateText(example, MAX_EXAMPLE),
     description: "",
   };
 }
@@ -342,7 +346,7 @@ export function responseParamsToSchema(params: unknown): Record<string, unknown>
         for (const key of Object.keys(child)) delete child[key];
         Object.assign(child, schemaForType(row.type));
         const description = row.description.trim();
-        if (description) child.description = description.slice(0, MAX_TEXT);
+        if (description) child.description = truncateText(description, MAX_TEXT);
         const example = row.example.trim();
         if (example) child.example = coerceSchemaExample(example, row.type);
         if (row.required) {
@@ -366,9 +370,9 @@ export function responseParamsToHeaders(params: unknown): Record<string, unknown
   if (rows.length === 0) return null;
   const out: Record<string, unknown> = {};
   for (const row of rows) {
-    const name = row.name.trim().slice(0, MAX_NAME);
+    const name = truncateText(row.name.trim(), MAX_NAME);
     const entry: Record<string, unknown> = { schema: schemaForType(row.type) };
-    if (row.description.trim()) entry.description = row.description.trim().slice(0, MAX_TEXT);
+    if (row.description.trim()) entry.description = truncateText(row.description.trim(), MAX_TEXT);
     if (row.example.trim() && !SENSITIVE_FIELD.test(name)) {
       entry.example = coerceSchemaExample(row.example.trim(), row.type);
     }
@@ -406,7 +410,7 @@ function walkSchema(
       type,
       required: required.has(name.split(".").pop() ?? name),
       example: record.example === undefined ? "" : formatExample(record.example),
-      description: typeof record.description === "string" ? record.description.slice(0, MAX_TEXT) : "",
+      description: typeof record.description === "string" ? truncateText(record.description, MAX_TEXT) : "",
     });
   };
   const type = typeof record.type === "string" ? record.type.toLowerCase() : "";
@@ -431,7 +435,7 @@ function walkSchema(
           type: typeFromSchema(child),
           required: ownRequired.has(key),
           example: child?.example === undefined ? "" : formatExample(child.example),
-          description: typeof child?.description === "string" ? child.description.slice(0, MAX_TEXT) : "",
+          description: typeof child?.description === "string" ? truncateText(child.description, MAX_TEXT) : "",
         });
       }
     }
@@ -467,7 +471,7 @@ export function schemaToResponseParams(schema: unknown, headers?: unknown): Resp
       const inner = entry ? asRecord(entry.schema) : null;
       rows.push({
         id: uid(),
-        name: name.slice(0, MAX_NAME),
+        name: truncateText(name, MAX_NAME),
         location: "header",
         type: typeFromSchema(inner),
         required: entry?.required === true,
@@ -475,7 +479,7 @@ export function schemaToResponseParams(schema: unknown, headers?: unknown): Resp
           entry?.example === undefined
             ? inner?.example === undefined ? "" : formatExample(inner.example)
             : formatExample(entry.example),
-        description: typeof entry?.description === "string" ? entry.description.slice(0, MAX_TEXT) : "",
+        description: typeof entry?.description === "string" ? truncateText(entry.description, MAX_TEXT) : "",
       });
     }
   }

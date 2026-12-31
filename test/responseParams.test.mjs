@@ -117,6 +117,39 @@ test("normalizeResponseParams：旧快照与异常数据有界归一化", () => 
   assert.equal(out[1].description, "");
 });
 
+test("responseParams：长度上限按 Unicode 字符计数且不拆 emoji", () => {
+  const emoji = "😀";
+  const out = normalizeResponseParams([{
+    id: emoji.repeat(129),
+    name: emoji.repeat(301),
+    example: emoji.repeat(1001),
+    description: emoji.repeat(2001),
+  }])[0];
+  assert.equal([...out.id].length, 128);
+  assert.equal([...out.name].length, 300);
+  assert.equal([...out.example].length, 1000);
+  assert.equal([...out.description].length, 2000);
+
+  const derived = deriveResponseParams(
+    JSON.stringify({ value: emoji.repeat(301) }),
+    "application/json",
+  );
+  assert.equal([...derived[0].example].length, 300);
+
+  const schema = responseParamsToSchema([{
+    id: "p1",
+    name: emoji.repeat(301),
+    location: "body",
+    type: "string",
+    required: false,
+    example: "",
+    description: emoji.repeat(2001),
+  }]);
+  const key = Object.keys(schema.properties)[0];
+  assert.equal([...key].length, 300);
+  assert.equal([...schema.properties[key].description].length, 2000);
+});
+
 test("mergeResponseParams：保留用户说明，追加新字段，保留手工响应头", () => {
   const existing = [
     { ...rows[0], description: "用户手写的业务码说明" },

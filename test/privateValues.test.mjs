@@ -134,6 +134,20 @@ test("enforcePrivate：行标记 / 变量名索引 / 自由文本三层都不放
   assert.equal(payload.variables.password, PASSWORD);
 });
 
+test("maskScalar 按 Unicode 字符保留前缀和后缀，不拆 emoji", () => {
+  const secret = "ab😀123456";
+  const ctx = privateContext(makeSnapshot());
+  const out = enforcePrivate({ value: secret, private: true }, ctx);
+  assert.equal(out.value, `ab😀${PRIVATE_MASK}56`);
+  assert.equal(
+    Array.from(out.value).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});
+
 // ------------------------------------------------------- cloud sync ----
 
 test("云同步：变量名上传、值置空；下载后本机真实值仍在", () => {

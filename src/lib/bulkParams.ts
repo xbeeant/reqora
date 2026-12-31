@@ -39,7 +39,9 @@ const MAX_CELL_LENGTH = 4096;
 const MAX_JSON_DEPTH = 6;
 
 const cap = (text: string): string =>
-  text.length > MAX_CELL_LENGTH ? text.slice(0, MAX_CELL_LENGTH) : text;
+  text.length > MAX_CELL_LENGTH
+    ? Array.from(text).slice(0, MAX_CELL_LENGTH).join("")
+    : text;
 
 function row(key: string, value: string, description = ""): BulkRow {
   return { key: cap(key.trim()), value: cap(value.trim()), description: cap(description.trim()) };
@@ -105,8 +107,17 @@ function parseKeyValueText(text: string): BulkParseResult {
   return { ...result, error: null };
 }
 
-function flattenJson(value: unknown, path: string, depth: number, rows: BulkRow[]): void {
-  if (rows.length >= MAX_BULK_ROWS) return;
+function flattenJson(
+  value: unknown,
+  path: string,
+  depth: number,
+  rows: BulkRow[],
+  overflow: { hit: boolean },
+): void {
+  if (rows.length >= MAX_BULK_ROWS) {
+    overflow.hit = true;
+    return;
+  }
   if (depth > MAX_JSON_DEPTH) {
     rows.push(row(path || "value", compact(value)));
     return;
@@ -118,7 +129,7 @@ function flattenJson(value: unknown, path: string, depth: number, rows: BulkRow[
         return;
       }
       value.forEach((item, index) => {
-        flattenJson(item, path ? `${path}[${index}]` : `[${index}]`, depth + 1, rows);
+        flattenJson(item, path ? `${path}[${index}]` : `[${index}]`, depth + 1, rows, overflow);
       });
     } else {
       const entries = Object.entries(value as Record<string, unknown>);
@@ -127,7 +138,7 @@ function flattenJson(value: unknown, path: string, depth: number, rows: BulkRow[
         return;
       }
       for (const [key, child] of entries) {
-        flattenJson(child, path ? `${path}.${key}` : key, depth + 1, rows);
+        flattenJson(child, path ? `${path}.${key}` : key, depth + 1, rows, overflow);
       }
     }
     return;
@@ -154,9 +165,10 @@ function parseJsonText(text: string): BulkParseResult {
     return { rows: [], error: `JSON 解析失败：${message}`, truncated: false };
   }
   const rows: BulkRow[] = [];
-  flattenJson(parsed, "", 0, rows);
+  const overflow = { hit: false };
+  flattenJson(parsed, "", 0, rows, overflow);
   const result = bounded(rows);
-  return { ...result, error: null };
+  return { ...result, error: null, truncated: result.truncated || overflow.hit };
 }
 
 /**

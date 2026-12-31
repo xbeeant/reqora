@@ -10,6 +10,7 @@
  */
 
 import { base64Url } from "./authProviders.ts";
+import { truncateCodePoints } from "./unicodeText.ts";
 
 export type LoginMethodType =
   | "local"
@@ -189,7 +190,7 @@ async function unwrap<T>(response: Response): Promise<T> {
   try {
     body = JSON.parse(text) as ApiEnvelope<T> | T;
   } catch {
-    throw new Error(`响应不是 JSON：${text.slice(0, 120)}`);
+    throw new Error(`响应不是 JSON：${truncateCodePoints(text, 120)}`);
   }
   if (!response.ok) {
     const message = isEnvelope(body) ? body.message : `HTTP ${response.status}`;

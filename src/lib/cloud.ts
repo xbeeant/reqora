@@ -30,6 +30,7 @@ import {
   type CloudProjectRef,
 } from "./cloudConnection.ts";
 import type { WorkspaceRowsPayload } from "./workspaceRows.ts";
+import { sliceUtf16Safely, truncateCodePoints } from "./unicodeText.ts";
 
 export interface CloudUser {
   id: number;
@@ -226,8 +227,11 @@ function assertValidJsonBody(body: string, method: string, path: string): void {
     const at = matched ? Number(matched[1]) : null;
     const snippet =
       at === null
-        ? body.slice(0, 200)
-        : body.slice(Math.max(0, at - 80), Math.min(body.length, at + 80));
+        ? truncateCodePoints(body, 200)
+        : truncateCodePoints(
+            sliceUtf16Safely(body, Math.max(0, at - 80), Math.min(body.length, at + 80)),
+            160,
+          );
     console.error("[cloud] 请求体不是合法 JSON，服务端会拒绝", { method, path, detail, snippet });
     throw new CloudError(
       1001,
@@ -239,12 +243,12 @@ function assertValidJsonBody(body: string, method: string, path: string): void {
     console.error("[cloud] 请求体不是 JSON 对象，@RequestBody 无法反序列化", {
       method,
       path,
-      body: body.slice(0, 200),
+    body: truncateCodePoints(body, 200),
     });
     throw new CloudError(
       1001,
       0,
-      t("cloud.error.bodyNotJsonObject", { body: body.slice(0, 200) }),
+      t("cloud.error.bodyNotJsonObject", { body: truncateCodePoints(body, 200) }),
     );
   }
 }
@@ -341,7 +345,7 @@ async function request<T>(method: string, path: string, options: RequestOptions 
         requestId: payload?.requestId ?? headers["X-Request-Id"],
         serverMessage,
         bodyBytes: bodyText?.length ?? 0,
-        bodyPreview: bodyText?.slice(0, 1500) ?? "",
+        bodyPreview: bodyText ? truncateCodePoints(bodyText, 1500) : "",
         errorDetailVersion: detailVersion || "(无：后端仍是旧版异常处理器)",
       });
     }

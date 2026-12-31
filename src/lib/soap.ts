@@ -97,11 +97,9 @@ function decodeEntities(s: string): string {
       default: {
         const hex = m[2] === "x" || m[2] === "X";
         const code = hex ? parseInt(m.slice(3, -1), 16) : parseInt(m.slice(2, -1), 10);
-        try {
-          return String.fromCodePoint(code);
-        } catch {
-          return m;
-        }
+        if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff) return m;
+        if (code >= 0xd800 && code <= 0xdfff) return m;
+        return String.fromCodePoint(code);
       }
     }
   });

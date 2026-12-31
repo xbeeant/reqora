@@ -100,6 +100,7 @@ test("self and parent axes", () => {
 
 test("entities, CDATA, comments and declarations are decoded/ignored", () => {
   assert.equal(textValue(parseXml("<r>A &lt; B &amp; C &#65; &#x42;</r>")), "A < B & C A B");
+  assert.equal(textValue(parseXml("<r>&#xD800;</r>")), "&#xD800;");
   const cdata = parseXml("<r><![CDATA[ raw <tag> & text ]]><v>ok</v></r>");
   assert.deepEqual(queryXPath(cdata, "//v").matches.map((match) => match.value), ["ok"]);
   assert.equal(cdata.children[0].children[0].value, "raw <tag> & text");
@@ -136,11 +137,33 @@ test("textValue stays bounded and linear on large subtrees", () => {
   assert.match(value, /^[x ]+$/);
 });
 
+test("textValue counts emoji as Unicode characters instead of UTF-16 units", () => {
+  const atLimit = `${"a".repeat(19_999)}😀`;
+  assert.equal(textValue(parseXml(`<r>${atLimit}</r>`)), atLimit);
+
+  const many = parseXml(`<r>${"<v>😀</v>".repeat(10_001)}</r>`);
+  const value = textValue(many.children[0]);
+  assert.equal(Array.from(value).length, 20_000);
+  assert.equal(Array.from(value).filter((char) => char === "😀").length, 10_000);
+});
+
 test("serializeXml indents, escapes and stays bounded", () => {
   const output = serializeXml(parseXml('<r a="&quot;&amp;"><v>x</v><v>y</v></r>'));
   assert.equal(output, '<r a="&quot;&amp;">\n  <v>x</v>\n  <v>y</v>\n</r>\n');
   const big = `<r>${"<v>x</v>".repeat(5000)}</r>`;
   assert.ok(serializeXml(parseXml(big), 500).length <= 500);
+});
+
+test("serializeXml truncates by Unicode characters without splitting emoji", () => {
+  const output = serializeXml(parseXml(`<r>${"😀".repeat(500)}</r>`), 102);
+  assert.equal(Array.from(output).length, 102);
+  assert.equal(
+    Array.from(output).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
 });
 
 test("invalid input, empty expression and result cap", () => {

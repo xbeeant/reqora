@@ -11,6 +11,7 @@
  * context 里直接丢弃，stack 与 message 里的 query string 也会抹掉。
  */
 import { api } from "./api.ts";
+import { truncateCodePoints } from "./unicodeText.ts";
 
 export type DiagnosticLevel = "error" | "warn";
 
@@ -60,10 +61,12 @@ function clock(): number {
 
 /** query string 常带 token；文件名只保留最后一段，避免泄漏本机目录。 */
 function scrubText(raw: string): string {
-  return raw
-    .replace(/[?&][^=\s/?&]+=[^\s&]*/g, "?")
-    .replace(/(file:\/\/\/)[^\s)]+/g, (_, prefix: string) => `${prefix}<path>`)
-    .slice(0, MAX_TEXT);
+  return truncateCodePoints(
+    raw
+      .replace(/[?&][^=\s/?&]+=[^\s&]*/g, "?")
+      .replace(/(file:\/\/\/)[^\s)]+/g, (_, prefix: string) => `${prefix}<path>`),
+    MAX_TEXT,
+  );
 }
 
 function sanitizeContext(context?: DiagnosticContext): DiagnosticContext | undefined {
@@ -72,7 +75,9 @@ function sanitizeContext(context?: DiagnosticContext): DiagnosticContext | undef
   for (const [key, value] of Object.entries(context)) {
     if (SENSITIVE_KEY.test(key)) continue;
     if (value === null || value === undefined) continue;
-    if (typeof value === "string") out[key] = scrubText(value).slice(0, MAX_CONTEXT_VALUE);
+    if (typeof value === "string") {
+      out[key] = truncateCodePoints(scrubText(value), MAX_CONTEXT_VALUE);
+    }
     else if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
     else if (typeof value === "boolean") out[key] = value;
   }
@@ -103,7 +108,7 @@ export function logDiagnostic(entry: DiagnosticEntry): void {
     at: Date.now(),
     source: "desktop-ui",
     level: entry.level,
-    op: scrubText(entry.op).slice(0, 120),
+    op: truncateCodePoints(scrubText(entry.op), 120),
     ...(entry.durationMs !== undefined && Number.isFinite(entry.durationMs)
       ? { durationMs: Math.round(entry.durationMs * 100) / 100 }
       : {}),

@@ -47,6 +47,20 @@ test("unsupported flags and file fields are warned", () => {
   assert.equal(request.body.type, "json");
 });
 
+test("warning previews truncate by Unicode characters without splitting emoji", () => {
+  const line = `ftp://${"a".repeat(53)}😀z`;
+  const result = importHttpie(line);
+  const warning = result.warnings.find((item) => item.includes("跳过非 HTTPie"));
+  assert.ok(warning.includes(`ftp://${"a".repeat(53)}😀`));
+  assert.equal(
+    Array.from(warning).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});
+
 test("detectFormat and previewImport recognise HTTPie", () => {
   const command = "http POST api.test/users X-Token:abc name=Ada";
   assert.equal(detectFormat(command), "httpie");

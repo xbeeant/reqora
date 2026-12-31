@@ -141,6 +141,19 @@ test("T1.1 未知形态凭据也打码（不依赖已知正则）", () => {
   assert.ok(text.includes("[REDACTED]"));
 });
 
+test("safeFreeText limits free text by Unicode characters without splitting emoji", () => {
+  const exact = `${".".repeat(510)}😀x`;
+  assert.equal(safeFreeText(exact), exact);
+  const over = `${".".repeat(511)}😀x`;
+  assert.equal(safeFreeText(over), `${".".repeat(511)}😀…[truncated]`);
+});
+
+test("evidence methods are bounded by Unicode characters", () => {
+  const method = `${"M".repeat(15)}😀x`;
+  const evidence = buildEvidence(baseInput([step("s1", { method })]));
+  assert.equal(evidence.steps[0].method, `${"M".repeat(15)}😀`);
+});
+
 // -------------------------------------------------------------- T1.2 -----
 
 const caseItem = {

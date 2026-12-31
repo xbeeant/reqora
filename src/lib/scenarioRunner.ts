@@ -16,6 +16,7 @@ import {
   summarizeScenario,
 } from "./scenario.ts";
 import type { RepeatIteration } from "./scenario.ts";
+import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
 
 /**
  * Framework-free scenario orchestrator.
@@ -126,9 +127,10 @@ const STEP_BODY_LIMIT = 16_384;
 function captureStepBody(response: ResponseData | null): Pick<ScenarioStepResult, "body" | "bodyTruncated"> {
   const body = response?.body;
   if (typeof body !== "string") return {};
+  const truncated = codePointLength(body) > STEP_BODY_LIMIT;
   return {
-    body: body.slice(0, STEP_BODY_LIMIT),
-    bodyTruncated: body.length > STEP_BODY_LIMIT,
+    body: truncated ? truncateCodePoints(body, STEP_BODY_LIMIT) : body,
+    bodyTruncated: truncated,
   };
 }
 

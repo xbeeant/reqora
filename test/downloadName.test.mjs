@@ -77,3 +77,16 @@ test("illegal Windows characters are replaced and unknown binary types get .bin"
 test("empty everything still yields a usable default", () => {
   assert.equal(suggestDownloadFileName(response(), ""), "download.bin");
 });
+
+test("download file names are bounded by Unicode characters without splitting emoji", () => {
+  const name = `${"_".repeat(119)}😀`;
+  const suggested = suggestDownloadFileName(response(), name);
+  assert.equal(suggested, `${name}.bin`);
+  assert.equal(
+    Array.from(suggested).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});

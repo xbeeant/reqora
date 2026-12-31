@@ -18,6 +18,7 @@ import {
 } from "../lib/fieldMerge.ts";
 import type { SyncConflictEntry } from "../lib/cloudSync.ts";
 import type { ThreeWayConflict } from "../lib/workspaceRows.ts";
+import { truncateDisplayText } from "../lib/unicodeText.ts";
 import { useT } from "../i18n";
 import { Button, Modal } from "./ui";
 
@@ -52,11 +53,11 @@ function displayValue(t: ReturnType<typeof useT>, value: unknown): string {
   if (value === undefined || value === null) return t("modals.conflict.valueNone");
   const hash = blobHash(value);
   if (hash) return t("modals.conflict.valueBlob", { hash: hash.slice(0, 16) });
-  if (typeof value === "string") return value.length > 800 ? `${value.slice(0, 800)}…` : value;
+  if (typeof value === "string") return truncateDisplayText(value, 800);
   try {
     const text = JSON.stringify(value);
     if (text === undefined) return String(value);
-    return text.length > 800 ? `${text.slice(0, 800)}…` : text;
+    return truncateDisplayText(text, 800);
   } catch {
     return String(value);
   }

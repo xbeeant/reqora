@@ -14,6 +14,7 @@
  */
 import type { KeyValue } from "../types";
 import { variablesFrom } from "./template.ts";
+import { codePointLength } from "./unicodeText.ts";
 
 /** 与 MCP maskValue、redactSnapshot 一致的占位符。 */
 export const PRIVATE_MASK = "***";
@@ -84,9 +85,9 @@ function maskScalar(value: unknown): string {
     ? String(value)
     : "";
   if (!value || value.includes(PRIVATE_MASK)) return value;
-  return value.length <= 8
-    ? PRIVATE_MASK
-    : `${value.slice(0, 3)}${PRIVATE_MASK}${value.slice(-2)}`;
+  if (codePointLength(value) <= 8) return PRIVATE_MASK;
+  const chars = Array.from(value);
+  return `${chars.slice(0, 3).join("")}${PRIVATE_MASK}${chars.slice(-2).join("")}`;
 }
 
 /** 把自由文本里出现的私密值替换成占位符（幂等）。 */

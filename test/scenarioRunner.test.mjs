@@ -108,6 +108,20 @@ test("captureBody 按需带出响应体，超长响应体按上限截断", async
   assert.equal(big.steps[0].bodyTruncated, true);
 });
 
+test("captureBody counts Unicode characters without truncating an emoji at the limit", async () => {
+  const body = `${"a".repeat(16_383)}😀`;
+  const transport = async () => ({
+    response: response(body),
+    timeMs: 5,
+    error: null,
+    tests: [],
+    assertions: [],
+  });
+  const run = await runSteps([step()], { cases: [caseItem], transport, captureBody: true });
+  assert.equal(run.steps[0].body, body);
+  assert.equal(run.steps[0].bodyTruncated, false);
+});
+
 test("循环步骤聚合后仍保留最后一次响应体", async () => {
   let call = 0;
   const transport = async () => ({

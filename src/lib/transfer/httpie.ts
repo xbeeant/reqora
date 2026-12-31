@@ -15,6 +15,7 @@ interface HttpieField extends KeyValue {
 }
 import { emptyRequest } from "../defaults.ts";
 import { uid } from "../id.ts";
+import { truncateCodePoints } from "../unicodeText.ts";
 import type { ImportResult } from "./shared.ts";
 
 const METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE";
@@ -76,7 +77,7 @@ export function importHttpie(text: string): ImportResult {
     const tokens = tokenizeHttpie(line);
     const scheme = (tokens[0] ?? "").toLowerCase();
     if (scheme !== "http" && scheme !== "https") {
-      warnings.push(`跳过非 HTTPie 命令行：${line.slice(0, 60)}`);
+      warnings.push(`跳过非 HTTPie 命令行：${truncateCodePoints(line, 60)}`);
       continue;
     }
     const headers: KeyValue[] = [];
@@ -117,7 +118,7 @@ export function importHttpie(text: string): ImportResult {
     if (method !== "GET") index += 1;
     const host = tokens[index] ?? "";
     if (!host) {
-      warnings.push(`跳过缺少地址的 HTTPie 命令：${line.slice(0, 60)}`);
+      warnings.push(`跳过缺少地址的 HTTPie 命令：${truncateCodePoints(line, 60)}`);
       continue;
     }
     index += 1;

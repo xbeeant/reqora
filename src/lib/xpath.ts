@@ -19,6 +19,8 @@
  * hostile response cannot freeze the renderer.
  */
 
+import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
+
 export type XmlNodeType = "document" | "element" | "text" | "attribute";
 
 export interface XmlNode {
@@ -75,7 +77,10 @@ function decodeEntities(text: string): string {
     if (code[0] !== "#") return all;
     const hex = code[1] === "x" || code[1] === "X";
     const value = Number.parseInt(code.slice(hex ? 2 : 1), hex ? 16 : 10);
-    return Number.isFinite(value) && value > 0 && value <= 0x10ffff
+    return Number.isFinite(value) &&
+      value > 0 &&
+      value <= 0x10ffff &&
+      !(value >= 0xd800 && value <= 0xdfff)
       ? String.fromCodePoint(value)
       : all;
   });
@@ -224,12 +229,12 @@ export function textValue(node: XmlNode): string {
     if (joinedLength >= MAX_TEXT) return;
     if (current.type === "text" || current.type === "attribute") {
       parts.push(current.value);
-      joinedLength += current.value.length + (parts.length > 1 ? 1 : 0);
+      joinedLength += codePointLength(current.value) + (parts.length > 1 ? 1 : 0);
     }
     for (const child of current.children) visit(child);
   };
   visit(node);
-  return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT);
+  return truncateCodePoints(parts.join(" ").replace(/\s+/g, " ").trim(), MAX_TEXT);
 }
 
 /** Stable XPath for a node, numbered among same-name siblings. */
@@ -270,7 +275,7 @@ export function serializeXml(doc: XmlNode | null, maxChars = MAX_SERIALIZED): st
   const emit = (text: string): void => {
     if (length >= maxChars) return;
     parts.push(text);
-    length += text.length;
+    length += codePointLength(text);
   };
   const visit = (node: XmlNode, depth: number): void => {
     if (length >= maxChars) return;
@@ -308,7 +313,7 @@ export function serializeXml(doc: XmlNode | null, maxChars = MAX_SERIALIZED): st
     visit(child, 0);
     emit("\n");
   }
-  return parts.join("").slice(0, maxChars);
+  return truncateCodePoints(parts.join(""), maxChars);
 }
 
 // ----------------------------------------------------------- expression ----

@@ -28,6 +28,7 @@ import {
 import { emptyDoc, emptyParamMeta } from "../lib/defaults.ts";
 import { parseJsonc, prettyJsonc } from "../lib/jsonc.ts";
 import { inspectJwt } from "../lib/jwt.ts";
+import { truncateCodePoints } from "../lib/unicodeText.ts";
 import { encodeShareUrl } from "../lib/shareUrl.ts";
 import {
   defaultAuth,
@@ -788,7 +789,10 @@ export function RequestEditor() {
                             <span>{t("request.editor.jwt.nbf")}: {timeText(jwt.notBefore)}</span>
                           </div>
                           <pre className="wb-jwt-pre">
-                            {JSON.stringify({ header: jwt.header, payload: jwt.payload }, null, 2).slice(0, 4000)}
+                            {truncateCodePoints(
+                              JSON.stringify({ header: jwt.header, payload: jwt.payload }, null, 2),
+                              4000,
+                            )}
                           </pre>
                           {jwt.warnings.length > 0 && (
                             <div className="wb-auth-error">{jwt.warnings.join(" · ")}</div>

@@ -460,7 +460,7 @@ export function exportDocSiteHtml(
       }
       fetch(btn.dataset.url, init).then(function (resp) {
         return resp.text().then(function (text) {
-          out.textContent = resp.status + " " + resp.statusText + "\\n\\n" + text.slice(0, 20000);
+          out.textContent = resp.status + " " + resp.statusText + "\\n\\n" + Array.from(text).slice(0, 20000).join("");
         });
       }).catch(function (error) {
         out.textContent = "调试失败：" + error.message + "\\n（浏览器 CORS 限制：目标服务需允许跨域，或改用桌面端调试）";

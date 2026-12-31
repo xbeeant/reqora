@@ -101,6 +101,18 @@ test("match value previews are bounded and readable", () => {
   assert.ok(formatMatchValue("x".repeat(500)).endsWith("…"));
 });
 
+test("match value previews truncate by Unicode characters without splitting emoji", () => {
+  const preview = formatMatchValue(`${"a".repeat(155)}😀xxxx`);
+  assert.equal(preview, `"${"a".repeat(155)}😀…`);
+  assert.equal(
+    Array.from(preview).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});
+
 test("large result sets are capped", () => {
   const big = { items: Array.from({ length: 3000 }, (_, i) => ({ id: i })) };
   const result = queryJsonPath(big, "$.items[*].id");

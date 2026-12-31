@@ -73,6 +73,29 @@ test("YAML 反向解析往返一致，支持嵌套对象数组", () => {
   assert.ok(parsed.rows.requests.some((row) => Object.keys(row.data ?? {}).length > 3));
 });
 
+test("malformed YAML scalar previews truncate by Unicode characters", () => {
+  const files = snapshotToGitFiles(baseSnapshot());
+  const scalar = `${"a".repeat(79)}😀z`;
+  files[requestFile] = files[requestFile].replace(
+    /^(\s*)description: ""$/m,
+    `$1description: ${scalar}`,
+  );
+  assert.throws(
+    () => parseGitSyncFiles(files),
+    (error) => {
+      assert.ok(error.message.includes(`无法识别的标量：${"a".repeat(79)}😀`));
+      assert.equal(
+        Array.from(error.message).some((char) => {
+          const code = char.codePointAt(0);
+          return code >= 0xd800 && code <= 0xdfff;
+        }),
+        false,
+      );
+      return true;
+    },
+  );
+});
+
 test("同步文件不泄露私密值，合并回工作区后本机凭据仍在", () => {
   const snap = baseSnapshot();
   const files = snapshotToGitFiles(snap);

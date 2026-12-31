@@ -177,3 +177,39 @@ test("单文件 HTML 导出：公共章节进入目录、正文与错误码对�
   assert.ok(html.includes("错误码对照表"));
   assert.ok(html.includes("接口鉴权"));
 });
+
+test("单文件 HTML 的调试响应预览按 Unicode 字符截断", async () => {
+  const html = exportDocSiteHtml(seedSnapshot(), "debug", { debug: true });
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map((match) => match[1])
+    .find((source) => source.includes('querySelectorAll(".debug-btn")'));
+  assert.ok(script);
+
+  let click;
+  const output = { textContent: "" };
+  const button = {
+    dataset: { method: "GET", url: "https://api.example.test/debug", body: "" },
+    closest: () => ({ querySelector: () => output }),
+    addEventListener: (_event, listener) => {
+      click = listener;
+    },
+  };
+  const body = `${"a".repeat(19_999)}😀z`;
+  const fetch = async () => ({
+    status: 200,
+    statusText: "OK",
+    text: async () => body,
+  });
+  new Function("document", "fetch", script)({ querySelectorAll: () => [button] }, fetch);
+  click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.ok(output.textContent.endsWith("😀"));
+  assert.equal(
+    Array.from(output.textContent).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});

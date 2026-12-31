@@ -36,6 +36,7 @@ import type {
   UpdateCheckResult,
 } from "../types";
 import { t } from "../i18n/index.ts";
+import { truncateCodePoints } from "./unicodeText.ts";
 import { toWireSpec } from "./wireSpec.ts";
 import type { GitSyncActionResult, GitSyncFileSet, GitSyncStatus } from "./gitNative.ts";
 
@@ -143,7 +144,7 @@ function recordIpcError(command: string, error: ApiClientError, cause: unknown):
   // 可能带 token，只剥掉 `?k=v` 部分，不记录请求体 / 头部。三条文本都要过，
   // 否则后端把 URL 塞进错误文本时仍会把凭据写进 errors.log。
   const scrub = (value: string): string =>
-    value.replace(/[?&][^=\s/?&]+=[^\s&]*/g, "?").slice(0, 4096);
+    truncateCodePoints(value.replace(/[?&][^=\s/?&]+=[^\s&]*/g, "?"), 4096);
   const stack = cause instanceof Error && cause.stack ? scrub(cause.stack) : "";
   const entry = JSON.stringify({
     at: Date.now(),

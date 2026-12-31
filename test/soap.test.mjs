@@ -341,6 +341,12 @@ test("parseSoapFault：SOAP 1.2（Code/Value + Reason/Text + Detail）", () => {
   assert.match(f.detail || "", /<m:info xmlns:m="urn:m">/);
 });
 
+test("parseSoapFault：数字字符引用不会生成孤立代理项", () => {
+  const xml = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>x</faultcode><faultstring>&#xD800;</faultstring></soap:Fault></soap:Body></soap:Envelope>`;
+  const fault = parseSoapFault(xml);
+  assert.equal(fault?.message, "&#xD800;");
+});
+
 test("parseSoapFault：非 Fault 返回 null", () => {
   const xml = `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><AddResponse><result>3</result></AddResponse></soap:Body></soap:Envelope>`;
   assert.equal(parseSoapFault(xml), null);

@@ -20,6 +20,7 @@ import {
   schemaFromExample,
   type JsonSchemaValue,
 } from "./jsonschema.ts";
+import { truncateCodePoints } from "./unicodeText.ts";
 
 export interface SdkFile {
   fileName: string;
@@ -417,7 +418,11 @@ export function generateTsSdk(snapshot: WorkspaceSnapshot): SdkFile {
     params.push("    options: SdkOptions = {},");
 
     const docLines = [`/** ${entry.summary} — ${entry.method} ${entry.url}`];
-    if (entry.bodySample) docLines.push(` *  请求体示例：${entry.bodySample.replace(/\s+/g, " ").slice(0, 120)}`);
+    if (entry.bodySample) {
+      docLines.push(
+        ` *  请求体示例：${truncateCodePoints(entry.bodySample.replace(/\s+/g, " "), 120)}`,
+      );
+    }
     if (entry.bodyNote) docLines.push(` *  ${entry.bodyNote}`);
     docLines.push(" */");
 

@@ -169,6 +169,28 @@ test("oversized bodies and raw dumps are bounded and reported", () => {
   assert.equal(huge.body.length, HISTORY_BODY_LIMIT + 100);
 });
 
+test("history truncation counts Unicode characters without splitting emoji", () => {
+  const emoji = "😀";
+  const record = buildSingleRunRecord({
+    context,
+    kind: "api",
+    subjectId: "req-1",
+    subjectName: "emoji",
+    name: "emoji",
+    request,
+    response: {
+      ...response,
+      rawResponse: emoji.repeat(HISTORY_RAW_LIMIT + 1),
+    },
+    outcome,
+    error: null,
+    startedAt: context.at,
+    ok: true,
+  });
+  assert.equal(record.response.rawResponse, emoji.repeat(HISTORY_RAW_LIMIT));
+  assert.equal([...record.response.rawResponse].length, HISTORY_RAW_LIMIT);
+});
+
 test("scenario aggregates counts and keeps one response per step", () => {
   const stepResult = {
     stepId: "step-1", name: "下单", status: 201, ok: true, skipped: false,

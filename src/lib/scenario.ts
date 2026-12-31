@@ -15,7 +15,6 @@ import type {
 import { selectPath } from "./scripts.ts";
 import { substitute } from "./template.ts";
 import { uid } from "./id.ts";
-import { splitQuotedRow } from "./splitQuoted.ts";
 
 /**
  * Test scenarios are ordered chains of steps (a case reference or an inline
@@ -186,11 +185,82 @@ const MAX_CSV_CELL = 4096;
 /** 单个数据集行数上限（每行一轮执行）。 */
 export const MAX_DATASET_ROWS = 200;
 
-/** 双引号感知的 CSV 行拆分（支持 "" 转义引号；逗号分隔）。 */
+/** 双引号感知的 CSV 单行拆分（支持 "" 转义引号；逗号分隔）。 */
 function splitCsvLine(line: string): string[] {
-  return splitQuotedRow(line, ",").map((cell) =>
-    cell.length > MAX_CSV_CELL ? cell.slice(0, MAX_CSV_CELL) : cell,
+  const cells: string[] = [];
+  let current = "";
+  let quoted = false;
+  let fieldStart = true;
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[index + 1] === '"') {
+          current += '"';
+          index += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' && fieldStart) {
+      quoted = true;
+      fieldStart = false;
+    } else if (ch === ",") {
+      cells.push(current);
+      current = "";
+      fieldStart = true;
+    } else {
+      current += ch;
+      fieldStart = false;
+    }
+  }
+  cells.push(current);
+  return cells.map((cell) =>
+    cell.length > MAX_CSV_CELL
+      ? Array.from(cell).slice(0, MAX_CSV_CELL).join("")
+      : cell,
   );
+}
+
+/** 按 CSV 记录拆分；引号字段内的换行保留为单元格内容。 */
+function splitCsvRecords(text: string): string[] {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const records: string[] = [];
+  let current = "";
+  let quoted = false;
+  let fieldStart = true;
+  for (let index = 0; index < normalized.length; index += 1) {
+    const ch = normalized[index];
+    if (quoted) {
+      current += ch;
+      if (ch === '"') {
+        if (normalized[index + 1] === '"') {
+          current += '"';
+          index += 1;
+        } else {
+          quoted = false;
+        }
+      }
+    } else if (ch === '"' && fieldStart) {
+      quoted = true;
+      fieldStart = false;
+      current += ch;
+    } else if (ch === ",") {
+      fieldStart = true;
+      current += ch;
+    } else if (ch === "\n") {
+      if (current.trim() !== "") records.push(current);
+      current = "";
+      fieldStart = true;
+    } else {
+      fieldStart = false;
+      current += ch;
+    }
+  }
+  if (current.trim() !== "") records.push(current);
+  return records;
 }
 
 /**
@@ -202,17 +272,16 @@ export function parseCsvDataset(text: string): {
   rows: Record<string, string>[];
   error?: string;
 } {
-  const lines = text
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .filter((line, index) => line.trim() !== "" || index === 0);
-  const nonEmpty = lines.filter((line) => line.trim() !== "");
+  const nonEmpty = splitCsvRecords(text);
   if (nonEmpty.length < 2) {
     return { columns: [], rows: [], error: "数据集至少需要表头 + 1 行数据" };
   }
   const columns = splitCsvLine(nonEmpty[0]).map((cell) => cell.trim());
   if (columns.some((column) => !column)) {
     return { columns: [], rows: [], error: "表头存在空列名" };
+  }
+  if (new Set(columns).size !== columns.length) {
+    return { columns: [], rows: [], error: "表头存在重复列名" };
   }
   const rows: Record<string, string>[] = [];
   for (const line of nonEmpty.slice(1)) {
@@ -236,7 +305,7 @@ export function parseCsvDataset(text: string): {
 /** 把数据集行渲染回 CSV 文本（编辑器展示用；值含逗号/引号时加引号转义）。 */
 export function datasetToCsv(dataSet: { columns: string[]; rows: Record<string, string>[] }): string {
   const escape = (value: string) =>
-    /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+    /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
   const lines = [dataSet.columns.map(escape).join(",")];
   for (const row of dataSet.rows) {
     lines.push(dataSet.columns.map((column) => escape(row[column] ?? "")).join(","));

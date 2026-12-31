@@ -96,6 +96,45 @@ test("非对象请求体在发出前被拦下并写入调试台", async () => {
   assert.match(String(logs[0][0]), /@RequestBody 无法反序列化/);
 });
 
+test("请求体预检预览按 Unicode 字符截断，不产生孤立代理项", async () => {
+  const payload = `${"a".repeat(198)}😀z`;
+  await assert.rejects(
+    () => cloudSyncRows(1, payload),
+    (error) => {
+      const preview = `"${"a".repeat(198)}😀`;
+      assert.equal(
+        error.message,
+        t("cloud.error.bodyNotJsonObject", { body: preview }),
+      );
+      assert.equal(
+        Array.from(error.message).some((char) => {
+          const code = char.codePointAt(0);
+          return code >= 0xd800 && code <= 0xdfff;
+        }),
+        false,
+      );
+      return true;
+    },
+  );
+});
+
+test("400 调试预览按 Unicode 字符截断，不产生孤立代理项", async () => {
+  const probe = rowsWith({ text: "😀" });
+  const marker = JSON.stringify(probe).indexOf("😀");
+  const payload = rowsWith({ text: `${"a".repeat(1_499 - marker)}😀z` });
+  handler = () => badRequest("v2");
+  await assert.rejects(() => cloudSyncRows(1, payload));
+  const preview = warnings[0][1].bodyPreview;
+  assert.ok(preview.endsWith("😀"));
+  assert.equal(
+    Array.from(preview).some((char) => {
+      const code = char.codePointAt(0);
+      return code >= 0xd800 && code <= 0xdfff;
+    }),
+    false,
+  );
+});
+
 test("旧版后端 400：记录请求指纹并明确指出后端未部署新版处理器", async () => {
   handler = () => badRequest(null);
   await assert.rejects(

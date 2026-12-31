@@ -103,6 +103,10 @@ interface Bounded {
   truncated: string[];
 }
 
+function truncateChars(value: string, limit: number): string {
+  return Array.from(value).slice(0, limit).join("");
+}
+
 function limitFor(path: string, aggressive: boolean): number {
   if (aggressive) return COMPACT_LIMIT;
   if (/(^|\.)raw(Request|Response)$/.test(path)) return HISTORY_RAW_LIMIT;
@@ -115,7 +119,7 @@ function bounded(value: unknown, path: string, aggressive: boolean, depth = 0): 
   if (typeof value === "string") {
     const limit = limitFor(path, aggressive);
     if (value.length > limit) {
-      return { value: value.slice(0, limit), truncated: [`${path} · 截断至 ${limit} 字符`] };
+      return { value: truncateChars(value, limit), truncated: [`${path} · 截断至 ${limit} 字符`] };
     }
     return { value, truncated: [] };
   }
