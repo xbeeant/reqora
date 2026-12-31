@@ -78,6 +78,16 @@ test("empty everything still yields a usable default", () => {
   assert.equal(suggestDownloadFileName(response(), ""), "download.bin");
 });
 
+test("content types named after Object.prototype members are not extensions", () => {
+  assert.equal(
+    suggestDownloadFileName(
+      response({ headers: [{ name: "content-type", value: "constructor" }] }),
+      "docs",
+    ),
+    "docs.bin",
+  );
+});
+
 test("download file names are bounded by Unicode characters without splitting emoji", () => {
   const name = `${"_".repeat(119)}😀`;
   const suggested = suggestDownloadFileName(response(), name);

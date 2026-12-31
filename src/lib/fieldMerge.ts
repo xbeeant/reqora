@@ -186,7 +186,8 @@ const TEXT_LEAVES = new Set([
   "url",
 ]);
 
-const labelOf = (field: string): string => FIELD_LABELS[field] ?? field;
+const labelOf = (field: string): string =>
+  Object.prototype.hasOwnProperty.call(FIELD_LABELS, field) ? FIELD_LABELS[field] : field;
 const isTextual = (value: Maybe): boolean =>
   typeof value === "string" && (value.length > 100 || value.includes("\n") || value.includes("{"));
 

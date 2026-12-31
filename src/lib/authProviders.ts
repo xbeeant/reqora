@@ -449,7 +449,10 @@ export function authSummary(auth: any): string {
         implicit: "隐式模式",
       };
       const tokenState = auth.accessToken ? "已获取访问令牌" : "未获取访问令牌";
-      return `OAuth 2.0（${map[auth.grant] ?? "未知模式"}，${tokenState}）`;
+      const grantLabel = Object.prototype.hasOwnProperty.call(map, auth.grant)
+        ? map[auth.grant]
+        : "未知模式";
+      return `OAuth 2.0（${grantLabel}，${tokenState}）`;
     }
     case "awsSigV4":
       return `AWS SigV4 签名（区域 ${auth.region ?? ""}，服务 ${auth.service ?? ""}${auth.signQuery ? "，查询参数预签名" : ""}）`;

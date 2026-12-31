@@ -185,3 +185,19 @@ test("isXmlLike distinguishes markup from prose", () => {
   assert.equal(isXmlLike("1 < 2 and 3 > 2"), false);
   assert.equal(isXmlLike("  \n<r/>"), true);
 });
+
+test("attribute predicates do not resolve through Object.prototype", () => {
+  const small = parseXml("<root><a>x</a></root>");
+  assert.deepEqual(queryXPath(small, "//a[@constructor]").matches, []);
+  assert.deepEqual(queryXPath(small, "//a[@toString='x']").matches, []);
+});
+
+test("an attribute literally named __proto__ is preserved", () => {
+  const small = parseXml('<root><a __proto__="kept" id="1">x</a></root>');
+  assert.equal(Object.hasOwn(small.children[0].children[0].attributes, "__proto__"), true);
+  assert.deepEqual(
+    queryXPath(small, "//a[@__proto__='kept']").matches.map((item) => item.path),
+    ["/root/a"],
+  );
+  assert.ok(serializeXml(small).includes('__proto__="kept"'));
+});

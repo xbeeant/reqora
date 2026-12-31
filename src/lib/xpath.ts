@@ -20,6 +20,7 @@
  */
 
 import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
+import { setOwn } from "./ownProperties.ts";
 
 export type XmlNodeType = "document" | "element" | "text" | "attribute";
 
@@ -210,7 +211,11 @@ export function parseXml(input: string, maxNodes = MAX_NODES): XmlNode | null {
     const element = makeNode("element", nameMatch[1]);
     ATTRIBUTE_PATTERN.lastIndex = 0;
     for (const match of body.slice(nameMatch[0].length).matchAll(ATTRIBUTE_PATTERN)) {
-      element.attributes[match[1].toLowerCase()] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? "");
+      setOwn(
+        element.attributes,
+        match[1].toLowerCase(),
+        decodeEntities(match[2] ?? match[3] ?? match[4] ?? ""),
+      );
     }
     if (!add(element, stack[stack.length - 1])) break;
     if (!selfClosing && !VOID_TAGS.has(element.name.toLowerCase())) stack.push(element);
@@ -464,7 +469,9 @@ function operand(expression: string, node: XmlNode): string | null {
   if (text.startsWith("@")) {
     const key = text.slice(1).toLowerCase();
     if (node.type === "attribute") return node.name.toLowerCase() === key ? node.value : null;
-    return node.attributes[key] ?? null;
+    return Object.prototype.hasOwnProperty.call(node.attributes, key)
+      ? node.attributes[key]
+      : null;
   }
   if (/^(['"]).*\1$/.test(text)) return unquote(text);
   const child = node.children.find(

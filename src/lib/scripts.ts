@@ -86,7 +86,7 @@ export const WORKER_HELPERS_SOURCE = [
   "function __requireRequest() { if (!request) throw new Error('该阶段没有可用的请求对象'); }",
   "function __setOwn(object, key, value) { Object.defineProperty(object, String(key), { value: value, enumerable: true, configurable: true, writable: true }); }",
   "",
-  "function getVar(name) { return variables[String(name)]; }",
+  "function getVar(name) { return Object.prototype.hasOwnProperty.call(variables, String(name)) ? variables[String(name)] : undefined; }",
   "function setVar(name, value) { __setOwn(variables, name, String(value)); __mutations.push('var:' + name); return getVar(name); }",
   "function unsetVar(name) { delete variables[String(name)]; __mutations.push('var:' + name); }",
   "function getHeader(name) { __requireRequest(); var r = __row(request.headers, name); return r ? r.value : null; }",
@@ -143,7 +143,7 @@ export const WORKER_HELPERS_SOURCE = [
   "  var signature = await self.crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(String(text)));",
   "  return Array.prototype.map.call(new Uint8Array(signature), function (b) { return b.toString(16).padStart(2, '0'); }).join('');",
   "}",
-  "function header(name) { return response && response.headers ? (response.headers[String(name).toLowerCase()] ?? null) : null; }",
+  "function header(name) { var key = String(name).toLowerCase(); return response && response.headers && Object.prototype.hasOwnProperty.call(response.headers, key) ? response.headers[key] : null; }",
   "function json(path) {",
   "  var value = response ? response.body : undefined;",
   "  if (typeof value === 'string') { try { value = JSON.parse(value); } catch (e) { /* keep text */ } }",
@@ -358,7 +358,9 @@ export function evaluateAssertions(
           actual = response.status;
           break;
         case "header":
-          actual = headers[(rule.path || "").toLowerCase()];
+          actual = Object.prototype.hasOwnProperty.call(headers, (rule.path || "").toLowerCase())
+            ? headers[(rule.path || "").toLowerCase()]
+            : undefined;
           break;
         case "latency":
           actual = response.timeMs;

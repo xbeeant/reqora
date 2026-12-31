@@ -506,3 +506,9 @@ test("apiKey 以 location 为准（in 仅作旧数据兼容读取）", async () 
     "https://a/p?sig=v",
   );
 });
+
+test("authSummary renders unknown OAuth grant aliases literally", () => {
+  const summary = authSummary({ type: "oauth2", grant: "constructor" });
+  assert.ok(summary.includes("未知模式"), summary);
+  assert.ok(!summary.includes("native code"), summary);
+});

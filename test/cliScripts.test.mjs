@@ -138,6 +138,26 @@ test("script variables and response headers preserve __proto__ as ordinary value
   assert.equal(Object.getPrototypeOf(result.variables), Object.prototype);
 });
 
+test("script helpers never resolve missing names through Object.prototype", async () => {
+  const result = await runCliScript({
+    code: `
+      log(typeof getVar('constructor'), typeof getVar('toString'));
+      log(header('constructor'), header('toString'));
+      setVar('constructor', 'own-value');
+      log(getVar('constructor'));
+    `,
+    request: makeRequest(),
+    response: makeResponse(),
+    variables: { base: "b" },
+  });
+  assert.equal(result.error, null);
+  assert.deepEqual(result.logs, [
+    "undefined undefined",
+    "null null",
+    "own-value",
+  ]);
+});
+
 test("异步 helper sha256 / hmac / uuid / base64 在 CLI 可用", async () => {
   const result = await runCliScript({
     code: `

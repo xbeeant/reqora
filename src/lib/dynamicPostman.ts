@@ -359,10 +359,12 @@ function shiftedIsoDate(rng: Prng, minDays: number, maxDays: number): string {
 
 /** Resolve one Postman token. `null` when the token is not in the catalogue. */
 export function postmanValue(name: string, args: string | undefined, rng: Prng): string | null {
-  const list = PICKS[name];
+  const list = Object.prototype.hasOwnProperty.call(PICKS, name) ? PICKS[name] : undefined;
   if (list) return pick(rng, list);
 
-  const imageCategory = IMAGE_CATEGORIES[name];
+  const imageCategory = Object.prototype.hasOwnProperty.call(IMAGE_CATEGORIES, name)
+    ? IMAGE_CATEGORIES[name]
+    : undefined;
   if (imageCategory) return `https://loremflickr.com/640/480/${imageCategory}?lock=${rng.digits(5)}`;
 
   switch (name) {

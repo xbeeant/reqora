@@ -55,6 +55,14 @@ test("unknown or malformed $tokens are not dynamic", () => {
   assert.equal(dynamicValue("baseUrl"), null);
 });
 
+test("$tokens named after Object.prototype members stay unknown and never throw", () => {
+  for (const token of ["$constructor", "$toString", "$hasOwnProperty", "$valueOf"]) {
+    assert.equal(dynamicValue(token), null, token);
+    assert.equal(substitute(`{{${token}}}`, {}), `{{${token}}}`, token);
+    assert.equal(substitute(`{{${token}}}`, { [token]: "own" }), "own", token);
+  }
+});
+
 test("substitute resolves user variables, dynamic built-ins, and keeps unknowns", () => {
   const out = substitute(
     "{{baseUrl}}/log?ts={{$timestamp}}&mail={{$email}}&weird={{$nope}}&miss={{missing}}",

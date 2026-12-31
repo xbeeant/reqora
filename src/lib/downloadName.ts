@@ -90,7 +90,7 @@ function safe(name: string | null | undefined): string {
 
 function extensionFor(contentType: string): string {
   const mime = contentType.split(";", 1)[0].trim().toLowerCase();
-  if (EXT_BY_MIME[mime]) return EXT_BY_MIME[mime];
+  if (Object.prototype.hasOwnProperty.call(EXT_BY_MIME, mime)) return EXT_BY_MIME[mime];
   if (mime.startsWith("text/")) return ".txt";
   if (mime.startsWith("image/")) {
     const subtype = mime.slice(6).split("+", 1)[0];

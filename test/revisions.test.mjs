@@ -163,3 +163,11 @@ test("normalizeSnapshot：revisions 字段随快照往返", () => {
   assert.equal(snapshot.revisions.r1.length, 1);
   assert.equal(snapshot.revisions.r1[0].at, 5);
 });
+
+test("revisionDiff keeps an unknown body kind literal instead of resolving Object.prototype", () => {
+  const changes = revisionDiff(
+    draft({ body: { type: "constructor" } }),
+    draft({ body: { type: "none" } }),
+  );
+  assert.ok(changes.some((line) => line.includes("无 → constructor")), changes.join("\n"));
+});

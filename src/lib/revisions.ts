@@ -107,7 +107,7 @@ function bodyKindLabel(type: string): string {
     binary: "二进制",
     graphql: "GraphQL",
   };
-  return labels[type] ?? type;
+  return Object.prototype.hasOwnProperty.call(labels, type) ? labels[type] : type;
 }
 
 /** push 修订：与最新快照指纹一致时跳过；新在前并截断到上限。 */
