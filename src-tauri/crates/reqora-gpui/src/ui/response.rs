@@ -230,7 +230,14 @@ fn body_toolbar(cx: &Cx<'_>, text: &str, file: &str) -> Div {
 fn find_count(cx: &Cx<'_>, text: &str) -> Div {
     let p = palette(cx.mode);
     let query = cx.snap.find_query.trim();
-    let count = if query.is_empty() { 0 } else { text.to_lowercase().matches(&query.to_lowercase()).count() };
+    let count = if query.is_empty() {
+        0
+    } else {
+        highlight_segments(text, &query.to_lowercase())
+            .into_iter()
+            .filter(|(_, matched)| *matched)
+            .count()
+    };
     div().child(label(format!("{count} 处匹配"), 9.5, if count > 0 { p.brand[6] } else { p.ink_faint }))
 }
 
@@ -317,20 +324,20 @@ fn highlighted_lines(text: &str, query: &str, p: &Palette, offset: usize) -> Div
 /// matched byte range in the original text. Lowercasing can change byte length
 /// for non-ASCII input, so offsets are mapped back to original characters.
 fn find_ci_match(text: &str, start: usize, query_lower: &str) -> Option<(usize, usize)> {
-    let tail = text.get(start..)?;
-    if !tail.to_lowercase().starts_with(query_lower) {
+    if query_lower.is_empty() {
         return None;
     }
-    let mut lower_bytes = 0usize;
+    let tail = text.get(start..)?;
+    let mut lowered = String::new();
     let mut end = start;
     for ch in tail.chars() {
-        if lower_bytes >= query_lower.len() {
-            break;
-        }
         end += ch.len_utf8();
-        lower_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        lowered.extend(ch.to_lowercase());
+        if lowered.len() >= query_lower.len() {
+            return (lowered == query_lower).then_some((start, end));
+        }
     }
-    (text.get(start..end)?.to_lowercase() == query_lower).then_some((start, end))
+    None
 }
 
 /// Split `text` into alternating (original slice, is_match) segments without
@@ -342,7 +349,17 @@ fn highlight_segments(text: &str, query_lower: &str) -> Vec<(String, bool)> {
     let mut segments = Vec::new();
     let mut cursor = 0usize;
     while cursor < text.len() {
-        let Some((start, end)) = find_ci_match(text, cursor, query_lower) else {
+        let mut scan = cursor;
+        let found = loop {
+            if scan >= text.len() {
+                break None;
+            }
+            if let Some(range) = find_ci_match(text, scan, query_lower) {
+                break Some(range);
+            }
+            scan += text[scan..].chars().next().map(char::len_utf8).unwrap_or(1);
+        };
+        let Some((start, end)) = found else {
             break;
         };
         if start > cursor {
@@ -830,6 +847,34 @@ mod tests {
         assert_eq!(
             highlight_segments("İstanbul", "i\u{307}"),
             vec![("İ".to_string(), true), ("stanbul".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn search_highlight_finds_later_and_repeated_matches() {
+        assert_eq!(
+            highlight_segments("prefix Target and target suffix", "target"),
+            vec![
+                ("prefix ".to_string(), false),
+                ("Target".to_string(), true),
+                (" and ".to_string(), false),
+                ("target".to_string(), true),
+                (" suffix".to_string(), false),
+            ]
+        );
+        assert_eq!(
+            highlight_segments("中文🙂关键字🙂关键字", "关键字"),
+            vec![
+                ("中文🙂".to_string(), false),
+                ("关键字".to_string(), true),
+                ("🙂".to_string(), false),
+                ("关键字".to_string(), true),
+            ]
+        );
+        assert_eq!(
+            highlight_segments("no match: İstanbul", "i"),
+            vec![("no match: İstanbul".to_string(), false)],
+            "an expansion that cannot be represented by a partial original char must stay unhighlighted"
         );
     }
 }
