@@ -95,16 +95,39 @@ test("runLoadPlan aggregates status, latency and redacted errors", async () => {
   assert.ok(evidence.notes.some((note) => note.includes("不保存响应体")));
 });
 
-test("emitK6Script uses the redacted plan without embedding credentials", () => {
+test("emitK6Script reproduces plan concurrency, ramp, think time and status threshold", () => {
   const { plan } = buildLoadPlan(snapshot, { collection: "Smoke" }, {
-    iterations: 6,
-    concurrency: 2,
+    iterations: 7,
+    concurrency: 3,
+    rampUpMs: 1500,
+    thinkMs: 250,
+    failOnStatus: 500,
   });
   const script = emitK6Script(plan);
   assert.match(script, /reqora\.load\.v1/);
-  assert.match(script, /"vus": 2/);
-  assert.match(script, /"iterations": 6/);
   assert.ok(!script.includes("supersecret123"));
+
+  const optionsMatch = script.match(/export const options = ([\s\S]*?);\n/);
+  assert.ok(optionsMatch, "generated script must export k6 options");
+  const options = JSON.parse(optionsMatch[1]);
+  assert.deepEqual(options.scenarios, {
+    worker_1: { executor: "per-vu-iterations", vus: 1, iterations: 3, startTime: "0ms" },
+    worker_2: { executor: "per-vu-iterations", vus: 1, iterations: 2, startTime: "500ms" },
+    worker_3: { executor: "per-vu-iterations", vus: 1, iterations: 2, startTime: "1000ms" },
+  });
+  const total = Object.values(options.scenarios).reduce(
+    (sum, scenario) => sum + scenario.iterations,
+    0,
+  );
+  assert.equal(total, 7);
+  assert.match(script, /import \{ check, sleep \} from 'k6';/);
+  assert.match(script, /const THINK_MS = 250;/);
+  assert.match(script, /const FAIL_ON_STATUS = 500;/);
+  assert.match(
+    script,
+    /check\(res, \{ \[`status < \$\{FAIL_ON_STATUS\}`\]: \(r\) => r\.status < FAIL_ON_STATUS \}\);/,
+  );
+  assert.match(script, /if \(THINK_MS > 0\) sleep\(THINK_MS \/ 1000\);/);
 });
 
 test("emitK6Script keeps iterations as total requests across all targets", () => {
