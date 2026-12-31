@@ -34,10 +34,16 @@ pub(crate) fn parse_address(address: &str) -> Result<Target, String> {
     if trimmed.is_empty() {
         return Err("地址不能为空".into());
     }
-    let (rest, use_tls) = if let Some(rest) = trimmed.strip_prefix("https://") {
-        (rest, true)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        (rest, false)
+    let (rest, use_tls) = if trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        (&trimmed[8..], true)
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        (&trimmed[7..], false)
     } else {
         (trimmed, false)
     };
@@ -121,7 +127,9 @@ mod tests {
     fn parse_address_variants_from_shared_net() {
         assert_eq!(parse_address("127.0.0.1:50051").unwrap(), ("127.0.0.1".into(), 50051, false));
         assert_eq!(parse_address("http://localhost:8080").unwrap(), ("localhost".into(), 8080, false));
+        assert_eq!(parse_address("HTTP://localhost:8080").unwrap(), ("localhost".into(), 8080, false));
         assert_eq!(parse_address("https://api.example.com").unwrap(), ("api.example.com".into(), 443, true));
+        assert_eq!(parse_address("HTTPS://api.example.com").unwrap(), ("api.example.com".into(), 443, true));
         assert_eq!(parse_address("[::1]:9090").unwrap(), ("[::1]".into(), 9090, false));
         assert_eq!(parse_address("[::1]").unwrap(), ("[::1]".into(), 80, false));
         assert_eq!(parse_address("https://[::1]").unwrap(), ("[::1]".into(), 443, true));
