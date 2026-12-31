@@ -31,6 +31,7 @@ const {
   setLayout,
   setMcpExpose,
   setSideView,
+  setSyncModeFor,
 } = await import("../src/lib/appConfig.ts");
 
 const STORAGE_KEY = "reqora.appConfig.v1";
@@ -224,6 +225,44 @@ test("configuration writers persist only to the unified document", async () => {
   assert.equal(data.has("reqora.layout"), false);
   assert.equal(data.has("reqora.mcp.expose.client"), false);
   assert.equal(JSON.parse(data.get(STORAGE_KEY)).sideView, "scenarios");
+});
+
+test("concurrent configuration sections serialize without lost updates", async () => {
+  load({ version: 1 });
+  await Promise.all([
+    setDocSiteBase("https://docs.example.test"),
+    setSideView("history"),
+    setLayout("split"),
+    setMcpExpose({ client: "vscode", allowWrite: true }),
+    setSyncModeFor("p1", { mode: "git", gitDir: "/tmp/repo" }),
+  ]);
+
+  const saved = JSON.parse(data.get(STORAGE_KEY));
+  assert.equal(saved.docSiteBase, "https://docs.example.test");
+  assert.equal(saved.sideView, "history");
+  assert.equal(saved.layout, "split");
+  assert.deepEqual(saved.mcpExpose, { client: "vscode", allowWrite: true });
+  assert.deepEqual(saved.syncModes.p1, { mode: "git", gitDir: "/tmp/repo" });
+});
+
+test("migration never rolls unified values back to stale legacy keys", async () => {
+  load({
+    version: 1,
+    docSiteBase: "https://new.example.test",
+    sideView: "history",
+    layout: "split",
+    mcpExpose: { client: "cursor" },
+  });
+  data.set("reqora.docSiteBase", "https://old.example.test");
+  data.set("reqora.sideView", "apis");
+  data.set("reqora.layout", "stacked");
+  data.set("reqora.mcp.expose.client", "vscode");
+  __testResetAppConfig();
+
+  assert.equal(await getDocSiteBase(), "https://new.example.test");
+  assert.equal(await getSideView(), "history");
+  assert.equal(await getLayout(), "split");
+  assert.equal((await getMcpExpose()).client, "cursor");
 });
 
 test("a storage that throws during startup falls back without blocking app boot", async () => {
