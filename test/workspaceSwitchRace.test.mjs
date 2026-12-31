@@ -937,3 +937,175 @@ test("rapid project switches are serialised so the last click wins", async () =>
   assert.equal(state.projectsState.activeProjectId, "project-c");
   assert.equal(state.snapshot.collections[0].items[0].id, "req-c");
 });
+
+test("initialize reads the revision before the snapshot so the baseline cannot hide an external write", async () => {
+  const { createCoreSlice } = await import("../src/store/workspace/slices/core.ts");
+  const snapshot = snapshotWithRequest("req-a");
+  const revGate = deferred();
+  const order = [];
+  const runtime = {
+    workspaceEpoch: 0,
+    workspaceAbort: new AbortController(),
+    initializationStarted: false,
+  };
+  let state;
+  const set = (patch) => {
+    state =
+      typeof patch === "function"
+        ? { ...state, ...patch(state) }
+        : { ...state, ...patch };
+  };
+  const get = () => state;
+  const core = createCoreSlice({
+    set,
+    get,
+    runtime,
+    hydrateCloud: () => {},
+    flushBeforeSwitch: async () => {},
+    clearPending: () => {},
+  });
+  state = {
+    ...core,
+    runtime,
+    loadTrace: [],
+    snapshot,
+    draft: emptyRequest(),
+    tabs: [],
+    activeTab: null,
+    workspaceRev: null,
+    workspaceConflict: null,
+    projectsState: { activeProjectId: "p", projects: [] },
+    refreshSyncMode: async () => {},
+  };
+
+  invokeHandler = (command) => {
+    if (command === "load_workspace_rev") {
+      order.push("rev");
+      return revGate.promise;
+    }
+    if (command === "load_workspace") {
+      order.push("snapshot");
+      return Promise.resolve(snapshot);
+    }
+    if (command === "runtime_info") {
+      return Promise.resolve({ platform: "macos", version: "test" });
+    }
+    if (command === "list_projects") {
+      return Promise.resolve({ activeProjectId: "p", projects: [] });
+    }
+    return Promise.resolve(null);
+  };
+
+  const pending = core.initialize();
+  await flush();
+  // The snapshot read must not even be requested until the baseline is known.
+  assert.deepEqual(order, ["rev"]);
+
+  revGate.resolve({ rev: 5, writer: "desktop", updatedAt: 1 });
+  await pending;
+
+  assert.deepEqual(order, ["rev", "snapshot"]);
+  assert.equal(state.workspaceRev, 5);
+  assert.equal(state.snapshot.collections[0].items[0].id, "req-a");
+  assert.equal(state.isLoading, false);
+});
+
+test("external-change fallback reload reads the revision before the snapshot", async () => {
+  const { createContext } = await import("../src/store/workspace/context.ts");
+  const { checkExternalChanges } = await import("../src/store/workspace/externalChanges.ts");
+  const initial = snapshotWithRequest("req-old");
+  const refreshed = snapshotWithRequest("req-new");
+  let state = {
+    snapshot: initial,
+    workspaceRev: 5,
+    workspaceConflict: null,
+    saveError: null,
+    isLoading: false,
+    projectsState: { activeProjectId: "p", projects: [] },
+  };
+  const set = (patch) => {
+    state = { ...state, ...patch };
+  };
+  const get = () => state;
+  createContext(set, get);
+
+  let revCalls = 0;
+  const order = [];
+  invokeHandler = (command) => {
+    if (command === "load_workspace_rev") {
+      revCalls += 1;
+      order.push(`rev${revCalls}`);
+      if (revCalls === 1) {
+        return Promise.resolve({ rev: 6, writer: "cli", updatedAt: 2 });
+      }
+      return Promise.resolve({ rev: 7, writer: "cli", updatedAt: 3 });
+    }
+    if (command === "load_workspace_delta") {
+      return Promise.reject(new Error("delta unavailable"));
+    }
+    if (command === "load_workspace") {
+      order.push("snapshot");
+      return Promise.resolve(refreshed);
+    }
+    return Promise.resolve(null);
+  };
+
+  await checkExternalChanges("test");
+
+  // The old implementation requested the snapshot and revision together, so
+  // the revision could come back newer than the snapshot it guarded.
+  assert.deepEqual(order, ["rev1", "rev2", "snapshot"]);
+  assert.equal(state.workspaceRev, 7);
+  assert.equal(state.snapshot.collections[0].items[0].id, "req-new");
+});
+
+test("flushBeforeSwitch uses the optimistic lock and skips unneeded full writes", async () => {
+  const { createContext } = await import("../src/store/workspace/context.ts");
+  const snapshot = snapshotWithRequest("req-a");
+  let state = {
+    snapshot,
+    workspaceRev: 5,
+    workspaceConflict: null,
+    saveError: null,
+    isLoading: false,
+  };
+  const set = (patch) => {
+    state = { ...state, ...patch };
+  };
+  const get = () => state;
+  const ctx = createContext(set, get);
+
+  const saves = [];
+  invokeHandler = (command, args) => {
+    if (command === "save_workspace") {
+      saves.push(args);
+      return Promise.resolve({ rev: 6, writer: "desktop", updatedAt: 1 });
+    }
+    return Promise.resolve(null);
+  };
+
+  // Nothing queued: switching must not issue an unchecked full overwrite.
+  await ctx.flushBeforeSwitch();
+  assert.equal(saves.length, 0);
+
+  ctx.persistFull();
+  clearTimeout(ctx.runtime.persistTimer);
+  ctx.runtime.persistTimer = undefined;
+  ctx.runtime.pendingFullSave = true;
+
+  await ctx.flushBeforeSwitch();
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].expectedRev, 5);
+  assert.equal(state.workspaceRev, 6);
+  assert.equal(ctx.runtime.pendingFullSave, false);
+
+  // A CAS conflict leaves the external write intact and still drops the old
+  // project's queue so it cannot leak into the project being switched to.
+  ctx.runtime.pendingFullSave = true;
+  invokeHandler = (command) => {
+    if (command === "save_workspace") return Promise.reject(new Error("WORKSPACE_CONFLICT"));
+    return Promise.resolve(null);
+  };
+  await assert.doesNotReject(() => ctx.flushBeforeSwitch());
+  assert.equal(ctx.runtime.pendingFullSave, false);
+});

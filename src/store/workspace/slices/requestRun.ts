@@ -332,7 +332,11 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
         // normalizeSnapshot 补齐 scriptLibrary / dbConnections / mcpServers
         // 等字段，否则选择器的 `?? []` 每次渲染返回新数组会触发无限重渲染。
         const seeded = normalizeSnapshot(seedSnapshot());
-        await api.saveWorkspace(seeded);
+        const saved = await api.saveWorkspace(seeded);
+        // 种子整份覆盖也推进了磁盘版本号：乐观锁基线必须跟上，否则下一次
+        // 自动保存会拿旧 rev 误报冲突，外部变更监视也会一直失灵。
+        const savedRev =
+          typeof saved?.rev === "number" ? saved.rev : (get().workspaceRev ?? null);
         // 磁盘已被重置 + 种子整份覆盖，旧队列作废。
         clearPending();
         const firstCollection = seeded.collections[0];
@@ -348,6 +352,8 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
           sendError: null,
           loadError: null,
           saveError: null,
+          workspaceRev: savedRev,
+          workspaceConflict: null,
           isLoading: false,
         });
       } catch (error) {
@@ -363,10 +369,14 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
         runtime.persistTimer = undefined;
       }
       try {
-        await api.saveWorkspace(get().snapshot);
+        const saved = await api.saveWorkspace(get().snapshot);
         // 手动重试走整份保存，已覆盖全部 pending。
         clearPending();
-        set({ saveError: null });
+        set({
+          saveError: null,
+          workspaceRev:
+            typeof saved?.rev === "number" ? saved.rev : (get().workspaceRev ?? null),
+        });
       } catch (error) {
         set({ saveError: t("store.save.failed", { message: messageOf(error) }) });
       }

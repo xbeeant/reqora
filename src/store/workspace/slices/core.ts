@@ -163,11 +163,22 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       if (!isCurrent()) return;
       hydrateCloud();
       markStage("read");
-      const [snapshotResult, runtimeResult, projectsResult, revResult] = await Promise.allSettled([
+      // Read the revision BEFORE the snapshot so the optimistic-lock baseline
+      // can never be newer than the snapshot it guards. Reading them
+      // concurrently (or revision last) can pair an old snapshot with a newer
+      // baseline and silently hide an external MCP / CLI write.
+      let baselineRev: number | null = null;
+      try {
+        const rev = await api.loadWorkspaceRev();
+        baselineRev = typeof rev?.rev === "number" ? rev.rev : null;
+      } catch {
+        baselineRev = null;
+      }
+      if (!isCurrent()) return;
+      const [snapshotResult, runtimeResult, projectsResult] = await Promise.allSettled([
         api.loadWorkspace(),
         api.runtimeInfo(),
         api.listProjects(),
-        api.loadWorkspaceRev(),
       ]);
       // A newer reinitialize() superseded this load while it was in flight.
       // Never let the older project's snapshot win over the newer one.
@@ -179,7 +190,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       // revision as the optimistic-lock baseline for every later auto-save.
       set({
         projectsState,
-        workspaceRev: revResult.status === "fulfilled" ? (revResult.value?.rev ?? null) : null,
+        workspaceRev: baselineRev,
         workspaceConflict: null,
       });
       // 同步通道是「本机配置 × 本地项目」，项目切换后重新投影，纯本地读取。
@@ -215,8 +226,9 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         // 表现为数据目录为空时启动白屏。
         snapshot = normalizeSnapshot(seedSnapshot());
         try {
-          await api.saveWorkspace(snapshot);
+          const saved = await api.saveWorkspace(snapshot);
           if (!isCurrent()) return;
+          if (typeof saved?.rev === "number") set({ workspaceRev: saved.rev });
         } catch {
           if (!isCurrent()) return;
           // First-run seeding is best effort; the user can still work in memory.

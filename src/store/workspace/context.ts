@@ -368,10 +368,21 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
       clearTimeout(runtime.persistTimer);
       runtime.persistTimer = undefined;
     }
-    try {
-      await api.saveWorkspace(get().snapshot);
-    } catch {
-      // Best effort: switching must still leave the app usable.
+    if (hasQueuedEdits() && !get().workspaceConflict) {
+      const originEpoch = runtime.workspaceEpoch;
+      try {
+        // Use the same optimistic lock as auto-save: an unchecked full write
+        // here could silently overwrite an MCP / CLI change the WebView has
+        // not seen yet. A rejected save leaves the external data intact.
+        const rev = await api.saveWorkspace(get().snapshot, {
+          expectedRev: get().workspaceRev,
+        });
+        if (runtime.workspaceEpoch === originEpoch && typeof rev?.rev === "number") {
+          set({ workspaceRev: rev.rev });
+        }
+      } catch {
+        // Best effort: switching must still leave the app usable.
+      }
     }
     // 整份保存已覆盖全部 pending；即使失败也不能把旧项目的队列带进新项目。
     clearPending();
@@ -441,12 +452,22 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
         // 命令不存在（旧版二进制）或读取失败：静默回退整份重载。
       }
       if (merged) return;
-      const [snapshotResult, revResult] = await Promise.allSettled([
-        api.loadWorkspace(),
-        api.loadWorkspaceRev(),
-      ]);
+      // Read the revision BEFORE the snapshot so the baseline is never newer
+      // than the snapshot it guards (see initialize()).
+      let reloadRev = disk.rev;
+      try {
+        const latest = await api.loadWorkspaceRev();
+        if (typeof latest?.rev === "number") reloadRev = latest.rev;
+      } catch {
+        // Keep the revision from the check that triggered this reload.
+      }
       if (runtime.workspaceEpoch !== originEpoch) return;
-      if (snapshotResult.status !== "fulfilled") return;
+      const snapshotResult = await api.loadWorkspace().then(
+        (value) => ({ ok: true as const, value }),
+        () => ({ ok: false as const }),
+      );
+      if (runtime.workspaceEpoch !== originEpoch) return;
+      if (!snapshotResult.ok) return;
       // 读取期间用户可能又开始编辑；此时放弃这次自动刷新。
       if (hasPendingEdits()) return;
       clearPending();
@@ -454,7 +475,7 @@ export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
         // 刻意不动 tabs / activeTab / draft：后台刷新绝不能吞掉编辑器里的
         // 未保存内容。用例、场景、侧栏等列表视图都直接读 snapshot，会立刻更新。
         snapshot: normalizeSnapshot(snapshotResult.value),
-        workspaceRev: revResult.status === "fulfilled" ? revResult.value.rev : disk.rev,
+        workspaceRev: reloadRev,
         workspaceConflict: null,
         saveError: null,
       });

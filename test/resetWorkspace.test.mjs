@@ -13,7 +13,7 @@ globalThis.window = {
     invoke: async (cmd, args) => {
       commands.push({ cmd, args });
       if (cmd === "reset_workspace") return null;
-      if (cmd === "save_workspace") return null;
+      if (cmd === "save_workspace") return { rev: 2, writer: "desktop", updatedAt: 1 };
       throw new Error(`unexpected command: ${cmd}`);
     },
   },
@@ -46,6 +46,8 @@ function makeHarness() {
     activeTab: null,
     tabs: [],
     isLoading: false,
+    workspaceRev: 1,
+    workspaceConflict: "stale conflict",
   };
   return { slice, state: () => state };
 }
@@ -73,6 +75,22 @@ test("resetWorkspace 写入 store 的快照字段与 emptySnapshot 完全对齐�
   assert.ok(snapshot.collections.length > 0, "重置后应有示例集合");
   assert.ok(state().draft?.id, "重置后 draft 应指向首个请求");
   assert.equal(state().activeTab?.kind, "request");
+  assert.equal(state().workspaceRev, 2, "重置后的种子保存必须推进乐观锁基线");
+  assert.equal(state().workspaceConflict, null);
+});
+
+test("retrySave advances the optimistic-lock baseline from the save response", async () => {
+  const { slice, state } = makeHarness();
+  state().workspaceRev = 3;
+  state().saveError = "auto-save failed";
+  commands.length = 0;
+
+  await slice.retrySave();
+
+  assert.equal(state().saveError, null);
+  assert.equal(state().workspaceRev, 2);
+  const save = commands.find((item) => item.cmd === "save_workspace");
+  assert.ok(save, "retrySave should perform a full save");
 });
 
 // test("resetWorkspace 落盘的也是归一化后的快照", async () => {
