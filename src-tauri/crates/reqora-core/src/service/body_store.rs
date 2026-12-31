@@ -319,13 +319,15 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_store() -> (BodyStore, PathBuf) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "reqora-bodystore-{}-{nanos}",
-            std::process::id()
+            "reqora-bodystore-{}-{nanos}-{seq}",
+            std::process::id(),
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let store = BodyStore::new(&dir.join("response-bodies.db")).unwrap();
@@ -444,13 +446,15 @@ mod tests {
 
     #[test]
     fn new_waits_for_a_concurrent_sqlite_writer() {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "reqora-bodystore-open-race-{}-{nanos}",
-            std::process::id()
+            "reqora-bodystore-open-race-{}-{nanos}-{seq}",
+            std::process::id(),
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("response-bodies.db");
