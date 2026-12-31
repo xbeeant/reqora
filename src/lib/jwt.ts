@@ -51,7 +51,7 @@ function decodeSegment(segment: string): string {
 function numberClaim(value: unknown): number | null {
   if (typeof value !== "number" && typeof value !== "string") return null;
   const raw = typeof value === "string" ? Number(value) : value;
-  if (!Number.isFinite(raw) || raw <= 0) return null;
+  if (!Number.isFinite(raw) || raw < 0) return null;
   // JWT numeric dates are seconds since epoch; tolerate already-ms values.
   return raw < 1e12 ? raw * 1000 : raw;
 }

@@ -32,6 +32,17 @@ test("flags expired and not-yet-valid tokens with clock skew", () => {
   assert.equal(inspectJwt(makeToken({ nbf: seconds + 300 }), now).status, "notYetValid");
 });
 
+test("numeric zero time claims are kept and treated as 1970, not missing", () => {
+  const now = 1_800_000_000_000;
+  const result = inspectJwt(makeToken({ exp: 0 }), now);
+  assert.equal(result.ok, true);
+  assert.equal(result.expiresAt, 0);
+  assert.equal(result.status, "expired");
+  const issued = inspectJwt(makeToken({ iat: 0 }), now);
+  assert.equal(issued.issuedAt, 0);
+  assert.equal(issued.status, "unknown");
+});
+
 test("reports template and malformed inputs without throwing", () => {
   assert.equal(inspectJwt("{{token}}").reason, "template");
   assert.equal(inspectJwt("").reason, "empty");

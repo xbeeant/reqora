@@ -53,7 +53,10 @@ export function diffEnvDrift(environment: Environment): DriftRow[] {
       rows.push({ key, status: "only-initial", initialValue: before.value, currentValue: null, secret: before.secret });
       continue;
     }
-    const changed = before.value !== after.value || before.enabled !== after.enabled;
+    const changed =
+      before.value !== after.value ||
+      before.enabled !== after.enabled ||
+      before.secret !== after.secret;
     if (changed) {
       rows.push({ key, status: "changed", initialValue: before.value, currentValue: after.value, secret: before.secret || after.secret });
     }

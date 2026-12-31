@@ -33,6 +33,20 @@ test("detects changed values and privacy", () => {
   assert.equal(token.secret, true);
 });
 
+test("toggling only the private flag still counts as drift", () => {
+  const env = {
+    id: "e",
+    name: "local",
+    initialVariables: [row("token", "same", true, false)],
+    variables: [row("token", "same", true, true)],
+  };
+  const drift = diffEnvDrift(env);
+  assert.equal(drift.length, 1);
+  assert.equal(drift[0].key, "token");
+  assert.equal(drift[0].status, "changed");
+  assert.equal(drift[0].secret, true);
+});
+
 test("detects keys only on one side", () => {
   const env = {
     id: "e",
