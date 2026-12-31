@@ -93,6 +93,7 @@ function resolvePointer(ref: string, root: JsonSchemaValue): JsonSchemaValue | n
   for (const rawSegment of ref.slice(2).split("/")) {
     const segment = rawSegment.replace(/~1/g, "/").replace(/~0/g, "~");
     if (node === null || typeof node !== "object") return null;
+    if (!Object.prototype.hasOwnProperty.call(node, segment)) return null;
     node = (node as Record<string, unknown>)[segment];
   }
   return node !== null && typeof node === "object" && !Array.isArray(node)

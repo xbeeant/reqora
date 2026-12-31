@@ -195,3 +195,13 @@ test("schemaFieldRows：字段表派生", () => {
     ],
   );
 });
+
+test("local $ref pointers never resolve through Object.prototype", () => {
+  const findings = validateJsonSchema(
+    { anything: 1 },
+    { type: "object", properties: { anything: { $ref: "#/__proto__" } } },
+  );
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].level, "warning");
+  assert.match(findings[0].message, /无法解析/);
+});
