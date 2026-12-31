@@ -17,6 +17,7 @@
  */
 
 import { redactFreeText } from "./redact.ts";
+import { setOwn } from "./ownProperties.ts";
 import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
 import {
   generateFromSchema,
@@ -374,7 +375,7 @@ export function canonicalJson(value: unknown): unknown {
     const result: Record<string, unknown> = {};
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
       const child = (value as Record<string, unknown>)[key];
-      if (child !== undefined) result[key] = canonicalJson(child);
+      if (child !== undefined) setOwn(result, key, canonicalJson(child));
     }
     return result;
   }

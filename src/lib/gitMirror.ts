@@ -32,6 +32,7 @@
  */
 
 import type { WorkspaceSnapshot } from "../types.ts";
+import { setOwn } from "./ownProperties.ts";
 import { redactFreeText, redactSnapshot, SENSITIVE_NAME } from "./redact.ts";
 import { snapshotToRows } from "./workspaceRows.ts";
 import type { WorkspaceRowsPayload } from "./workspaceRows.ts";
@@ -247,8 +248,8 @@ function canonicalize(value: unknown, syncMeta = false): unknown {
     }
     stableSortedKeys(keys);
     for (const key of keys) {
-      out[key] = canonicalize(value[key], syncMeta);
-      if (syncMeta && isSecret && key === "value") out[key] = "";
+      setOwn(out, key, canonicalize(value[key], syncMeta));
+      if (syncMeta && isSecret && key === "value") setOwn(out, key, "");
     }
     return out;
   }

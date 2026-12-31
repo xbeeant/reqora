@@ -35,6 +35,7 @@ import type {
   WorkspaceTombstone,
 } from "../types.ts";
 import { restoreRedacted } from "./redact.ts";
+import { setOwn } from "./ownProperties.ts";
 
 /** 行内 JSON payload 的通用形状。 */
 type RowData = Record<string, unknown>;
@@ -212,7 +213,7 @@ const rowOf = (updatedAt: unknown): number =>
 const omit = <T extends object>(item: T, keys: readonly string[]): RowData => {
   const result: RowData = {};
   for (const [key, value] of Object.entries(item as RowData)) {
-    if (!keys.includes(key)) result[key] = value;
+    if (!keys.includes(key)) setOwn(result, key, value);
   }
   return result;
 };

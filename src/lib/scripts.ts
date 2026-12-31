@@ -84,9 +84,10 @@ export const WORKER_HELPERS_SOURCE = [
   "  else list.push({ id: 'script-' + Math.random().toString(36).slice(2), key: String(key), value: String(value), enabled: true });",
   "}",
   "function __requireRequest() { if (!request) throw new Error('该阶段没有可用的请求对象'); }",
+  "function __setOwn(object, key, value) { Object.defineProperty(object, String(key), { value: value, enumerable: true, configurable: true, writable: true }); }",
   "",
   "function getVar(name) { return variables[String(name)]; }",
-  "function setVar(name, value) { variables[String(name)] = String(value); __mutations.push('var:' + name); return variables[String(name)]; }",
+  "function setVar(name, value) { __setOwn(variables, name, String(value)); __mutations.push('var:' + name); return getVar(name); }",
   "function unsetVar(name) { delete variables[String(name)]; __mutations.push('var:' + name); }",
   "function getHeader(name) { __requireRequest(); var r = __row(request.headers, name); return r ? r.value : null; }",
   "function setHeader(name, value) { __requireRequest(); request.headers = request.headers || []; __setRow(request.headers, name, value); __mutations.push('header:' + name); }",
@@ -150,6 +151,7 @@ export const WORKER_HELPERS_SOURCE = [
   "  var parts = String(path).replace(/^\\$\\.?/, '').replace(/\\[(\\d+)\\]/g, '.$1').split('.').filter(Boolean);",
   "  for (var i = 0; i < parts.length; i++) {",
   "    if (value === null || value === undefined) return undefined;",
+  "    if (Object.getOwnPropertyDescriptor(Object(value), parts[i]) === undefined) return undefined;",
   "    value = value[parts[i]];",
   "  }",
   "  return value;",
@@ -166,7 +168,7 @@ export const RESPONSE_VIEW_SOURCE = [
   "function __responseView(raw) {",
   "  if (!raw) return null;",
   "  var headers = {};",
-  "  for (var i = 0; i < (raw.headers || []).length; i++) headers[String(raw.headers[i].name).toLowerCase()] = raw.headers[i].value;",
+  "  for (var i = 0; i < (raw.headers || []).length; i++) Object.defineProperty(headers, String(raw.headers[i].name).toLowerCase(), { value: raw.headers[i].value, enumerable: true, configurable: true, writable: true });",
   "  var parsed = raw.body;",
   "  if (raw.bodyKind === 'json') { try { parsed = JSON.parse(raw.body); } catch (e) { parsed = raw.body; } }",
   "  return {",
@@ -292,6 +294,7 @@ export function selectPath(root: unknown, path: string): unknown {
     .filter(Boolean);
   for (const part of parts) {
     if (value === null || value === undefined) return undefined;
+    if (Object.getOwnPropertyDescriptor(Object(value), part) === undefined) return undefined;
     value = (value as Record<string, unknown>)[part];
   }
   return value;

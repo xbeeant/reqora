@@ -38,6 +38,34 @@ test("schemaFromExample：推断嵌套结构并标记必填", () => {
   assert.deepEqual([...schema.required].sort(), ["active", "id", "name", "score", "tags"]);
 });
 
+test("schema inference and sample generation preserve __proto__ as data", () => {
+  const example = JSON.parse('{"__proto__":{"value":"kept"},"normal":1}');
+  const schema = schemaFromExample(example);
+  assert.equal(Object.hasOwn(schema.properties, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(schema.properties), Object.prototype);
+  const protoProperties = Reflect.get(schema.properties, "__proto__").properties;
+  assert.equal(Object.hasOwn(protoProperties, "value"), true);
+
+  const sample = generateFromSchema(schema);
+  assert.equal(Object.hasOwn(sample, "__proto__"), true);
+  assert.equal(Reflect.get(sample, "__proto__").value, "string");
+  assert.equal(Object.getPrototypeOf(sample), Object.prototype);
+});
+
+test("schema validation only counts own properties for required and additionalProperties", () => {
+  const required = validateJsonSchema(
+    {},
+    { type: "object", required: ["__proto__"] },
+  );
+  assert.ok(required.some((finding) => finding.message.includes("缺少必填字段 __proto__")));
+
+  const extra = validateJsonSchema(
+    JSON.parse('{"__proto__":1}'),
+    { type: "object", properties: {}, additionalProperties: false },
+  );
+  assert.ok(extra.some((finding) => finding.message.includes("多余字段 __proto__")));
+});
+
 test("validateJsonSchema：类型不匹配报 error", () => {
   const schema = { type: "object", properties: { id: { type: "integer" } }, required: ["id"] };
   const findings = validateJsonSchema({ id: "not-a-number" }, schema);

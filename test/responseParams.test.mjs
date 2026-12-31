@@ -308,3 +308,44 @@ test("responseParamTables：按位置分组并遮蔽敏感响应头示例", () =
   assert.equal(tables[1].rows.find((row) => row.name === "Authorization").example, "<请自行填写>");
   assert.deepEqual(responseParamTables(undefined), []);
 });
+
+test("response param conversions preserve __proto__ body fields and headers", () => {
+  const params = [
+    {
+      id: "p1",
+      name: "__proto__",
+      location: "body",
+      type: "string",
+      required: true,
+      example: "kept",
+      description: "",
+    },
+    {
+      id: "p2",
+      name: "__proto__",
+      location: "header",
+      type: "string",
+      required: false,
+      example: "header-value",
+      description: "",
+    },
+  ];
+  const schema = responseParamsToSchema(params);
+  assert.equal(Object.hasOwn(schema.properties, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(schema.properties), Object.prototype);
+  const headers = responseParamsToHeaders(params);
+  assert.equal(Object.hasOwn(headers, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(headers), Object.prototype);
+});
+
+test("resolveResponsePath only reads own JSON properties", () => {
+  assert.deepEqual(resolveResponsePath({}, "__proto__"), {
+    found: false,
+    value: undefined,
+  });
+  const value = JSON.parse('{"__proto__":"kept"}');
+  assert.deepEqual(resolveResponsePath(value, "__proto__"), {
+    found: true,
+    value: "kept",
+  });
+});

@@ -6,6 +6,8 @@
  * All parsing is bounded so a pasted blob cannot freeze the editor.
  */
 
+import { setOwn } from "./ownProperties.ts";
+
 export type JwtStatus = "valid" | "expired" | "notYetValid" | "unknown" | "invalid";
 export type JwtReason =
   | "empty"
@@ -58,7 +60,7 @@ function limitedRecord(value: unknown): Record<string, unknown> | null {
   if (!isRecord(value)) return null;
   const entries = Object.entries(value);
   const out: Record<string, unknown> = {};
-  for (const [key, child] of entries.slice(0, MAX_CLAIMS)) out[key] = child;
+  for (const [key, child] of entries.slice(0, MAX_CLAIMS)) setOwn(out, key, child);
   return out;
 }
 

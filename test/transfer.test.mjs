@@ -16,6 +16,7 @@ import {
   previewImport,
 } from "../src/lib/transfer.ts";
 import { parseMinimalYaml } from "../src/lib/transfer/yaml.ts";
+import { normalizeImportedStrings } from "../src/lib/transfer/shared.ts";
 
 function snapshot(collections, environments = []) {
   return {
@@ -291,6 +292,26 @@ paths:
   assert.deepEqual(JSON.parse(submit.body.content), { a: 1, b: [true, null, "x"] });
 });
 
+test("OpenAPI schema import preserves properties named __proto__", () => {
+  const document = {
+    openapi: "3.0.3",
+    info: { title: "Proto", version: "1" },
+    paths: {},
+    components: {
+      schemas: JSON.parse(
+        '{"__proto__":{"type":"object","properties":{"__proto__":{"type":"string"}}}}',
+      ),
+    },
+  };
+  const result = importOpenApi(JSON.stringify(document));
+  const model = result.dataModels.find((item) => item.name === "__proto__");
+  assert.ok(model);
+  const schema = JSON.parse(model.schemaText);
+  assert.equal(Object.hasOwn(schema.properties, "__proto__"), true);
+  assert.equal(Reflect.get(schema.properties, "__proto__").type, "string");
+  assert.equal(Object.getPrototypeOf(schema.properties), Object.prototype);
+});
+
 test("YAML 块标量保留 Markdown 标题、空行、Tab 与后续映射", () => {
   const parsed = parseMinimalYaml(
     "description: |\n  # Heading\n\n  second\tline\nnext: 1\n",
@@ -337,6 +358,27 @@ test("YAML 折叠块保留段落换行，流式字符串转义和尾逗号正确
       map: { a: 1, "quoted: key": "value" },
     },
   );
+});
+
+test("YAML mapping and flow parsing preserve __proto__ without changing the prototype", () => {
+  const block = parseMinimalYaml("__proto__:\n  polluted: true\nnormal: ok\n");
+  assert.equal(Object.hasOwn(block, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(block), Object.prototype);
+  assert.equal(Object.hasOwn(Reflect.get(block, "__proto__"), "polluted"), true);
+  assert.equal(({}).polluted, undefined);
+
+  const flow = parseMinimalYaml("__proto__: {polluted: true}\n");
+  assert.equal(Object.hasOwn(flow, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(flow), Object.prototype);
+  assert.equal(Reflect.get(flow, "__proto__").polluted, true);
+
+  const normalized = normalizeImportedStrings(
+    JSON.parse('{"__proto__":{"name":"::name"},"normal":"::id"}'),
+  );
+  assert.equal(Object.hasOwn(normalized, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(normalized), Object.prototype);
+  assert.deepEqual(Reflect.get(normalized, "__proto__"), { name: "{{name}}" });
+  assert.equal(normalized.normal, "{{id}}");
 });
 
 test("importOpenApi 对解析不了的输入抛出带说明的错误", () => {

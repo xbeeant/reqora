@@ -6,6 +6,8 @@
  * 独立成模块供 OpenAPI / Insomnia / 测试资产导入器共用，无 transfer/ 内依赖。
  */
 
+import { setOwn } from "../ownProperties.ts";
+
 interface YLine {
   line: number; // 原始行号（1 起）
   indent: number;
@@ -138,10 +140,10 @@ function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string
     if (valueRaw === "") {
       if (i < items.length && items[i].indent > indent) {
         const [v, ni] = parseYamlBlock(items, i, items[i].indent);
-        out[key] = v;
+        setOwn(out, key, v);
         i = ni;
       } else {
-        out[key] = null;
+        setOwn(out, key, null);
       }
     } else if (/^[|>][+-]?(?:\s+#.*)?$/.test(valueRaw)) {
       // 块标量：收集后续所有更深缩进的行
@@ -169,13 +171,21 @@ function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string
           }
           else folded += ` ${part}`;
         }
-        out[key] = valueRaw.startsWith(">-") ? folded.replace(/\n+$/, "") : folded;
+        setOwn(
+          out,
+          key,
+          valueRaw.startsWith(">-") ? folded.replace(/\n+$/, "") : folded,
+        );
       } else {
         const literal = parts.join("\n");
-        out[key] = valueRaw.startsWith("|-") ? literal.replace(/\n+$/, "") : literal;
+        setOwn(
+          out,
+          key,
+          valueRaw.startsWith("|-") ? literal.replace(/\n+$/, "") : literal,
+        );
       }
     } else {
-      out[key] = parseYamlScalar(valueRaw);
+      setOwn(out, key, parseYamlScalar(valueRaw));
     }
   }
   return [out, i];
@@ -322,7 +332,7 @@ function parseYamlFlow(input: string): unknown {
         skipWs();
         if (input[i] !== ":") throw fail();
         i++;
-        obj[key] = parseValue();
+        setOwn(obj, key, parseValue());
         skipWs();
         if (input[i] === ",") {
           i++;

@@ -7,6 +7,7 @@ import {
   buildMcpSnippets,
   pickSnippet,
 } from "../lib/mcpExpose.ts";
+import { peekMcpExpose, setMcpExpose } from "../lib/appConfig.ts";
 import { Badge, Button, TabButton, inputClass } from "./ui";
 
 /**
@@ -16,56 +17,37 @@ import { Badge, Button, TabButton, inputClass } from "./ui";
  * 片段由 `lib/mcpExpose.ts` 生成，参数顺序与 `bin/mcp.mjs` 的解析保持一致。
  */
 
-const KEYS = {
-  command: "reqora.mcp.expose.command",
-  args: "reqora.mcp.expose.args",
-  allowWrite: "reqora.mcp.expose.write",
-  revealSecrets: "reqora.mcp.expose.secrets",
-  environment: "reqora.mcp.expose.env",
-  client: "reqora.mcp.expose.client",
-} as const;
-
 const DEFAULT_ARGS = "";
-
-function readStored(key: string, fallback: string): string {
-  try {
-    return window.localStorage.getItem(key) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStored(key: string, value: string) {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // 隐私模式 / 配额满：忽略即可，配置本身仍可用，只是不被记住。
-  }
-}
 
 export function McpExposePanel() {
   const t = useT();
   const projectsState = useWorkspace((state) => state.projectsState);
 
-  const [command, setCommand] = useState(() => readStored(KEYS.command, "node"));
-  const [argsText, setArgsText] = useState(() => readStored(KEYS.args, DEFAULT_ARGS));
-  const [allowWrite, setAllowWrite] = useState(() => readStored(KEYS.allowWrite, "0") === "1");
+  const [command, setCommand] = useState(() => peekMcpExpose().command ?? "node");
+  const [argsText, setArgsText] = useState(() => peekMcpExpose().args ?? DEFAULT_ARGS);
+  const [allowWrite, setAllowWrite] = useState(() => peekMcpExpose().allowWrite === true);
   const [revealSecrets, setRevealSecrets] = useState(
-    () => readStored(KEYS.revealSecrets, "0") === "1",
+    () => peekMcpExpose().revealSecrets === true,
   );
-  const [environment, setEnvironment] = useState(() => readStored(KEYS.environment, ""));
+  const [environment, setEnvironment] = useState(
+    () => peekMcpExpose().environment ?? "",
+  );
   const [clientId, setClientId] = useState<string>(() =>
-    readStored(KEYS.client, "claudeDesktop"),
+    peekMcpExpose().client ?? "claudeDesktop",
   );
   const [copied, setCopied] = useState<"ok" | "fail" | null>(null);
   const copyTimer = useRef<number | null>(null);
 
-  useEffect(() => writeStored(KEYS.command, command), [command]);
-  useEffect(() => writeStored(KEYS.args, argsText), [argsText]);
-  useEffect(() => writeStored(KEYS.allowWrite, allowWrite ? "1" : "0"), [allowWrite]);
-  useEffect(() => writeStored(KEYS.revealSecrets, revealSecrets ? "1" : "0"), [revealSecrets]);
-  useEffect(() => writeStored(KEYS.environment, environment), [environment]);
-  useEffect(() => writeStored(KEYS.client, clientId), [clientId]);
+  useEffect(() => {
+    void setMcpExpose({
+      command,
+      args: argsText,
+      allowWrite,
+      revealSecrets,
+      environment,
+      client: clientId,
+    });
+  }, [command, argsText, allowWrite, revealSecrets, environment, clientId]);
   useEffect(
     () => () => {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);

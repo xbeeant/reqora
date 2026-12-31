@@ -73,6 +73,33 @@ test("YAML 反向解析往返一致，支持嵌套对象数组", () => {
   assert.ok(parsed.rows.requests.some((row) => Object.keys(row.data ?? {}).length > 3));
 });
 
+test("Git sync YAML preserves __proto__ inside row data across render and parse", () => {
+  const rows = {
+    folders: [],
+    requests: [
+      {
+        id: "req-proto",
+        name: "Proto",
+        method: "GET",
+        url: "https://example.test",
+        data: JSON.parse('{"__proto__":{"kept":true}}'),
+      },
+    ],
+    environments: [],
+    cases: [],
+    scenarios: [],
+    suites: [],
+    artifacts: [],
+  };
+  const files = renderGitSyncFilesFromRows(rows);
+  const parsed = parseGitSyncFiles(files);
+  const row = parsed.rows.requests.find((item) => item.id === "req-proto");
+  assert.ok(row);
+  assert.equal(Object.hasOwn(row.data, "__proto__"), true);
+  assert.equal(Reflect.get(row.data, "__proto__").kept, true);
+  assert.equal(Object.getPrototypeOf(row.data), Object.prototype);
+});
+
 test("malformed YAML scalar previews truncate by Unicode characters", () => {
   const files = snapshotToGitFiles(baseSnapshot());
   const scalar = `${"a".repeat(79)}😀z`;

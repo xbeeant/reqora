@@ -25,8 +25,7 @@ import { useT } from "./i18n";
 import { useWorkspace, startExternalChangeWatch, stopExternalChangeWatch, checkExternalChanges } from "./store/workspace";
 import { runtimeLabel } from "./lib/runtimeLabel.ts";
 import { globalShortcutFor } from "./lib/globalShortcuts.ts";
-
-const VIEW_KEY = "reqora.sideView";
+import { peekSideView, setSideView } from "./lib/appConfig.ts";
 
 /** Ordered phases of workspace initialization, mirrored by `markStage` in
  * src/store/workspace/slices/core.ts. Shown in the loading overlay so a hang
@@ -43,6 +42,17 @@ const VIEW_LABELS: Record<SideView, string> = {
   docs: "core.view.docs",
   history: "core.view.history",
 };
+
+function storedSideView(): SideView {
+  const stored = peekSideView();
+  return stored === "cases" ||
+    stored === "scenarios" ||
+    stored === "models" ||
+    stored === "docs" ||
+    stored === "history"
+    ? stored
+    : "apis";
+}
 
 export default function App() {
   const initialize = useWorkspace((state) => state.initialize);
@@ -98,16 +108,7 @@ export default function App() {
         : "cloud";
   const activeStepIndex = LOAD_STEPS.indexOf(activeStep);
 
-  const [view, setView] = useState<SideView>(() => {
-    const stored = localStorage.getItem(VIEW_KEY);
-    return stored === "cases" ||
-      stored === "scenarios" ||
-      stored === "models" ||
-      stored === "docs" ||
-      stored === "history"
-      ? stored
-      : "apis";
-  });
+  const [view, setView] = useState<SideView>(storedSideView);
 
   useEffect(() => {
     void initialize();
@@ -148,7 +149,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem(VIEW_KEY, view);
+    void setSideView(view);
   }, [view]);
 
   useEffect(() => {

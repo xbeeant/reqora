@@ -8,6 +8,7 @@
  * warnings instead of silently changing the request.
  */
 import type { HttpMethod, KeyValue, RequestDraft } from "../../types.ts";
+import { setOwn } from "../ownProperties.ts";
 
 interface HttpieField extends KeyValue {
   /** `field:=value` carries a raw JSON value instead of a string. */
@@ -165,14 +166,14 @@ export function importHttpie(text: string): ImportResult {
         const json: Record<string, unknown> = {};
         for (const field of fields) {
           if (!field.raw) {
-            json[field.key] = field.value;
+            setOwn(json, field.key, field.value);
             continue;
           }
           try {
-            json[field.key] = JSON.parse(field.value);
+            setOwn(json, field.key, JSON.parse(field.value));
           } catch {
             warnings.push(`原始字段 ${field.key} 的值不是合法 JSON，已按字符串保留。`);
-            json[field.key] = field.value;
+            setOwn(json, field.key, field.value);
           }
         }
         body = { type: "json", content: JSON.stringify(json, null, 2) };

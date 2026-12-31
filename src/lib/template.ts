@@ -1,5 +1,6 @@
 import type { KeyValue } from "../types";
 import { dynamicValue } from "./dynamic.ts";
+import { setOwn } from "./ownProperties.ts";
 
 const PATTERN = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
@@ -11,7 +12,7 @@ export function variablesFrom(items: KeyValue[]): Record<string, string> {
   const map: Record<string, string> = {};
   for (const item of items) {
     const key = item.key.trim();
-    if (item.enabled && key) map[key] = item.value;
+    if (item.enabled && key) setOwn(map, key, item.value);
   }
   return map;
 }

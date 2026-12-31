@@ -1,5 +1,6 @@
 import type { KeyValue } from "../types.ts";
 import { uid } from "./id.ts";
+import { setOwn } from "./ownProperties.ts";
 import { splitQuotedRow } from "./splitQuoted.ts";
 
 /**
@@ -310,7 +311,7 @@ export function serializeBulkRows(rows: BulkRow[], format: BulkFormat): string {
   if (format === "json") {
     const object: Record<string, string> = {};
     for (const item of rows) {
-      if (item.key.trim()) object[item.key.trim()] = item.value;
+      if (item.key.trim()) setOwn(object, item.key.trim(), item.value);
     }
     return JSON.stringify(object, null, 2);
   }
@@ -387,7 +388,7 @@ export function applyBulkEdit(options: BulkApplyOptions): BulkApplyResult {
     const duplicate = built.find((item) => item.key.trim().toLowerCase() === lowerKey);
     if (duplicate) {
       duplicate.value = entry.value;
-      if (description) descriptions[duplicate.id] = description;
+      if (description) setOwn(descriptions, duplicate.id, description);
       continue;
     }
 
@@ -405,7 +406,7 @@ export function applyBulkEdit(options: BulkApplyOptions): BulkApplyResult {
       item = { id: uid(), key, value: entry.value, enabled: true };
     }
     built.push(item);
-    if (description) descriptions[item.id] = description;
+    if (description) setOwn(descriptions, item.id, description);
   }
 
   const items =

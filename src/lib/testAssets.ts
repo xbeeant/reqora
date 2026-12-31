@@ -9,6 +9,7 @@
  * 时间戳 / 运行历史 / 本机凭据值一律不带出（可 diff、可离线阅读）。
  */
 import { buildMockRules } from "./mock.ts";
+import { setOwn } from "./ownProperties.ts";
 import { isPrivateVariable } from "./privateValues.ts";
 import { SENSITIVE_NAME } from "./redact.ts";
 import type {
@@ -41,7 +42,7 @@ function isRecord(value: unknown): value is Json {
 export function omitUndefined(record: Json): Json {
   const out: Json = {};
   for (const [key, value] of Object.entries(record)) {
-    if (value !== undefined) out[key] = value;
+    if (value !== undefined) setOwn(out, key, value);
   }
   return out;
 }

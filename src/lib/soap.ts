@@ -12,6 +12,8 @@
  * （type / interface / 类型注解 / 类型断言），不使用 enum、namespace、参数属性等。
  */
 
+import { setOwn } from "./ownProperties.ts";
+
 /* -------------------------------------------------------------------------- */
 /* 公共类型                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -876,7 +878,7 @@ export function wsdlOperationsToRequests(
       headers["Content-Type"] = action.value; // 1.2 的 action 拼进 Content-Type
     } else {
       headers["Content-Type"] = soapContentType(op.version);
-      headers[action.key] = action.value;
+      setOwn(headers, action.key, action.value);
     }
     return {
       name: op.name,

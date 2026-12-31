@@ -117,6 +117,27 @@ test("前置脚本可改 URL / Header / Query / Body / 变量", async () => {
   assert.ok(result.mutations.includes("var:token"));
 });
 
+test("script variables and response headers preserve __proto__ as ordinary values", async () => {
+  const response = {
+    ...makeResponse(),
+    headers: [{ name: "__proto__", value: "header-value" }],
+  };
+  const result = await runCliScript({
+    code: `
+      setVar('__proto__', 'kept');
+      log(header('__proto__'));
+      log(json('$.constructor'));
+    `,
+    request: makeRequest(),
+    response,
+  });
+  assert.equal(result.error, null);
+  assert.deepEqual(result.logs, ["header-value", "undefined"]);
+  assert.equal(Object.hasOwn(result.variables, "__proto__"), true);
+  assert.equal(Reflect.get(result.variables, "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(result.variables), Object.prototype);
+});
+
 test("异步 helper sha256 / hmac / uuid / base64 在 CLI 可用", async () => {
   const result = await runCliScript({
     code: `

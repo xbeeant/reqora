@@ -16,6 +16,7 @@ import {
   summarizeScenario,
 } from "./scenario.ts";
 import type { RepeatIteration } from "./scenario.ts";
+import { assignOwn, setOwn } from "./ownProperties.ts";
 import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
 
 /**
@@ -268,7 +269,10 @@ function mergeScriptVariables(
 ) {
   if (!active) return;
   for (const [key, value] of Object.entries(active)) {
-    if (baseVariables[key] !== value) scenarioVars[key] = value;
+    const hasBase = Object.getOwnPropertyDescriptor(baseVariables, key) !== undefined;
+    if (!hasBase || baseVariables[key] !== value) {
+      setOwn(scenarioVars, key, value);
+    }
   }
 }
 
@@ -369,8 +373,8 @@ export async function runSteps(
       );
       const result = outcome.result;
       mergeScriptVariables(scenarioVars, baseVariables, outcome.scriptVariables);
-      Object.assign(scenarioVars, result.extracted);
-      Object.assign(aggregated.extracted, result.extracted);
+      assignOwn(scenarioVars, result.extracted);
+      assignOwn(aggregated.extracted, result.extracted);
       // Fold per-iteration evidence detail into the aggregated row; ids carry
       // the iteration label so repeated steps stay individually attributable.
       if (result.assertions?.length) {
@@ -439,7 +443,7 @@ export async function runScenario(
     const label = rounds.length > 1 ? `第 ${index + 1}/${rounds.length} 轮` : "";
     const round = await runSteps(scenario.steps, options, row);
     roundResults.push(round);
-    Object.assign(allVariables, round.variables);
+    assignOwn(allVariables, round.variables);
     const toNote = (options.roundLabelTarget ?? "name") === "note";
     for (const step of round.steps) {
       if (!label) {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const data = new Map();
@@ -13,10 +14,28 @@ globalThis.localStorage = {
   setItem: (key, value) => data.set(key, String(value)),
 };
 
-const { __testResetAppConfig, getCollab, getMcpExpose, getSyncModes, peekSyncMode } =
-  await import("../src/lib/appConfig.ts");
+const {
+  __testResetAppConfig,
+  getCollab,
+  getDocSiteBase,
+  getLayout,
+  getMcpExpose,
+  getSideView,
+  getSyncModes,
+  peekDocSiteBase,
+  peekLayout,
+  peekMcpExpose,
+  peekSideView,
+  peekSyncMode,
+  setDocSiteBase,
+  setLayout,
+  setMcpExpose,
+  setSideView,
+} = await import("../src/lib/appConfig.ts");
 
 const STORAGE_KEY = "reqora.appConfig.v1";
+const source = (relative) =>
+  readFileSync(new URL(relative, import.meta.url), "utf8");
 
 function load(raw) {
   data.clear();
@@ -131,4 +150,108 @@ test("sanitized maps preserve dangerous JSON keys as ordinary data", async () =>
     gitDir: "/tmp/two",
   });
   assert.equal(Object.getPrototypeOf(modes), Object.prototype);
+});
+
+test("legacy UI and MCP preferences migrate into the unified document", async () => {
+  load({ version: 1 });
+  data.set("reqora.docSiteBase", "https://docs.example.test/?theme=dark");
+  data.set("reqora.sideView", "history");
+  data.set("reqora.layout", "stacked");
+  data.set("reqora.mcp.expose.command", "bun");
+  data.set("reqora.mcp.expose.args", "run mcp");
+  data.set("reqora.mcp.expose.write", "1");
+  data.set("reqora.mcp.expose.secrets", "1");
+  data.set("reqora.mcp.expose.env", "staging");
+  data.set("reqora.mcp.expose.client", "vscode");
+  __testResetAppConfig();
+
+  assert.equal(await getDocSiteBase(), "https://docs.example.test/?theme=dark");
+  assert.equal(await getSideView(), "history");
+  assert.equal(await getLayout(), "stacked");
+  assert.deepEqual(await getMcpExpose(), {
+    command: "bun",
+    args: "run mcp",
+    allowWrite: true,
+    revealSecrets: true,
+    environment: "staging",
+    client: "vscode",
+  });
+  assert.equal(peekDocSiteBase(), "https://docs.example.test/?theme=dark");
+  assert.equal(peekSideView(), "history");
+  assert.equal(peekLayout(), "stacked");
+  assert.equal(peekMcpExpose().client, "vscode");
+
+  for (const key of [
+    "reqora.docSiteBase",
+    "reqora.sideView",
+    "reqora.layout",
+    "reqora.mcp.expose.command",
+    "reqora.mcp.expose.args",
+    "reqora.mcp.expose.write",
+    "reqora.mcp.expose.secrets",
+    "reqora.mcp.expose.env",
+    "reqora.mcp.expose.client",
+  ]) {
+    assert.equal(data.has(key), false, `${key} should be removed after migration`);
+  }
+  const saved = JSON.parse(data.get(STORAGE_KEY));
+  assert.equal(saved.sideView, "history");
+  assert.equal(saved.layout, "stacked");
+  assert.equal(saved.docSiteBase, "https://docs.example.test/?theme=dark");
+  assert.equal(saved.mcpExpose.client, "vscode");
+});
+
+test("configuration writers persist only to the unified document", async () => {
+  load({ version: 1 });
+  await setDocSiteBase("https://docs.example.test");
+  await setSideView("scenarios");
+  await setLayout("stacked");
+  await setMcpExpose({
+    command: "bun",
+    args: "run mcp",
+    allowWrite: true,
+    revealSecrets: false,
+    environment: "",
+    client: "cursor",
+  });
+
+  assert.equal(peekDocSiteBase(), "https://docs.example.test");
+  assert.equal(peekSideView(), "scenarios");
+  assert.equal(peekLayout(), "stacked");
+  assert.equal(peekMcpExpose().client, "cursor");
+  assert.equal(data.has("reqora.docSiteBase"), false);
+  assert.equal(data.has("reqora.sideView"), false);
+  assert.equal(data.has("reqora.layout"), false);
+  assert.equal(data.has("reqora.mcp.expose.client"), false);
+  assert.equal(JSON.parse(data.get(STORAGE_KEY)).sideView, "scenarios");
+});
+
+test("a storage that throws during startup falls back without blocking app boot", async () => {
+  const originalGetItem = globalThis.localStorage.getItem;
+  globalThis.localStorage.getItem = () => {
+    throw new Error("storage denied");
+  };
+  try {
+    data.clear();
+    __testResetAppConfig();
+    assert.equal(await getSideView(), null);
+    assert.equal(peekLayout(), null);
+    assert.deepEqual(await getMcpExpose(), {});
+  } finally {
+    globalThis.localStorage.getItem = originalGetItem;
+  }
+});
+
+test("UI configuration consumers use the unified document instead of legacy keys", () => {
+  assert.doesNotMatch(source("../src/App.tsx"), /reqora\.sideView/);
+  assert.doesNotMatch(source("../src/components/RequestDetail.tsx"), /reqora\.layout/);
+  assert.doesNotMatch(source("../src/components/DocShareModal.tsx"), /reqora\.docSiteBase/);
+  assert.doesNotMatch(
+    source("../src/components/McpExposePanel.tsx"),
+    /reqora\.mcp\.expose\./,
+  );
+  assert.match(
+    source("../src/store/workspace/slices/core.ts"),
+    /await ensureAppConfigLoaded\(\)/,
+  );
 });

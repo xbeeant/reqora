@@ -19,6 +19,7 @@
  */
 
 import type { WorkspaceSnapshot } from "../types.ts";
+import { setOwn } from "./ownProperties.ts";
 import {
   GIT_MIRROR_DOMAINS,
   GIT_MIRROR_MANIFEST_FILE,
@@ -232,13 +233,13 @@ function parseYamlMap(lines: YLine[], i: number, indent: number): [Record<string
     if (rest === "") {
       if (i < lines.length && lines[i].indent > indent) {
         const [value, next] = parseYamlNode(lines, i, lines[i].indent);
-        out[key] = value;
+        setOwn(out, key, value);
         i = next;
       } else {
-        out[key] = null;
+        setOwn(out, key, null);
       }
     } else {
-      out[key] = yamlScalar(rest);
+      setOwn(out, key, yamlScalar(rest));
     }
   }
   return [out, i];

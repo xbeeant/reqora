@@ -265,6 +265,18 @@ test("mock generation prefers a saved example, else synthesises from the definit
   assert.equal(generated.page, "1", "query params join the mock");
 });
 
+test("mock generation keeps a __proto__ query parameter as an ordinary field", () => {
+  const base = request();
+  base.query = [
+    { id: "q1", key: "__proto__", value: "kept", enabled: true },
+    { id: "q2", key: "normal", value: "ok", enabled: true },
+  ];
+  const generated = JSON.parse(generateMockBody(base, { ...base.doc, responses: [] }));
+  assert.equal(Object.hasOwn(generated, "__proto__"), true);
+  assert.equal(Reflect.get(generated, "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(generated), Object.prototype);
+});
+
 test("normalizeRequest keeps doc fields across a persist round-trip", () => {
   const raw = request();
   const round = JSON.parse(JSON.stringify(raw));

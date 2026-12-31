@@ -295,3 +295,18 @@ test("restoreRedacted 不会覆盖远端协作者的编辑", () => {
   assert.equal(restored.request.url, "https://remote.example.com/login");
   assert.equal(restored.request.auth.token, "remote-token");
 });
+
+test("redaction and restoration preserve __proto__ as an ordinary data key", () => {
+  const input = JSON.parse(
+    '{"__proto__":{"token":"local-secret"},"normal":"plain"}',
+  );
+  const redacted = redactSnapshot(input);
+  assert.equal(Object.hasOwn(redacted, "__proto__"), true);
+  assert.equal(Reflect.get(redacted, "__proto__").token, "");
+  assert.equal(Object.getPrototypeOf(redacted), Object.prototype);
+
+  const restored = restoreRedacted(redacted, input);
+  assert.equal(Object.hasOwn(restored, "__proto__"), true);
+  assert.equal(Reflect.get(restored, "__proto__").token, "local-secret");
+  assert.equal(Object.getPrototypeOf(restored), Object.prototype);
+});

@@ -6,6 +6,7 @@ import type {
   ResponseExample,
 } from "../types";
 import { emptyParamMeta } from "./docDefaults.ts";
+import { setOwn } from "./ownProperties.ts";
 import { formatResponseExampleBody } from "./responseExamples.ts";
 
 /**
@@ -291,16 +292,18 @@ function buildFromFields(request: RequestDraft): unknown {
     for (let index = 0; index < parts.length; index += 1) {
       const part = parts[index];
       if (index === parts.length - 1) {
-        cursor[part] = mockValue(field);
+        setOwn(cursor, part, mockValue(field));
       } else {
-        if (typeof cursor[part] !== "object" || cursor[part] === null) cursor[part] = {};
+        if (typeof cursor[part] !== "object" || cursor[part] === null) {
+          setOwn(cursor, part, {});
+        }
         cursor = cursor[part] as Record<string, unknown>;
       }
     }
   }
   for (const row of request.query) {
     if (!row.enabled || !row.key.trim()) continue;
-    root[row.key] = mockValue({ path: row.key, type: "string", value: row.value });
+    setOwn(root, row.key, mockValue({ path: row.key, type: "string", value: row.value }));
   }
   return root;
 }

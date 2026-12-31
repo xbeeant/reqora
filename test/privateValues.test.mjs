@@ -259,3 +259,11 @@ test("PRIVATE_MASK 与脱敏链路使用同一个占位符", () => {
   assert.equal(PRIVATE_MASK, "***");
   assert.match(enforcePrivate({ private: true, value: PASSWORD }, privateContext(makeSnapshot())).value, /\*\*\*/u);
 });
+
+test("private-value enforcement preserves an own __proto__ field", () => {
+  const input = JSON.parse('{"__proto__":{"password":"s3cr3t-pass"},"normal":"ok"}');
+  const output = enforcePrivate(input, privateContext(makeSnapshot()));
+  assert.equal(Object.hasOwn(output, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(output), Object.prototype);
+  assert.equal(Reflect.get(output, "__proto__").password, "s3c***ss");
+});

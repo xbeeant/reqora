@@ -13,6 +13,7 @@
  * 优先级高于 `--reveal-secrets` 之类的全局开关：即使开启全局明文，私密值也不放行。
  */
 import type { KeyValue } from "../types";
+import { setOwn } from "./ownProperties.ts";
 import { variablesFrom } from "./template.ts";
 import { codePointLength } from "./unicodeText.ts";
 
@@ -117,10 +118,13 @@ export function enforcePrivate(value: unknown, ctx: PrivateContext): unknown {
       const protectedField =
         (rowPrivate && (key === "value" || key === "expected")) ||
         ctx.keys.has(key.trim());
-      out[key] =
+      setOwn(
+        out,
+        key,
         protectedField && typeof child === "string"
           ? maskScalar(child)
-          : enforcePrivate(child, ctx);
+          : enforcePrivate(child, ctx),
+      );
     }
     return out;
   }

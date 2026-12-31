@@ -36,7 +36,9 @@ if (docToken) {
     });
 } else {
   void import("./App")
-    .then(({ default: App }) => {
+    .then(async ({ default: App }) => {
+      const { ensureLoaded } = await import("./lib/appConfig.ts");
+      await ensureLoaded();
       root.render(
         <React.StrictMode>
           <ErrorBoundary>

@@ -1,6 +1,7 @@
 import type { WorkspaceSnapshot } from "../types";
 import { requestBodyFieldTreeRows, responseParamTreeRows, TREE_INDENT } from "./responseParamTree.ts";
 import { substitute } from "./template.ts";
+import { setOwn } from "./ownProperties.ts";
 import {
   buildDocSitePayload,
   folderGroups,
@@ -362,7 +363,9 @@ function resolveVariables(value: unknown, variables: Record<string, string>): un
   if (Array.isArray(value)) return value.map((item) => resolveVariables(item, variables));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value)) out[key] = resolveVariables(child, variables);
+    for (const [key, child] of Object.entries(value)) {
+      setOwn(out, key, resolveVariables(child, variables));
+    }
     return out;
   }
   return value;

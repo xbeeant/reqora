@@ -15,6 +15,7 @@ import type {
 import { uid } from "../id.ts";
 import { emptyDoc } from "../docDefaults.ts";
 import { DYNAMIC_VARIABLES } from "../dynamic.ts";
+import { setOwn } from "../ownProperties.ts";
 import type { TestAssetsDocument } from "../testAssets.ts";
 
 /** 统一的导入结果：集合/环境均不带 id（由调用方生成），warnings 为中文提示。 */
@@ -179,7 +180,7 @@ export function normalizeImportedStrings<T>(value: T): T {
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = normalizeImportedStrings(child);
+      setOwn(out, key, normalizeImportedStrings(child));
     }
     return out as unknown as T;
   }

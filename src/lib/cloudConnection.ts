@@ -23,6 +23,8 @@
  * consistent in those environments.
  */
 
+import { setOwn } from "./ownProperties.ts";
+
 import type { CloudUser } from "./cloud.ts";
 import { isSealed, openLocalSecret, sealLocalSecret } from "./localVault.ts";
 
@@ -137,11 +139,11 @@ function sanitize(raw: string): CloudConnectionState {
   if (parsed.projects && typeof parsed.projects === "object") {
     for (const [key, value] of Object.entries(parsed.projects)) {
       if (value && typeof value.id === "number" && Number.isFinite(value.id) && value.id > 0) {
-        projects[key] = {
+        setOwn(projects, key, {
           id: value.id,
           name: typeof value.name === "string" ? value.name : "",
           slug: typeof value.slug === "string" ? value.slug : "",
-        };
+        });
       }
     }
   }

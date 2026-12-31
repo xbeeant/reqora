@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   EVIDENCE_SCHEMA_ID,
   buildEvidence,
+  canonicalJson,
   diffableBytes,
   diffEvidence,
   explainFailure,
@@ -25,6 +26,15 @@ import {
 
 const ENGINE = { transport: "node-fetch", declared_by: "explicit", note: "test" };
 const SUBJECT = { kind: "scenario", id: "sc-1", name: "下单链路" };
+
+test("canonicalJson preserves __proto__ as an ordinary evidence key", () => {
+  const input = JSON.parse('{"z":1,"__proto__":{"kept":true},"a":2}');
+  const output = canonicalJson(input);
+  assert.equal(Object.hasOwn(output, "__proto__"), true);
+  assert.equal(Reflect.get(output, "__proto__").kept, true);
+  assert.equal(Object.getPrototypeOf(output), Object.prototype);
+  assert.deepEqual(Object.keys(output), ["__proto__", "a", "z"]);
+});
 
 function baseInput(steps, extra = {}) {
   return {

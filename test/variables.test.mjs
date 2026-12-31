@@ -4,6 +4,7 @@ import {
   applyPathVariables,
   pathVariableKeys,
   resolveRequestUrl,
+  substitute,
   variablesFrom,
 } from "../src/lib/template.ts";
 import {
@@ -168,4 +169,14 @@ test("variablesFrom only exposes enabled rows with a non-empty key", () => {
     ]),
     { a: "1" },
   );
+});
+
+test("variablesFrom treats __proto__ as an ordinary variable name", () => {
+  const variables = variablesFrom([
+    { id: "1", key: "__proto__", value: "secret", enabled: true },
+  ]);
+  assert.equal(Object.hasOwn(variables, "__proto__"), true);
+  assert.equal(Object.getPrototypeOf(variables), Object.prototype);
+  assert.equal(Reflect.get(variables, "__proto__"), "secret");
+  assert.equal(substitute("{{__proto__}}", variables), "secret");
 });

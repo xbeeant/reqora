@@ -1,5 +1,6 @@
 import type { DataModel, RequestDraft, ResponseData, ResponseParam } from "../types";
 import { parseJsonc } from "./jsonc.ts";
+import { setOwn } from "./ownProperties.ts";
 import { headerValue } from "./smartView.ts";
 import { modelRefResolver, parseSchemaText, validateJsonSchema } from "./jsonschema.ts";
 import {
@@ -52,7 +53,7 @@ function inferSchema(value: unknown): SchemaNode {
   if (typeof value === "object") {
     const fields: Record<string, SchemaNode> = {};
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      fields[key] = inferSchema(child);
+      setOwn(fields, key, inferSchema(child));
     }
     return { type: "object", fields };
   }
@@ -111,7 +112,7 @@ function diffSchema(
   if (expected.type === "object" && expected.fields) {
     for (const [key, child] of Object.entries(expected.fields)) {
       if (findings.length >= MAX_FINDINGS) return;
-      if (!(key in (actual as Record<string, unknown>))) {
+      if (Object.getOwnPropertyDescriptor(actual, key) === undefined) {
         findings.push({
           name: "json-shape",
           check: "响应结构",

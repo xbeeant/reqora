@@ -27,6 +27,7 @@ export type AuthType =
 
 // 与 types.ts 共享同一份 wire 类型；纯类型导入，运行时零依赖。
 import type { AwsSigV4Auth, MtlsAuth, OAuth2Auth, OAuth2Grant } from "../types.ts";
+import { setOwn } from "./ownProperties.ts";
 export type { AwsSigV4Auth, MtlsAuth, OAuth2Auth, OAuth2Grant };
 
 export interface SigV4Options {
@@ -900,7 +901,7 @@ export async function applyAuthHeaders(
       if (loc === "header") {
         const k = auth.key ?? auth.name ?? "X-API-Key";
         const v = auth.value ?? "";
-        if (k) out[k] = v;
+        if (k) setOwn(out, k, v);
       }
       break;
     }
@@ -933,7 +934,7 @@ export async function applyAuthHeaders(
         expiresIn: auth.expiresIn,
         unsignedPayload: auth.unsignedPayload,
       });
-      for (const [k, v] of Object.entries(signed.headers)) out[k] = v;
+      for (const [k, v] of Object.entries(signed.headers)) setOwn(out, k, v);
       break;
     }
     default:

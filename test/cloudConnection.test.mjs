@@ -83,6 +83,22 @@ test("未配置协作服务器时默认地址为空，占位地址不再可用",
   assert.match(globalThis.localStorage.getItem(KEY), /127\.0\.0\.1:8080/);
 });
 
+test("persisted cloud project maps preserve __proto__ without prototype mutation", async () => {
+  globalThis.localStorage.setItem(
+    KEY,
+    '{"baseUrl":"","user":null,"projects":{"__proto__":{"id":8,"name":"Eight","slug":"eight"}},' +
+      '"lastImport":null,"lastImportError":null}',
+  );
+  await initializeCloudConnection();
+  const projects = readCloudConnection().projects;
+  assert.equal(Object.hasOwn(projects, "__proto__"), true);
+  assert.equal(Reflect.get(projects, "__proto__").id, 8);
+  assert.equal(Object.getPrototypeOf(projects), Object.prototype);
+
+  setCloudProjectFor("__proto__", { id: 9, name: "Nine", slug: "nine" });
+  assert.equal(cloudProjectFor("__proto__").id, 9);
+});
+
 test("登录一次后 token 只以密文落盘，模拟重启仍可解密恢复", async () => {
   // 明文必须用足够长的串：两字符的 "a1" / "r1" 有可观概率偶然出现在随机
   // base64(nonce‖ciphertext) 里，会让「密文不得含明文」变成概率性 flaky。

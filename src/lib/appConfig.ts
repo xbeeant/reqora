@@ -436,8 +436,18 @@ export function ensureLoaded(): Promise<void> {
   if (loaded) return Promise.resolve();
   if (!loadPromise) {
     loadPromise = (async () => {
-      const current = await readRaw();
-      const changed = migrateLegacy(current);
+      let current: AppConfig = { version: VERSION };
+      try {
+        current = await readRaw();
+      } catch {
+        // A blocked WebView storage must not brick boot or lose access to the app.
+      }
+      let changed = false;
+      try {
+        changed = migrateLegacy(current);
+      } catch {
+        // Some embedded WebViews expose localStorage but throw on every method.
+      }
       cache = current;
       if (changed) await writeRaw(cache).catch(() => undefined);
       loaded = true;
@@ -464,6 +474,11 @@ export async function getCollab(): Promise<CollabConfig | null> {
   return cache.collab ?? null;
 }
 
+/** Synchronous view for callers rendered only after `ensureLoaded()`. */
+export function peekCollab(): CollabConfig | null {
+  return cache.collab ?? null;
+}
+
 export function setCollab(patch: Partial<CollabConfig>): Promise<void> {
   return update((config) => {
     config.collab = { ...defaultCollab(), ...(config.collab ?? {}), ...patch };
@@ -475,6 +490,10 @@ export async function getDocSiteBase(): Promise<string> {
   return cache.docSiteBase ?? "";
 }
 
+export function peekDocSiteBase(): string {
+  return cache.docSiteBase ?? "";
+}
+
 export function setDocSiteBase(value: string): Promise<void> {
   return update((config) => {
     config.docSiteBase = value;
@@ -483,6 +502,10 @@ export function setDocSiteBase(value: string): Promise<void> {
 
 export async function getMcpExpose(): Promise<McpExposeConfig> {
   await ensureLoaded();
+  return cache.mcpExpose ?? {};
+}
+
+export function peekMcpExpose(): McpExposeConfig {
   return cache.mcpExpose ?? {};
 }
 
@@ -526,6 +549,10 @@ export async function getSideView(): Promise<string | null> {
   return cache.sideView ?? null;
 }
 
+export function peekSideView(): string | null {
+  return cache.sideView ?? null;
+}
+
 export function setSideView(value: string): Promise<void> {
   return update((config) => {
     config.sideView = value;
@@ -534,6 +561,10 @@ export function setSideView(value: string): Promise<void> {
 
 export async function getLayout(): Promise<string | null> {
   await ensureLoaded();
+  return cache.layout ?? null;
+}
+
+export function peekLayout(): string | null {
   return cache.layout ?? null;
 }
 

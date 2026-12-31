@@ -104,6 +104,16 @@ test("datasetToCsv：引号字段里的 CR / CRLF 原样往返，不被当成记
   assert.deepEqual(parsed.rows, original.rows);
 });
 
+test("CSV dataset preserves __proto__ as a regular column and round-trips", () => {
+  const parsed = parseCsvDataset("__proto__,name\nkept,round-trip\n");
+  assert.equal(parsed.error, undefined);
+  assert.equal(Object.hasOwn(parsed.rows[0], "__proto__"), true);
+  assert.equal(Reflect.get(parsed.rows[0], "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(parsed.rows[0]), Object.prototype);
+  assert.equal(datasetToCsv(parsed), "__proto__,name\nkept,round-trip");
+  assert.deepEqual(parseCsvDataset(datasetToCsv(parsed)).rows, parsed.rows);
+});
+
 test("normalizeScenario：dataSet 归一（丢弃无效行/空列）", () => {
   const scenario = normalizeScenario({
     id: "s1",

@@ -104,6 +104,19 @@ test("extra fields are tolerated (forward-compatible)", () => {
   assert.deepEqual(validateResponse(draftWith([EXAMPLE]), response({ body })), []);
 });
 
+test("documented __proto__ fields are validated as own JSON properties", () => {
+  const example = {
+    ...EXAMPLE,
+    body: '{"__proto__":{"kept":"value"}}',
+  };
+  const findings = validateResponse(
+    draftWith([example]),
+    response({ body: "{}" }),
+  );
+  assert.ok(findings.some((finding) => finding.message.includes("__proto__")));
+  assert.ok(findings.some((finding) => finding.message.includes("缺少字段 __proto__")));
+});
+
 test("null in example accepts any actual type", () => {
   const body = JSON.stringify({
     code: 0,

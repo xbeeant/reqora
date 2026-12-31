@@ -23,6 +23,7 @@ import {
 import { resolveRequestAuth } from "../auth.ts";
 import { isPrivateVariable, maskPrivateText, privateContext } from "../privateValues.ts";
 import { uid } from "../id.ts";
+import { setOwn } from "../ownProperties.ts";
 import type { ImportResult } from "./shared.ts";
 import {
   asArray,
@@ -253,9 +254,9 @@ function rewriteSchemaRefs(value: unknown, depth = 0): unknown {
   for (const [key, child] of Object.entries(rec)) {
     if (key === "$ref") {
       const name = schemaRefName(child);
-      out[key] = name === null ? child : `model://${name}`;
+      setOwn(out, key, name === null ? child : `model://${name}`);
     } else {
-      out[key] = rewriteSchemaRefs(child, depth + 1);
+      setOwn(out, key, rewriteSchemaRefs(child, depth + 1));
     }
   }
   return out;
@@ -341,9 +342,9 @@ function exampleFromSchema(schema: unknown): unknown {
     for (const k of keys) {
       const prop = resolveRef(rec, props[k]);
       const propRec = asRecord(prop);
-      if (propRec?.example !== undefined) out[k] = propRec.example;
-      else if (propRec?.default !== undefined) out[k] = propRec.default;
-      else out[k] = exampleFromSchema(prop);
+      if (propRec?.example !== undefined) setOwn(out, k, propRec.example);
+      else if (propRec?.default !== undefined) setOwn(out, k, propRec.default);
+      else setOwn(out, k, exampleFromSchema(prop));
     }
     return out;
   }
@@ -692,10 +693,10 @@ export function exportOpenApi(snapshot: WorkspaceSnapshot): string {
         const properties: Record<string, unknown> = {};
         for (const kv of body.items) {
           if (kv.key.trim() === "") continue;
-          properties[kv.key] = {
+          setOwn(properties, kv.key, {
             type: "string",
             example: isPrivateVariable(kv) ? "" : safeText(kv.value),
-          };
+          });
         }
         operation.requestBody = {
           content: { "application/x-www-form-urlencoded": { schema: { type: "object", properties } } },
@@ -704,9 +705,16 @@ export function exportOpenApi(snapshot: WorkspaceSnapshot): string {
         const properties: Record<string, unknown> = {};
         for (const part of body.items) {
           if (part.key.trim() === "") continue;
-          properties[part.key] = part.file
-            ? { type: "string", format: "binary" }
-            : { type: "string", example: isPrivateVariable(part) ? "" : safeText(part.value) };
+          setOwn(
+            properties,
+            part.key,
+            part.file
+              ? { type: "string", format: "binary" }
+              : {
+                  type: "string",
+                  example: isPrivateVariable(part) ? "" : safeText(part.value),
+                },
+          );
         }
         operation.requestBody = {
           content: { "multipart/form-data": { schema: { type: "object", properties } } },

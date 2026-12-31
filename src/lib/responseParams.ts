@@ -1,5 +1,6 @@
 import type { ResponseParam, ResponseParamLocation } from "../types";
 import { uid } from "./id.ts";
+import { setOwn } from "./ownProperties.ts";
 
 /**
  * 响应参数定义（文档增量）的纯函数层。
@@ -229,7 +230,12 @@ export function resolveResponsePath(
       current = current[0];
     } else {
       const record = asRecord(current);
-      if (!record || !(token in record)) return { found: false, value: undefined };
+      if (
+        !record ||
+        Object.getOwnPropertyDescriptor(record, token) === undefined
+      ) {
+        return { found: false, value: undefined };
+      }
       current = record[token];
     }
   }
@@ -340,7 +346,7 @@ export function responseParamsToSchema(params: unknown): Record<string, unknown>
       node.type ??= "object";
       node.properties ??= {};
       const child: SchemaNode = node.properties[token] ?? {};
-      node.properties[token] = child;
+      setOwn(node.properties, token, child);
       if (index === tokens.length - 1) {
         // 末段即叶子：以字段定义为准重写类型，避免中间节点残留旧结构。
         for (const key of Object.keys(child)) delete child[key];
@@ -377,7 +383,7 @@ export function responseParamsToHeaders(params: unknown): Record<string, unknown
       entry.example = coerceSchemaExample(row.example.trim(), row.type);
     }
     if (row.required) entry.required = true;
-    out[name] = entry;
+    setOwn(out, name, entry);
   }
   return out;
 }

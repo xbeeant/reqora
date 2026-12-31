@@ -17,6 +17,7 @@
 import { resolveRequestAuth } from "./auth.ts";
 import { docPagesToMarkdown } from "./docPages.ts";
 import { exportDocSiteHtml, exportEncryptedDocSiteHtml } from "./docsite.ts";
+import { setOwn } from "./ownProperties.ts";
 import { generatePythonSdk, generateTsSdk } from "./sdk.ts";
 import { shellQuote } from "./codegen.ts";
 import { redactFreeText, redactSnapshot, SENSITIVE_NAME } from "./redact.ts";
@@ -869,7 +870,7 @@ function swaggerOperation(operation: Json): Json {
         produces.add(mime);
         const media = isRecord(rawMedia) ? rawMedia : {};
         if (entry.schema === undefined && media.schema !== undefined) entry.schema = media.schema;
-        if (media.example !== undefined) examples[mime] = media.example;
+        if (media.example !== undefined) setOwn(examples, mime, media.example);
       }
     }
     if (Object.keys(examples).length > 0) entry.examples = examples;
@@ -922,11 +923,15 @@ function toSwagger2(document: Json): Json {
     for (const [name, rawScheme] of Object.entries(schemes)) {
       const scheme = isRecord(rawScheme) ? rawScheme : {};
       if (scheme.type === "http") {
-        definitions[name] = scheme.scheme === "basic"
-          ? { type: "basic" }
-          : { type: "apiKey", name: "Authorization", in: "header", description: "Bearer <token>" };
+        setOwn(
+          definitions,
+          name,
+          scheme.scheme === "basic"
+            ? { type: "basic" }
+            : { type: "apiKey", name: "Authorization", in: "header", description: "Bearer <token>" },
+        );
       } else if (scheme.type === "apiKey") {
-        definitions[name] = { type: "apiKey", name: scheme.name, in: scheme.in };
+        setOwn(definitions, name, { type: "apiKey", name: scheme.name, in: scheme.in });
       }
     }
     if (Object.keys(definitions).length > 0) out.securityDefinitions = definitions;
@@ -1029,7 +1034,7 @@ function insomniaRequest(safe: WorkspaceSnapshot, request: RequestDraft): Json {
 
 function environmentData(safe: WorkspaceSnapshot): Json {
   const data: Json = {};
-  for (const row of environmentRows(safe)) data[row.key] = row.value;
+  for (const row of environmentRows(safe)) setOwn(data, row.key, row.value);
   return data;
 }
 

@@ -15,6 +15,7 @@ import type {
 import { selectPath } from "./scripts.ts";
 import { substitute } from "./template.ts";
 import { uid } from "./id.ts";
+import { setOwn } from "./ownProperties.ts";
 
 /**
  * Test scenarios are ordered chains of steps (a case reference or an inline
@@ -294,7 +295,7 @@ export function parseCsvDataset(text: string): {
     const cells = splitCsvLine(line);
     const row: Record<string, string> = {};
     columns.forEach((column, index) => {
-      row[column] = cells[index] ?? "";
+      setOwn(row, column, cells[index] ?? "");
     });
     rows.push(row);
   }
@@ -358,7 +359,7 @@ export function runExtracts(
     if (value === undefined) {
       return { extracted, error: `提取「${extract.varName}」失败：找不到 ${extract.source}:${extract.path}` };
     }
-    extracted[extract.varName.trim()] = value;
+    setOwn(extracted, extract.varName.trim(), value);
   }
   return { extracted };
 }
@@ -465,7 +466,7 @@ function compareValues(op: string, actual: string, expected: string): boolean {
 function cellAt(result: DbQueryResult, row: number, column: string): string | undefined {
   const record = result.rows[row];
   if (!record) return undefined;
-  if (!(column in record)) return undefined;
+  if (Object.getOwnPropertyDescriptor(record, column) === undefined) return undefined;
   const value = record[column];
   return value === null || value === undefined ? "null" : String(value);
 }
@@ -498,7 +499,7 @@ export function evaluateDbStep(
         error: `提取「${extract.varName}」失败：第 ${extract.row} 行不存在列 ${extract.column || "(空)"}`,
       };
     }
-    extracted[extract.varName.trim()] = value;
+    setOwn(extracted, extract.varName.trim(), value);
   }
 
   for (const assertion of config.asserts) {

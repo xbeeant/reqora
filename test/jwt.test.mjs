@@ -49,3 +49,12 @@ test("warns on an empty signature and bounds claim count", () => {
   assert.ok(result.warnings.some((warning) => /signature/i.test(warning)));
   assert.equal(Object.keys(result.payload).length, 60);
 });
+
+test("decoded claims named __proto__ remain ordinary payload data", () => {
+  const payload = JSON.parse('{"__proto__":{"role":"kept"},"sub":"user"}');
+  const result = inspectJwt(makeToken(payload));
+  assert.equal(result.ok, true);
+  assert.equal(Object.hasOwn(result.payload, "__proto__"), true);
+  assert.equal(Reflect.get(result.payload, "__proto__").role, "kept");
+  assert.equal(Object.getPrototypeOf(result.payload), Object.prototype);
+});

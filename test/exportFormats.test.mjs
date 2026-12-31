@@ -182,6 +182,21 @@ test("格式版本写进导出文件自身", () => {
   assert.ok(!curl.includes(MARKER));
 });
 
+test("Insomnia environment export preserves an environment key named __proto__", () => {
+  const snap = fixture();
+  snap.environments[0].variables.push(row("v-proto", "__proto__", "kept"));
+
+  const v4 = JSON.parse(renderExport(snap, "insomnia-v4"));
+  const environment4 = v4.resources.find((resource) => resource._type === "environment");
+  assert.equal(Object.hasOwn(environment4.data, "__proto__"), true);
+  assert.equal(Reflect.get(environment4.data, "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(environment4.data), Object.prototype);
+
+  const v5 = JSON.parse(renderExport(snap, "insomnia-v5"));
+  assert.equal(Object.hasOwn(v5.environments[0].data, "__proto__"), true);
+  assert.equal(Reflect.get(v5.environments[0].data, "__proto__"), "kept");
+});
+
 test("导出结果可被 detectFormat 正确识别", () => {
   const snap = fixture();
   const expected = {

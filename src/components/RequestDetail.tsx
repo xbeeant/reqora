@@ -15,6 +15,7 @@ import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import { isCaseStale } from "../lib/cases.ts";
 import { clampSplitRatio, SPLIT_RATIO_DEFAULT, stepSplitRatio } from "../lib/layout.ts";
+import { peekLayout, setLayout as persistLayout } from "../lib/appConfig.ts";
 import { responseExampleHint } from "../lib/responseExamples.ts";
 import type { DetailTab } from "../types";
 import { ApiDocView } from "./ApiDocView";
@@ -34,8 +35,6 @@ import { SoapPanel } from "./SoapPanel";
 import { Button, InlineRenameInput } from "./ui";
 
 type Layout = "split" | "stacked";
-
-const LAYOUT_KEY = "reqora.layout";
 
 const DETAIL_TABS: { id: DetailTab; labelKey: string; icon: typeof Play }[] = [
   { id: "docs", labelKey: "request.detail.tab.docs", icon: FileText },
@@ -307,11 +306,11 @@ export function RequestDetail() {
           ? activeTab.id
           : draftId;
   const [layout, setLayout] = useState<Layout>(() =>
-    localStorage.getItem(LAYOUT_KEY) === "stacked" ? "stacked" : "split",
+    peekLayout() === "stacked" ? "stacked" : "split",
   );
 
   useEffect(() => {
-    localStorage.setItem(LAYOUT_KEY, layout);
+    void persistLayout(layout);
   }, [layout]);
 
   if (activeTab?.kind === "case") {

@@ -169,6 +169,26 @@ test("serialize: 引号内的换行与分隔符可以完整往返", () => {
   }
 });
 
+test("JSON bulk serialization and parsing preserve __proto__ as a key", () => {
+  const text = serializeBulkRows(
+    [
+      { key: "__proto__", value: "kept", description: "" },
+      { key: "normal", value: "ok", description: "" },
+    ],
+    "json",
+  );
+  const object = JSON.parse(text);
+  assert.equal(Object.hasOwn(object, "__proto__"), true);
+  assert.equal(Reflect.get(object, "__proto__"), "kept");
+  assert.deepEqual(
+    parseBulkText(text, "json").rows.map((row) => [row.key, row.value]),
+    [
+      ["__proto__", "kept"],
+      ["normal", "ok"],
+    ],
+  );
+});
+
 test("unquoted mid-cell quotes stay literal and do not swallow following rows", () => {
   assert.deepEqual(rowsOf('a=foo"bar\nb=2'), [
     { key: "a", value: 'foo"bar', description: "" },

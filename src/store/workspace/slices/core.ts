@@ -1,4 +1,5 @@
 import { api } from "../../../lib/api.ts";
+import { ensureLoaded as ensureAppConfigLoaded } from "../../../lib/appConfig.ts";
 import { initializeCloudConnection } from "../../../lib/cloudConnection.ts";
 import { emptyRequest } from "../../../lib/defaults.ts";
 import { emptySnapshot } from "../../../lib/defaults.ts";
@@ -140,6 +141,7 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
       clearPending();
       set({ isLoading: true, loadError: null, loadStage: "cloud", loadTrace: [] });
       try {
+      await ensureAppConfigLoaded();
       // Restore a persisted login before anything reads the connection state.
       // The token pair is encrypted at rest, so this decryption must complete
       // first; no network request is made, an offline backend cannot block it.

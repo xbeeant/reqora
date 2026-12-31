@@ -390,6 +390,13 @@ test("applyAuthHeaders 四种旧类型", async () => {
   );
   const ak = await applyAuthHeaders({ type: "apiKey", key: "X-Key", value: "v1", location: "header" }, {});
   assert.equal(ak["X-Key"], "v1");
+  const proto = await applyAuthHeaders(
+    { type: "apiKey", key: "__proto__", value: "kept", location: "header" },
+    {},
+  );
+  assert.equal(Object.hasOwn(proto, "__proto__"), true);
+  assert.equal(Reflect.get(proto, "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(proto), Object.prototype);
 });
 
 test("applyAuthHeaders 新类型（oauth2 / awsSigV4 / mtls）与过期抛错", async () => {

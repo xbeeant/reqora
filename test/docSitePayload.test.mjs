@@ -26,6 +26,14 @@ test("publicVariables：token / 口令 / API Key / Cookie 类变量不参与公�
   assert.deepEqual(publicVariables(null), {});
 });
 
+test("publicVariables preserves __proto__ as an ordinary non-sensitive key", () => {
+  const variables = publicVariables(JSON.parse('{"__proto__":"kept","token":"secret"}'));
+  assert.equal(Object.hasOwn(variables, "__proto__"), true);
+  assert.equal(Reflect.get(variables, "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(variables), Object.prototype);
+  assert.equal(Object.hasOwn(variables, "token"), false);
+});
+
 test("resolveRequestUrl：变量展开 + 启用 query，敏感 query 值替换为占位符", () => {
   const request = {
     ...seedSnapshot().collections[0].items[0],

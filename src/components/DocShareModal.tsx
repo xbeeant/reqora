@@ -9,13 +9,12 @@ import {
   type CloudDocSiteView,
 } from "../lib/cloud.ts";
 import { buildDocSitePayload } from "../lib/docSitePayload.ts";
+import { peekDocSiteBase, setDocSiteBase } from "../lib/appConfig.ts";
 import { useT } from "../i18n";
 import { useWorkspace } from "../store/workspace";
 import { DocSiteViewer } from "./DocSiteViewer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Button, Modal, inputClass } from "./ui";
-
-const SITE_KEY = "reqora.docSiteBase";
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -43,7 +42,7 @@ export function DocShareModal({ open, onClose }: { open: boolean; onClose: () =>
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [latest, setLatest] = useState<{ token: string; url: string } | null>(null);
-  const [siteBase, setSiteBase] = useState(() => localStorage.getItem(SITE_KEY) ?? "");
+  const [siteBase, setSiteBase] = useState(peekDocSiteBase);
   const [preview, setPreview] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
 
@@ -214,7 +213,7 @@ export function DocShareModal({ open, onClose }: { open: boolean; onClose: () =>
             value={siteBase}
             onChange={(event) => {
               setSiteBase(event.target.value);
-              localStorage.setItem(SITE_KEY, event.target.value);
+              void setDocSiteBase(event.target.value);
             }}
           />
           <span className="wb-hint">

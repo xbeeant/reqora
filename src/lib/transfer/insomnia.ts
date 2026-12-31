@@ -24,6 +24,7 @@ import type {
   RequestDraft,
 } from "../../types.ts";
 import { HTTP_METHODS } from "../../types.ts";
+import { setOwn } from "../ownProperties.ts";
 import type { ImportResult } from "./shared.ts";
 import {
   asArray,
@@ -87,7 +88,7 @@ function normalizeInsomniaStrings<T>(value: T, unsupported: Set<string>): T {
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = normalizeInsomniaStrings(child, unsupported);
+      setOwn(out, key, normalizeInsomniaStrings(child, unsupported));
     }
     return out as unknown as T;
   }

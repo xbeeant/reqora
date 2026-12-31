@@ -39,6 +39,18 @@ test("form and plain field modes", () => {
   assert.equal(encoded.body.contentType, "application/x-www-form-urlencoded");
 });
 
+test("JSON fields named __proto__ survive import without changing the object prototype", () => {
+  const request = importHttpie(
+    "http POST api.test __proto__=kept 'nested:={\"__proto__\":\"inner\"}'",
+  ).collections[0].items[0];
+  const body = JSON.parse(request.body.content);
+  assert.equal(Object.hasOwn(body, "__proto__"), true);
+  assert.equal(Reflect.get(body, "__proto__"), "kept");
+  assert.equal(Object.getPrototypeOf(body), Object.prototype);
+  assert.equal(Object.hasOwn(body.nested, "__proto__"), true);
+  assert.equal(Reflect.get(body.nested, "__proto__"), "inner");
+});
+
 test("unsupported flags and file fields are warned", () => {
   const result = importHttpie("http POST api.test -a user:pass cv:=@resume.json --proxy x");
   const [request] = result.collections[0].items;

@@ -131,6 +131,18 @@ test("evaluateDbStep fails on missing row or column", () => {
     DB_RESULT,
   );
   assert.ok(missingColumn.error.includes("nope"), missingColumn.error);
+
+  const inheritedName = evaluateDbStep(
+    {
+      url: "x",
+      sql: "s",
+      mode: "query",
+      extracts: [{ id: "e1", varName: "v", column: "__proto__", row: 0 }],
+      asserts: [],
+    },
+    { rows: [{}], rowsAffected: 0 },
+  );
+  assert.ok(inheritedName.error.includes("__proto__"), inheritedName.error);
 });
 
 test("evaluateDbStep propagates query failure and skips assertions", () => {

@@ -12,6 +12,8 @@
 //   validateJsonSchema— value vs schema → findings
 //   generateFromSchema— schema → representative sample value
 
+import { setOwn } from "./ownProperties.ts";
+
 export type JsonSchemaValue = Record<string, unknown>;
 
 export interface SchemaParseResult {
@@ -47,7 +49,7 @@ export function schemaFromExample(value: unknown): JsonSchemaValue {
     const properties: Record<string, JsonSchemaValue> = {};
     const required: string[] = [];
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      properties[key] = schemaFromExample(child);
+      setOwn(properties, key, schemaFromExample(child));
       required.push(key);
     }
     return { type: "object", properties, required };
@@ -199,7 +201,7 @@ function walk(
       for (const name of schema.required) {
         if (findings.length >= MAX_FINDINGS) return;
         if (typeof name !== "string") continue;
-        if (!(name in record)) {
+        if (Object.getOwnPropertyDescriptor(record, name) === undefined) {
           findings.push({
             path: path ? `${path}.${name}` : name,
             level: "error",
@@ -211,7 +213,7 @@ function walk(
 
     for (const [key, childSchema] of Object.entries(properties)) {
       if (findings.length >= MAX_FINDINGS) return;
-      if (!(key in record)) continue;
+      if (Object.getOwnPropertyDescriptor(record, key) === undefined) continue;
       walk(record[key], childSchema, path ? `${path}.${key}` : key, resolveRef, root, depth + 1, findings);
     }
 
@@ -219,7 +221,7 @@ function walk(
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(record)) {
         if (findings.length >= MAX_FINDINGS) return;
-        if (!(key in properties)) {
+        if (Object.getOwnPropertyDescriptor(properties, key) === undefined) {
           findings.push({
             path: path ? `${path}.${key}` : key,
             level: "warning",
@@ -281,7 +283,7 @@ export function generateFromSchema(
         ? (schema.properties as Record<string, JsonSchemaValue>)
         : {};
     for (const [key, child] of Object.entries(properties)) {
-      result[key] = generateFromSchema(child, resolveRef, depth + 1, root);
+      setOwn(result, key, generateFromSchema(child, resolveRef, depth + 1, root));
     }
     return result;
   }

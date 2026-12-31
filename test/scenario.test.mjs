@@ -102,6 +102,26 @@ test("runExtracts 找不到值或响应非法 JSON 时报错", () => {
   assert.deepEqual(okNoExtracts.extracted, {});
 });
 
+test("runExtracts preserves __proto__ as an extracted variable", () => {
+  const { extracted, error } = runExtracts(
+    [{ id: "1", varName: "__proto__", source: "json", path: "$.__proto__" }],
+    { ...response, body: '{"__proto__":"secret"}' },
+  );
+  assert.equal(error, undefined);
+  assert.equal(Object.hasOwn(extracted, "__proto__"), true);
+  assert.equal(Reflect.get(extracted, "__proto__"), "secret");
+  assert.equal(Object.getPrototypeOf(extracted), Object.prototype);
+});
+
+test("runExtracts does not mistake the inherited prototype for a JSON field", () => {
+  const result = runExtracts(
+    [{ id: "1", varName: "value", source: "json", path: "$.__proto__" }],
+    { ...response, body: "{}" },
+  );
+  assert.deepEqual(result.extracted, {});
+  assert.match(result.error ?? "", /找不到 json:\$\.__proto__/);
+});
+
 test("summarizeScenario 统计通过/失败/跳过（含未执行步骤）", () => {
   const summary = summarizeScenario(
     [

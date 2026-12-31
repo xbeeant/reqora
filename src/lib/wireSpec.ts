@@ -20,6 +20,7 @@
 
 import type { RequestDraft } from "../types.ts";
 import { toWireAuth } from "./auth.ts";
+import { setOwn } from "./ownProperties.ts";
 import { applyPathVariables, variablesFrom } from "./template.ts";
 import { buildSoapEnvelope, buildWsseHeader, soapActionHeader, soapContentType } from "./soap.ts";
 
@@ -66,7 +67,7 @@ export interface WireSpec {
 export function wireVariables(variables: Record<string, unknown> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(variables ?? {})) {
-    out[key] = String(value ?? "");
+    setOwn(out, key, String(value ?? ""));
   }
   return out;
 }

@@ -1,6 +1,7 @@
 import type { RequestDraft, RequestDoc, WorkspaceSnapshot } from "../types";
 import { emptyDoc } from "./docDefaults.ts";
 import { deriveParamSections } from "./docs.ts";
+import { setOwn } from "./ownProperties.ts";
 import { responseParamTables } from "./responseParams.ts";
 import { substitute } from "./template.ts";
 import { enforcePrivate, privateContext, shareableVariables } from "./privateValues.ts";
@@ -116,7 +117,7 @@ const SENSITIVE_HEADER =
 export function publicVariables(variables: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(variables ?? {})) {
-    if (!SENSITIVE_VARIABLE.test(key)) out[key] = value;
+    if (!SENSITIVE_VARIABLE.test(key)) setOwn(out, key, value);
   }
   return out;
 }

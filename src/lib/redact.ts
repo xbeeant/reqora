@@ -28,6 +28,8 @@
  *   undefined → decide from the key name
  */
 
+import { setOwn } from "./ownProperties.ts";
+
 export type AnyRecord = Record<string, unknown>;
 
 /**
@@ -346,13 +348,13 @@ export function redactAuth(auth: unknown): AnyRecord {
     source.type === "oauth2" || source.type === "awsSigV4" || source.type === "mtls";
   for (const [key, value] of Object.entries(source)) {
     if (extended && AUTH_SECRET_FIELDS.has(key)) {
-      result[key] = typeof value === "string" ? "" : value;
+      setOwn(result, key, typeof value === "string" ? "" : value);
     } else if (AUTH_SAFE_FIELDS.has(key)) {
-      result[key] = typeof value === "string" ? redactFreeText(value) : value;
+      setOwn(result, key, typeof value === "string" ? redactFreeText(value) : value);
     } else if (typeof value === "string") {
-      result[key] = "";
+      setOwn(result, key, "");
     } else {
-      result[key] = value;
+      setOwn(result, key, value);
     }
   }
   return result;
@@ -415,20 +417,26 @@ function restoreAuth(remote: unknown, local: unknown): AnyRecord {
   for (const [key, value] of Object.entries(source)) {
     if (extended && AUTH_SECRET_FIELDS.has(key)) {
       // 扩展变体的凭据字段被置空，需从本地副本回填。
-      result[key] =
+      setOwn(
+        result,
+        key,
         value === "" && typeof basis[key] === "string" && basis[key] !== ""
           ? basis[key]
-          : value;
+          : value,
+      );
     } else if (AUTH_SAFE_FIELDS.has(key)) {
-      result[key] = typeof value === "string" ? restoreFreeText(value, basis[key]) : value;
+      setOwn(result, key, typeof value === "string" ? restoreFreeText(value, basis[key]) : value);
     } else if (typeof value === "string") {
       // redactAuth blanks every non-safe string field.
-      result[key] =
+      setOwn(
+        result,
+        key,
         value === "" && typeof basis[key] === "string" && basis[key] !== ""
           ? basis[key]
-          : value;
+          : value,
+      );
     } else {
-      result[key] = value;
+      setOwn(result, key, value);
     }
   }
   return result;
@@ -439,10 +447,15 @@ function restoreTransport(remote: AnyRecord, local: AnyRecord): AnyRecord {
   const result: AnyRecord = {};
   for (const [key, value] of Object.entries(remote)) {
     if (TRANSPORT_SECRET_FIELDS.has(key) && typeof value === "string") {
-      result[key] =
-        value === "" && typeof local[key] === "string" && local[key] !== "" ? local[key] : value;
+      setOwn(
+        result,
+        key,
+        value === "" && typeof local[key] === "string" && local[key] !== ""
+          ? local[key]
+          : value,
+      );
     } else {
-      result[key] = restoreWalk(value, local[key], key);
+      setOwn(result, key, restoreWalk(value, local[key], key));
     }
   }
   return result;
@@ -481,24 +494,30 @@ function restoreWalk(remote: unknown, local: unknown, keyHint: string): unknown 
 
   for (const [key, value] of Object.entries(record)) {
     if ((key === "soap" || key === "mqtt") && value && typeof value === "object" && !Array.isArray(value)) {
-      result[key] = restoreTransport(value as AnyRecord, asRecord(basis[key]));
+      setOwn(result, key, restoreTransport(value as AnyRecord, asRecord(basis[key])));
     } else if (isAuthRecord(key, value)) {
-      result[key] = restoreAuth(value, basis[key]);
+      setOwn(result, key, restoreAuth(value, basis[key]));
     } else if (dbConfig && key === "url") {
-      result[key] =
+      setOwn(
+        result,
+        key,
         value === "" && typeof basis[key] === "string" && basis[key] !== ""
           ? basis[key]
-          : value;
+          : value,
+      );
     } else if (forceShare && key === "value") {
       // Redaction kept this verbatim, so the remote value is authoritative.
-      result[key] = value;
+      setOwn(result, key, value);
     } else if (forceRedact && key === "value") {
-      result[key] =
+      setOwn(
+        result,
+        key,
         value === "" && typeof basis[key] === "string" && basis[key] !== ""
           ? basis[key]
-          : value;
+          : value,
+      );
     } else {
-      result[key] = restoreWalk(value, basis[key], key);
+      setOwn(result, key, restoreWalk(value, basis[key], key));
     }
   }
   return result;
@@ -509,9 +528,9 @@ function redactTransport(value: AnyRecord): AnyRecord {
   const result: AnyRecord = {};
   for (const [key, raw] of Object.entries(value)) {
     if (TRANSPORT_SECRET_FIELDS.has(key) && typeof raw === "string") {
-      result[key] = "";
+      setOwn(result, key, "");
     } else {
-      result[key] = walk(raw, key);
+      setOwn(result, key, walk(raw, key));
     }
   }
   return result;
@@ -542,18 +561,18 @@ function walk(value: unknown, keyHint: string): unknown {
 
   for (const [key, raw] of Object.entries(record)) {
     if ((key === "soap" || key === "mqtt") && raw && typeof raw === "object" && !Array.isArray(raw)) {
-      result[key] = redactTransport(raw as AnyRecord);
+      setOwn(result, key, redactTransport(raw as AnyRecord));
     } else if (isAuthRecord(key, raw)) {
-      result[key] = redactAuth(raw);
+      setOwn(result, key, redactAuth(raw));
     } else if (dbConfig && key === "url") {
-      result[key] = "";
+      setOwn(result, key, "");
     } else if (forceShare && key === "value") {
       // Explicit opt-in: keep verbatim, without free-text pattern rewriting.
-      result[key] = raw;
+      setOwn(result, key, raw);
     } else if (forceRedact && key === "value") {
-      result[key] = "";
+      setOwn(result, key, "");
     } else {
-      result[key] = walk(raw, key);
+      setOwn(result, key, walk(raw, key));
     }
   }
   return result;

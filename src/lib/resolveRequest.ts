@@ -22,6 +22,7 @@
  * for those; user-defined variables (the common case) are exact.
  */
 import { stripJsonComments } from "./jsonc.ts";
+import { setOwn } from "./ownProperties.ts";
 import { applyPathVariables, substitute, variablesFrom } from "./template.ts";
 import type { AuthSpec, BodySpec, FormPart, KeyValue, RequestDraft } from "../types.ts";
 
@@ -79,7 +80,7 @@ function subAuth(auth: AuthSpec | undefined, variables: Variables): AuthSpec {
     if (Array.isArray(value)) return value.map(walk);
     if (value && typeof value === "object") {
       const out: Record<string, unknown> = {};
-      for (const [key, child] of Object.entries(value)) out[key] = walk(child);
+      for (const [key, child] of Object.entries(value)) setOwn(out, key, walk(child));
       return out;
     }
     return value;
