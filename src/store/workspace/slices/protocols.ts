@@ -36,7 +36,7 @@ import type { MqttClientMessage } from "../../../types.ts";
 import type { ProtocolsSlice } from "../types.ts";
 
 export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
-  const { set, get, mutate } = ctx;
+  const { set, get, mutate, runtime } = ctx;
   return {
     // ---- GraphQL introspection ----
 
@@ -54,6 +54,8 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       const environment = state.snapshot.environments.find(
         (item) => item.id === state.snapshot.activeEnvironmentId,
       );
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
       set({ introspecting: true, introspectionError: null });
       try {
         // 直接走 sendRequest：不经过脚本管线，也不写请求历史。
@@ -74,9 +76,11 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
             settings: state.snapshot.settings,
           },
         );
+        if (!isOriginWorkspace()) return;
         const schema = parseIntrospection(response);
         set({ introspecting: false, introspectionSchema: schema });
       } catch (error) {
+        if (!isOriginWorkspace()) return;
         set({ introspecting: false, introspectionError: messageOf(error), introspectionSchema: null });
       }
     },
@@ -204,6 +208,8 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
       if (state.runningScenarioId) return;
       const scenario = state.snapshot.scenarios.find((item) => item.id === id);
       if (!scenario) return;
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
       const environment = state.snapshot.environments.find(
         (item) => item.id === state.snapshot.activeEnvironmentId,
       );
@@ -230,7 +236,7 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
               {
                 variables,
                 settings: get().snapshot.settings,
-                signal: new AbortController().signal,
+                signal: runtime?.workspaceAbort?.signal ?? new AbortController().signal,
                 startedAt: stepStart,
                 // 场景执行不走实时视图：SSE 只参与结果汇总，不写入 UI state。
                 onSse: () => {},
@@ -300,6 +306,7 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
           },
         });
 
+        if (!isOriginWorkspace()) return;
         const summary = run.summary;
         const MAX_HISTORY = 50;
         mutate((snapshot) => ({
@@ -339,7 +346,7 @@ export const createProtocolsSlice = (ctx: StoreContext): ProtocolsSlice => {
           error: run.ok ? null : t("store.history.scenarioFailed"),
         }));
       } finally {
-        set({ runningScenarioId: null });
+        if (isOriginWorkspace()) set({ runningScenarioId: null });
       }
     },
 

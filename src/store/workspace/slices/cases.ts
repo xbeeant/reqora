@@ -25,7 +25,7 @@ import type { StoreContext } from "../context.ts";
 import type { CasesSlice } from "../types.ts";
 
 export const createCasesSlice = (ctx: StoreContext): CasesSlice => {
-  const { set, get, commit, mutate, writeDoc, patchDoc } = ctx;
+  const { set, get, commit, mutate, writeDoc, patchDoc, runtime } = ctx;
   return {
     // ---- cases (Apifox 单接口用例) ----
 
@@ -122,10 +122,11 @@ export const createCasesSlice = (ctx: StoreContext): CasesSlice => {
       if (state.runningCaseIds.includes(id)) return;
       const caseItem = state.snapshot.cases.find((item) => item.id === id);
       if (!caseItem) return;
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
       const environment = state.snapshot.environments.find(
         (item) => item.id === state.snapshot.activeEnvironmentId,
       );
-      const controller = new AbortController();
       const startedAt = Date.now();
       set({ runningCaseIds: [...state.runningCaseIds, id] });
 
@@ -139,14 +140,15 @@ export const createCasesSlice = (ctx: StoreContext): CasesSlice => {
           state.snapshot.collections,
           caseItem.requestId,
         ),
-        signal: controller.signal,
+        signal: runtime?.workspaceAbort?.signal ?? new AbortController().signal,
         startedAt,
         onSse: (sse) => {
           const active = get().activeTab;
-          if (active?.kind === "case" && active.id === id) set({ sse });
+          if (isOriginWorkspace() && active?.kind === "case" && active.id === id) set({ sse });
         },
       });
 
+      if (!isOriginWorkspace()) return;
       const summary = summarizeRun(
         result.response,
         result.outcome,
@@ -200,7 +202,9 @@ export const createCasesSlice = (ctx: StoreContext): CasesSlice => {
     },
 
     runCases: async (ids) => {
+      const originEpoch = runtime?.workspaceEpoch;
       for (const id of ids) {
+        if (runtime?.workspaceEpoch !== originEpoch) return;
         await get().runCase(id);
       }
     },

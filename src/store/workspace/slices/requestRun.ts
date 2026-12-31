@@ -169,6 +169,8 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
       const controller = new AbortController();
       const startedAt = Date.now();
       const originTab = state.activeTab;
+      const originEpoch = runtime.workspaceEpoch;
+      const isOriginWorkspace = () => runtime.workspaceEpoch === originEpoch;
       const isOriginActive = () => {
         const activeTab = get().activeTab;
         if (!originTab) return !activeTab;
@@ -210,13 +212,17 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
           signal: controller.signal,
           startedAt,
           onSse: (sse) => {
-            if (isOriginActive()) set({ sse });
+            if (isOriginWorkspace() && isOriginActive()) set({ sse });
           },
           forceBuffered: download,
           skipFullBodyMaterialization: download,
         },
       );
 
+      // A project switch/reload may have completed while the transport was in
+      // flight. Drop every stale side effect before touching the replacement
+      // project's UI state or append-only history stores.
+      if (!isOriginWorkspace()) return;
       set({ isSending: false, sendingTab: null, abortController: null });
       if (isOriginActive()) {
         set({
@@ -302,7 +308,24 @@ export const createRequestRunSlice = (ctx: StoreContext): RequestRunSlice => {
     },
 
     resetWorkspace: async () => {
-      set({ isLoading: true });
+      if (get().schedule && typeof get().stopScenarioSchedule === "function") {
+        get().stopScenarioSchedule();
+      }
+      runtime.workspaceAbort?.abort();
+      runtime.workspaceAbort = new AbortController();
+      runtime.workspaceEpoch = (runtime.workspaceEpoch ?? 0) + 1;
+      get().abortController?.abort();
+      set({
+        isLoading: true,
+        isSending: false,
+        sendingTab: null,
+        abortController: null,
+        runningCaseIds: [],
+        runningScenarioId: null,
+        runningSuiteId: null,
+        benchmarkRunning: false,
+        introspecting: false,
+      });
       try {
         await api.resetWorkspace();
         // 与首次初始化同一条路径：seedSnapshot 只填首批字段，必须过

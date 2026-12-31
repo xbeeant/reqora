@@ -19,7 +19,7 @@ import type { StoreContext } from "../context.ts";
 import type { MiscSlice, RevisionTabRecord } from "../types.ts";
 
 export const createMiscSlice = (ctx: StoreContext): MiscSlice => {
-  const { set, get, commit, mutate } = ctx;
+  const { set, get, commit, mutate, runtime } = ctx;
   return {
     // ---- request revisions (P1-7) ----
 
@@ -231,6 +231,8 @@ export const createMiscSlice = (ctx: StoreContext): MiscSlice => {
         set({ benchmarkError: t("store.send.urlRequired") });
         return;
       }
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
       const environment = state.snapshot.environments.find(
         (item) => item.id === state.snapshot.activeEnvironmentId,
       );
@@ -271,6 +273,7 @@ export const createMiscSlice = (ctx: StoreContext): MiscSlice => {
           total,
           concurrency,
         );
+        if (!isOriginWorkspace()) return;
         set({ benchmarkRunning: false, benchmarkReport: report });
         get().pushConsole({
           level: report.failed > 0 ? "warn" : "info",
@@ -280,6 +283,7 @@ export const createMiscSlice = (ctx: StoreContext): MiscSlice => {
         // Fire-and-forget: a history write failure must never break a load run.
         get().appendHistory(buildBenchmarkRunRecord({ ...recordInput, report, error: null }));
       } catch (error) {
+        if (!isOriginWorkspace()) return;
         const message = messageOf(error);
         set({ benchmarkRunning: false, benchmarkError: message });
         get().appendHistory(buildBenchmarkRunRecord({ ...recordInput, report: null, error: message }));

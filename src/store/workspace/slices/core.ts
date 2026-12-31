@@ -262,6 +262,13 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
     /** Re-load the active project in place — never reload the WebView, which
      * goes blank in Tauri dev until the window is reopened. */
     reinitialize: async (options) => {
+      if (get().schedule && typeof get().stopScenarioSchedule === "function") {
+        get().stopScenarioSchedule();
+      }
+      runtime.workspaceAbort?.abort();
+      runtime.workspaceAbort = new AbortController();
+      runtime.workspaceEpoch = (runtime.workspaceEpoch ?? 0) + 1;
+      get().abortController?.abort();
       if (runtime.persistTimer) {
         clearTimeout(runtime.persistTimer);
         runtime.persistTimer = undefined;
@@ -281,6 +288,14 @@ export const createCoreSlice = (ctx: StoreContext): CoreSlice => {
         scriptOutcome: null,
         sse: emptySseState(),
         sendError: null,
+        isSending: false,
+        sendingTab: null,
+        abortController: null,
+        runningCaseIds: [],
+        runningScenarioId: null,
+        runningSuiteId: null,
+        benchmarkRunning: false,
+        introspecting: false,
         consoleLogs: [],
         activeTab: null,
         tabs: [],

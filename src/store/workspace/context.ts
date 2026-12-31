@@ -33,6 +33,10 @@ export type WorkspaceGet = StoreApi<WorkspaceState>["getState"];
 export interface StoreRuntime {
   persistTimer?: ReturnType<typeof setTimeout>;
   initializationStarted: boolean;
+  /** Monotonic fence for async work bound to the current project snapshot. */
+  workspaceEpoch: number;
+  /** Aborted whenever the active project snapshot is replaced. */
+  workspaceAbort: AbortController;
   /** 行级增量保存的 pending 队列（键 = `${kind}:${id}`，防抖窗口内同实体合并）。 */
   pendingRows: Map<string, DirtyEntry>;
   pendingHistory: Map<string, { id: string; at: number; data: unknown }>;
@@ -51,6 +55,8 @@ export interface StoreRuntime {
 export const createContext = (set: WorkspaceSet, get: WorkspaceGet) => {
   const runtime: StoreRuntime = {
     initializationStarted: false,
+    workspaceEpoch: 0,
+    workspaceAbort: new AbortController(),
     pendingRows: new Map(),
     pendingHistory: new Map(),
     pendingHistoryDeletes: new Set(),

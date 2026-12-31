@@ -6,7 +6,7 @@ import type { StoreContext } from "../context.ts";
 import type { SuitesSlice } from "../types.ts";
 
 export const createSuitesSlice = (ctx: StoreContext): SuitesSlice => {
-  const { set, get, commit, mutate } = ctx;
+  const { set, get, commit, mutate, runtime } = ctx;
   return {
     // ---- test suites ----
 
@@ -75,69 +75,77 @@ export const createSuitesSlice = (ctx: StoreContext): SuitesSlice => {
       const suite = (state.snapshot.suites ?? []).find((item) => item.id === id);
       if (!suite) return;
       if (state.runningSuiteId) return;
+      const originEpoch = runtime?.workspaceEpoch;
+      const isOriginWorkspace = () => runtime?.workspaceEpoch === originEpoch;
       set({ runningSuiteId: id });
       const startedAt = Date.now();
       const results: (SuiteItemResult | null)[] = [];
 
-      for (const item of suite.items) {
-        if (item.kind === "case") {
-          const caseItem = state.snapshot.cases.find((candidate) => candidate.id === item.refId);
-          if (!caseItem) {
-            results.push(null);
-            continue;
+      try {
+        for (const item of suite.items) {
+          if (!isOriginWorkspace()) return;
+          if (item.kind === "case") {
+            const caseItem = state.snapshot.cases.find((candidate) => candidate.id === item.refId);
+            if (!caseItem) {
+              results.push(null);
+              continue;
+            }
+            const caseBefore = Date.now();
+            await get().runCase(caseItem.id);
+            if (!isOriginWorkspace()) return;
+            const summary = get().snapshot.cases.find((candidate) => candidate.id === caseItem.id)
+              ?.lastRun;
+            results.push({
+              itemId: item.id,
+              kind: "case",
+              refId: caseItem.id,
+              name: caseItem.name,
+              ok: summary ? summary.failed === 0 : false,
+              skipped: false,
+              passed: summary?.passed ?? 0,
+              failed: summary?.failed ?? 1,
+              timeMs: summary?.timeMs ?? Date.now() - caseBefore,
+              error: summary?.error,
+            });
+          } else {
+            const scenario = state.snapshot.scenarios.find(
+              (candidate) => candidate.id === item.refId,
+            );
+            if (!scenario) {
+              results.push(null);
+              continue;
+            }
+            const scenarioBefore = Date.now();
+            await get().runScenario(scenario.id);
+            if (!isOriginWorkspace()) return;
+            const summary = get().snapshot.scenarios.find(
+              (candidate) => candidate.id === scenario.id,
+            )?.lastRun;
+            results.push({
+              itemId: item.id,
+              kind: "scenario",
+              refId: scenario.id,
+              name: scenario.name,
+              ok: summary ? summary.failed === 0 : false,
+              skipped: false,
+              passed: summary?.passed ?? 0,
+              failed: summary?.failed ?? 1,
+              timeMs: summary?.timeMs ?? Date.now() - scenarioBefore,
+              error: summary?.steps.find((step) => step.error)?.error,
+            });
           }
-          const caseBefore = Date.now();
-          await get().runCase(caseItem.id);
-          const summary = get().snapshot.cases.find((candidate) => candidate.id === caseItem.id)
-            ?.lastRun;
-          results.push({
-            itemId: item.id,
-            kind: "case",
-            refId: caseItem.id,
-            name: caseItem.name,
-            ok: summary ? summary.failed === 0 : false,
-            skipped: false,
-            passed: summary?.passed ?? 0,
-            failed: summary?.failed ?? 1,
-            timeMs: summary?.timeMs ?? Date.now() - caseBefore,
-            error: summary?.error,
-          });
-        } else {
-          const scenario = state.snapshot.scenarios.find(
-            (candidate) => candidate.id === item.refId,
-          );
-          if (!scenario) {
-            results.push(null);
-            continue;
-          }
-          const scenarioBefore = Date.now();
-          await get().runScenario(scenario.id);
-          const summary = get().snapshot.scenarios.find(
-            (candidate) => candidate.id === scenario.id,
-          )?.lastRun;
-          results.push({
-            itemId: item.id,
-            kind: "scenario",
-            refId: scenario.id,
-            name: scenario.name,
-            ok: summary ? summary.failed === 0 : false,
-            skipped: false,
-            passed: summary?.passed ?? 0,
-            failed: summary?.failed ?? 1,
-            timeMs: summary?.timeMs ?? Date.now() - scenarioBefore,
-            error: summary?.steps.find((step) => step.error)?.error,
-          });
         }
-      }
 
-      const summary = summarizeSuite(suite.items, results, Date.now() - startedAt);
-      mutate((snapshot) => ({
-        ...snapshot,
-        suites: (snapshot.suites ?? []).map((item) =>
-          item.id === id ? { ...item, lastRun: summary } : item,
-        ),
-      }));
-      set({ runningSuiteId: null });
+        const summary = summarizeSuite(suite.items, results, Date.now() - startedAt);
+        mutate((snapshot) => ({
+          ...snapshot,
+          suites: (snapshot.suites ?? []).map((item) =>
+            item.id === id ? { ...item, lastRun: summary } : item,
+          ),
+        }));
+      } finally {
+        if (isOriginWorkspace()) set({ runningSuiteId: null });
+      }
     },
 
   };
