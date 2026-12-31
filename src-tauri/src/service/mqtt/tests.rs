@@ -267,6 +267,108 @@ fn connack_reject_codes() {
     assert!(validate_connack(&v5bad, ProtocolVersion::V5).is_err());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnects_after_more_than_five_recovered_disconnects() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use tauri::ipc::InvokeResponseBody;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let accepted = Arc::new(AtomicU32::new(0));
+    let closed = Arc::new(AtomicBool::new(false));
+    let accepted_server = accepted.clone();
+    let server = tokio::spawn(async move {
+        let mut held = None;
+        for index in 0..7 {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            accepted_server.fetch_add(1, Ordering::SeqCst);
+            let mut header = [0u8; 2];
+            stream.read_exact(&mut header).await.expect("CONNECT header");
+            assert_eq!(header[0], 0x10);
+            assert!(header[1] < 128, "test CONNECT unexpectedly uses multi-byte length");
+            let mut body = vec![0u8; header[1] as usize];
+            stream.read_exact(&mut body).await.expect("CONNECT body");
+            stream
+                .write_all(&[0x20, 0x02, 0x00, 0x00])
+                .await
+                .expect("CONNACK");
+            if index == 6 {
+                held = Some(stream);
+                break;
+            }
+            drop(stream);
+        }
+        if let Some(mut stream) = held {
+            let mut buf = [0u8; 256];
+            loop {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+    });
+
+    let closed_events = closed.clone();
+    let channel: Channel<MqttClientMessage> = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(json) = body
+            && let Ok(message) = serde_json::from_str::<serde_json::Value>(&json)
+            && message["kind"] == "closed"
+        {
+            closed_events.store(true, Ordering::SeqCst);
+        }
+        Ok::<(), tauri::Error>(())
+    });
+    let sessions = new_sessions();
+    connect(
+        &sessions,
+        MqttConnectSpec {
+            host: "127.0.0.1".into(),
+            port,
+            use_tls: false,
+            client_id: Some("reconnect-test".into()),
+            username: None,
+            password: None,
+            version: "3.1.1".into(),
+            keep_alive_secs: Some(60),
+            clean_session: Some(true),
+            verify_tls: None,
+            ca_pem: None,
+            path: None,
+        },
+        "reconnect-session".into(),
+        channel,
+    )
+    .await
+    .expect("initial MQTT connect");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(18);
+    while tokio::time::Instant::now() < deadline
+        && accepted.load(Ordering::SeqCst) < 7
+        && !closed.load(Ordering::SeqCst)
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let reconnected = accepted.load(Ordering::SeqCst) >= 7 && !closed.load(Ordering::SeqCst);
+    let _ = disconnect(&sessions, "reconnect-session").await;
+    if reconnected {
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server shutdown")
+            .expect("server task");
+    } else {
+        server.abort();
+    }
+    assert!(
+        reconnected,
+        "session accepted={} closed={}; a successful reconnect must reset the failure budget",
+        accepted.load(Ordering::SeqCst),
+        closed.load(Ordering::SeqCst),
+    );
+}
+
 #[test]
 fn packet_id_wraps() {
     assert_eq!(next_packet_id(0), 1);

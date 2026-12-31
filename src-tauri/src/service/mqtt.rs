@@ -1109,6 +1109,7 @@ async fn session_loop(
             }
             DriveEnd::Dropped(reason) => match reconnect(&shared, &mut attempt).await {
                 Some(new_stream) => {
+                    attempt = 0;
                     stream = new_stream;
                     state.reset_inflight();
                     emit(
