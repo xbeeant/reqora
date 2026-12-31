@@ -28,6 +28,7 @@ import type {
   WorkspaceSnapshot,
   WorkspaceTombstone,
 } from "../types";
+import { HTTP_METHODS } from "../types.ts";
 // Explicit .ts extensions: Node's native type stripping (bun run test) needs real
 // file paths; Vite/tsc bundler resolution accepts them too.
 import { DEFAULT_MERGE_CONFIG } from "./sse.ts";
@@ -91,6 +92,8 @@ export function emptyRequest(): RequestDraft {
 }
 
 const DOC_STATUSES = new Set(["开发中", "联调中", "已完成", "已废弃"]);
+const HTTP_METHOD_SET = new Set<string>(HTTP_METHODS);
+const HTTP_VERSION_SET = new Set(["auto", "http1", "http2", "http3"]);
 const ASSERTION_SOURCES = new Set<AssertionSpec["source"]>([
   "status",
   "json",
@@ -199,7 +202,9 @@ export function normalizeRequest(
   // payload at all. Normalising it to an empty draft keeps load/import from
   // throwing — that used to leave the WebView stuck on "loading workspace".
   const raw: Partial<RequestDraft> =
-    input && typeof input === "object" ? input : {};
+    input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const base = emptyRequest();
+  const field = raw as Record<string, unknown>;
   const doc = raw.doc ?? emptyDoc();
   // `__collection` is a transient auth-resolution cache injected by the MCP
   // request finder. It embeds the whole collection and, when copied into a
@@ -208,8 +213,19 @@ export function normalizeRequest(
     __collection?: unknown;
   };
   return {
-    ...emptyRequest(),
+    ...base,
     ...clean,
+    id: typeof field.id === "string" && field.id !== "" ? field.id : base.id,
+    name: typeof field.name === "string" ? field.name : base.name,
+    url: typeof field.url === "string" ? field.url : "",
+    method:
+      typeof field.method === "string" && HTTP_METHOD_SET.has(field.method)
+        ? (field.method as RequestDraft["method"])
+        : base.method,
+    httpVersion:
+      typeof field.httpVersion === "string" && HTTP_VERSION_SET.has(field.httpVersion)
+        ? (field.httpVersion as RequestDraft["httpVersion"])
+        : base.httpVersion,
     headers: normalizeKeyValueRows(raw.headers, "header", true),
     query: normalizeKeyValueRows(raw.query, "query", true),
     // Old snapshots have no pathVariables; normalise to a stable row shape so
@@ -229,15 +245,15 @@ export function normalizeRequest(
       : [],
     body: normalizeRequestBody(raw.body),
     auth: asObject(raw.auth) ? (raw.auth as AuthSpec) : { type: "none" },
-    description: raw.description ?? "",
-    folder: raw.folder ?? "",
+    description: typeof field.description === "string" ? field.description : "",
+    folder: typeof field.folder === "string" ? field.folder : "",
     protocol:
       raw.protocol === "http" || raw.protocol === "ws" || raw.protocol === "tcp" ||
       raw.protocol === "mqtt" || raw.protocol === "soap"
         ? raw.protocol
         : "http",
-    preScript: raw.preScript ?? "",
-    postScript: raw.postScript ?? "",
+    preScript: typeof field.preScript === "string" ? field.preScript : "",
+    postScript: typeof field.postScript === "string" ? field.postScript : "",
     assertions: normalizeAssertions(raw.assertions),
     stream: raw.stream === "on" || raw.stream === "off" ? raw.stream : "auto",
     doc: {
@@ -548,6 +564,25 @@ function stringRecord(value: unknown): Record<string, string> {
   return out;
 }
 
+/** Explicit empty-folder list: drop non-strings and canonicalise like the tree. */
+function normalizeFolderPaths(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const normalized = entry
+      .split("/")
+      .map((segment) => segment.trim())
+      .filter(Boolean)
+      .join("/");
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
 export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
   const base = emptySnapshot();
   const source = (asObject(raw as unknown) ?? {}) as Partial<WorkspaceSnapshot>;
@@ -558,6 +593,7 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
     ...source,
     collections: recordArray<WorkspaceSnapshot["collections"][number]>(source.collections).map((collection) => ({
       ...collection,
+      folders: normalizeFolderPaths(collection.folders),
       auth: normalizeCollectionAuth(collection.auth),
       items: recordArray<RequestDraft>(collection.items).map((item) => normalizeRequest(item)),
     })),

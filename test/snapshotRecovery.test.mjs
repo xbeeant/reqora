@@ -155,3 +155,61 @@ test("normalize recovery repairs malformed nested key/value rows", () => {
     [["seed", "1"]],
   );
 });
+
+test("normalizeSnapshot repairs scalar and folder types that tree helpers assume", async () => {
+  const { createFolderInTree } = await import("../src/lib/collectionTree.ts");
+  const snapshot = normalizeSnapshot({
+    version: 1,
+    collections: [
+      {
+        id: "c",
+        name: "x",
+        folders: 42,
+        items: [
+          {
+            id: "r",
+            name: 4,
+            folder: 9,
+            method: 7,
+            url: {},
+            description: [],
+            preScript: 1,
+            postScript: {},
+            httpVersion: 2,
+          },
+        ],
+      },
+    ],
+  });
+
+  const collection = snapshot.collections[0];
+  assert.deepEqual(collection.folders, []);
+  const item = collection.items[0];
+  assert.equal(item.id, "r");
+  assert.equal(item.name, "未命名请求");
+  assert.equal(item.folder, "");
+  assert.equal(item.method, "GET");
+  assert.equal(item.url, "");
+  assert.equal(item.description, "");
+  assert.equal(item.preScript, "");
+  assert.equal(item.postScript, "");
+  assert.equal(item.httpVersion, "auto");
+
+  // These paths used to throw on the malformed scalar/container values.
+  assert.doesNotThrow(() => createFolderInTree(snapshot.collections, "c", "a/b"));
+  assert.doesNotThrow(() => item.folder.trim());
+});
+
+test("normalizeSnapshot canonicalises explicit folder paths", () => {
+  const snapshot = normalizeSnapshot({
+    version: 1,
+    collections: [
+      {
+        id: "c",
+        name: "x",
+        folders: [" a / b ", "a/b", "", 7, "c//d", "c/d"],
+      },
+    ],
+  });
+  assert.deepEqual(snapshot.collections[0].folders, ["a/b", "c/d"]);
+});
