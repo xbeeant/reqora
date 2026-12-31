@@ -285,6 +285,37 @@ test("a storage that throws during startup falls back without blocking app boot"
   }
 });
 
+test("a failed migration write keeps the legacy keys so the next startup retries", async () => {
+  data.clear();
+  data.set("reqora.layout", "stacked");
+  __testResetAppConfig();
+
+  const originalSetItem = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = (key, value) => {
+    if (key === STORAGE_KEY) throw new Error("quota exceeded");
+    originalSetItem(key, value);
+  };
+  try {
+    // Migration succeeds in memory, but the unified write fails.
+    assert.equal(await getLayout(), "stacked");
+    assert.equal(data.has(STORAGE_KEY), false);
+    assert.equal(
+      data.get("reqora.layout"),
+      "stacked",
+      "legacy key must survive a failed unified write",
+    );
+  } finally {
+    globalThis.localStorage.setItem = originalSetItem;
+  }
+
+  // Restart after storage recovers: the kept legacy key is migrated and the
+  // value is no longer lost.
+  __testResetAppConfig();
+  assert.equal(await getLayout(), "stacked");
+  assert.equal(data.has("reqora.layout"), false);
+  assert.equal(JSON.parse(data.get(STORAGE_KEY)).layout, "stacked");
+});
+
 test("UI configuration consumers use the unified document instead of legacy keys", () => {
   assert.doesNotMatch(source("../src/App.tsx"), /reqora\.sideView/);
   assert.doesNotMatch(source("../src/components/RequestDetail.tsx"), /reqora\.layout/);

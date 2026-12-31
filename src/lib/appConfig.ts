@@ -308,11 +308,12 @@ function readLocalMirror(): AppConfig {
   return parsed ? sanitizeConfig(parsed) : { version: VERSION };
 }
 
-async function writeRaw(config: AppConfig): Promise<void> {
+/** Returns true when at least one persistence layer accepted the write. */
+async function writeRaw(config: AppConfig): Promise<boolean> {
   if (isDesktop()) {
     try {
       await api.saveAppConfig(JSON.stringify(config));
-      return;
+      return true;
     } catch {
       // IPC unavailable (headless): keep the localStorage mirror in sync.
     }
@@ -321,10 +322,12 @@ async function writeRaw(config: AppConfig): Promise<void> {
   if (store) {
     try {
       store.setItem(STORAGE_KEY, JSON.stringify(config));
+      return true;
     } catch {
       // Quota / privacy mode: persistence is best effort.
     }
   }
+  return false;
 }
 
 /**
@@ -332,10 +335,14 @@ async function writeRaw(config: AppConfig): Promise<void> {
  * delete them so each value lives in exactly one place. Runs once at load;
  * idempotent across restarts because the legacy keys are removed on first run.
  */
-function migrateLegacy(base: AppConfig): boolean {
+function migrateLegacy(base: AppConfig): { changed: boolean; legacyKeys: string[] } {
   const store = storage();
-  if (!store) return false;
+  if (!store) return { changed: false, legacyKeys: [] };
   let changed = false;
+  const legacyKeys: string[] = [];
+  const noteLegacy = (key: string) => {
+    if (store.getItem(key) !== null && !legacyKeys.includes(key)) legacyKeys.push(key);
+  };
 
   // 旧键存在即视为「尚未迁移完成」，无论统一配置里是否已有 collab（重置 /
   // 默认值也会写入一个空 collab）。合并语义：统一配置里已有的真实数据优先，
@@ -414,9 +421,12 @@ function migrateLegacy(base: AppConfig): boolean {
     }
   }
 
-  // Legacy keys are removed even when the unified document already holds a
-  // value for that field. Otherwise superseded keys linger forever and can
-  // resurrect stale values if the unified field is later cleared/corrupted.
+  // Legacy keys are removed (by the caller, after the unified document has
+  // been persisted) even when the unified document already holds a value for
+  // that field. Otherwise superseded keys linger forever and can resurrect
+  // stale values if the unified field is later cleared/corrupted. Removing
+  // before persistence succeeds would lose the migrated values on a quota /
+  // IPC failure — the next startup would find neither copy.
   for (const key of [
     LEGACY_COLLAB_KEY,
     LEGACY_DOCSITE_KEY,
@@ -424,12 +434,20 @@ function migrateLegacy(base: AppConfig): boolean {
     LEGACY_LAYOUT_KEY,
     ...LEGACY_MCP_KEYS,
   ]) {
-    if (store.getItem(key) !== null) {
+    noteLegacy(key);
+  }
+  if (legacyKeys.length > 0) changed = true;
+  return { changed, legacyKeys };
+}
+
+function removeLegacyKeys(store: Storage, keys: string[]): void {
+  for (const key of keys) {
+    try {
       store.removeItem(key);
-      changed = true;
+    } catch {
+      // A storage that accepts nothing can only retry cleanup next load.
     }
   }
-  return changed;
 }
 
 /**
@@ -446,14 +464,24 @@ export function ensureLoaded(): Promise<void> {
       } catch {
         // A blocked WebView storage must not brick boot or lose access to the app.
       }
-      let changed = false;
+      let migration: { changed: boolean; legacyKeys: string[] } = {
+        changed: false,
+        legacyKeys: [],
+      };
       try {
-        changed = migrateLegacy(current);
+        migration = migrateLegacy(current);
       } catch {
         // Some embedded WebViews expose localStorage but throw on every method.
       }
       cache = current;
-      if (changed) await writeRaw(cache).catch(() => undefined);
+      if (migration.changed) {
+        const persisted = await writeRaw(cache).catch(() => false);
+        // Only drop the legacy copy once the unified document is durable.
+        // If persistence failed, keep the legacy keys so the next startup can
+        // retry the migration instead of resurrecting nothing.
+        const store = storage();
+        if (persisted && store) removeLegacyKeys(store, migration.legacyKeys);
+      }
       loaded = true;
     })();
   }
