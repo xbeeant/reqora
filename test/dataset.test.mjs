@@ -53,6 +53,12 @@ test("parseCsvDataset：字段中间的引号按普通字符处理", () => {
   assert.deepEqual(parsed.rows, [{ name: "Alice", note: 'He said "hi"' }]);
 });
 
+test("parseCsvDataset：未闭合的引号拒绝为损坏数据", () => {
+  const parsed = parseCsvDataset('name,note\nAlice,"never closed\nnext,row\n');
+  assert.equal(parsed.rows.length, 0);
+  assert.match(parsed.error ?? "", /引号未闭合/);
+});
+
 test("parseCsvDataset：超过 200 行截断并提示", () => {
   const lines = ["a"];
   for (let index = 0; index < 205; index += 1) lines.push(String(index));

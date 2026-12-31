@@ -493,7 +493,7 @@ fn split_csv_line(line: &str) -> Vec<String> {
         .collect()
 }
 
-fn split_csv_records(text: &str) -> Vec<String> {
+fn split_csv_records(text: &str) -> Result<Vec<String>, String> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut records = Vec::new();
     let mut current = String::new();
@@ -531,15 +531,21 @@ fn split_csv_records(text: &str) -> Vec<String> {
             current.push(ch);
         }
     }
+    if quoted {
+        return Err("CSV 引号未闭合".into());
+    }
     if !current.trim().is_empty() {
         records.push(current);
     }
-    records
+    Ok(records)
 }
 
 /// Parse CSV text into dataset columns + row objects (Web `parseCsvDataset`).
 pub fn parse_csv_dataset(text: &str) -> (Vec<String>, Vec<Value>, Option<String>) {
-    let records = split_csv_records(text);
+    let records = match split_csv_records(text) {
+        Ok(records) => records,
+        Err(error) => return (Vec::new(), Vec::new(), Some(error)),
+    };
     if records.len() < 2 {
         return (Vec::new(), Vec::new(), Some("数据集至少需要表头 + 1 行数据".into()));
     }
@@ -747,6 +753,12 @@ mod tests {
         assert_eq!(error.as_deref(), Some("表头存在空列名"));
         let (_, _, error) = parse_csv_dataset("a,b,a\n1,2,3");
         assert_eq!(error.as_deref(), Some("表头存在重复列名"));
+
+        let (columns, rows, error) =
+            parse_csv_dataset("name,note\nAlice,\"never closed\nnext,row\n");
+        assert!(columns.is_empty());
+        assert!(rows.is_empty());
+        assert!(error.as_deref().is_some_and(|message| message.contains("引号未闭合")));
 
         let mut many = String::from("id\n");
         for index in 0..205 {

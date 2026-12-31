@@ -15,22 +15,40 @@ interface YLine {
 export function parseMinimalYaml(text: string): unknown {
   const all: YLine[] = [];
   const rawLines = text.split(/\r?\n/);
+  let blockParentIndent: number | null = null;
   for (let idx = 0; idx < rawLines.length; idx++) {
     const raw = rawLines[idx];
+    const leading = raw.match(/^ */)?.[0].length ?? 0;
+    const withoutIndent = raw.slice(leading);
+    if (blockParentIndent !== null) {
+      if (withoutIndent.trim() === "") {
+        all.push({ line: idx + 1, indent: blockParentIndent + 1, content: "" });
+        continue;
+      }
+      if (leading > blockParentIndent) {
+        all.push({
+          line: idx + 1,
+          indent: leading,
+          content: withoutIndent.replace(/\r$/, ""),
+        });
+        continue;
+      }
+      blockParentIndent = null;
+    }
+    if (/^ *\t/.test(raw)) {
+      throw new Error(`YAML 解析失败：第 ${idx + 1} 行使用了 Tab 缩进，请改为空格缩进`);
+    }
     if (/^\s*---\s*(#.*)?$/.test(raw)) {
       if (all.some((l) => l.content !== "")) break; // 第二个文档开始，忽略余下内容
       continue;
     }
     if (/^\s*\.\.\.\s*$/.test(raw)) break;
-    const noIndent = raw.replace(/^[ ]+/, "");
-    const indent = raw.length - noIndent.length;
-    if (noIndent.includes("\t")) {
-      throw new Error(`YAML 解析失败：第 ${idx + 1} 行使用了 Tab 缩进，请改为空格缩进`);
-    }
-    const content = noIndent.replace(/\r$/, "");
+    const indent = leading;
+    const content = withoutIndent.replace(/\r$/, "");
     if (content.trim() === "") continue;
     if (content.trimStart().startsWith("#")) continue;
     all.push({ line: idx + 1, indent, content });
+    if (/:\s*[|>][+-]?\s*(?:#.*)?$/.test(content)) blockParentIndent = indent;
   }
   const first = all[0];
   if (!first) throw new Error("YAML 解析失败：没有可解析的内容");
@@ -126,11 +144,19 @@ function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string
       }
     } else if (/^[|>][+-]?$/.test(valueRaw)) {
       // 块标量：收集后续所有更深缩进的行
-      const parts: string[] = [];
+      const rawParts: YLine[] = [];
       while (i < items.length && items[i].indent > indent) {
-        parts.push(items[i].content);
+        rawParts.push(items[i]);
         i++;
       }
+      const baseIndent = rawParts
+        .filter((line) => line.content !== "")
+        .reduce((minimum, line) => Math.min(minimum, line.indent), Number.POSITIVE_INFINITY);
+      const parts = rawParts.map((line) =>
+        line.content === ""
+          ? ""
+          : `${" ".repeat(Math.max(0, line.indent - baseIndent))}${line.content}`,
+      );
       out[key] = valueRaw.startsWith(">") ? parts.join(" ") : parts.join("\n");
     } else {
       out[key] = parseYamlScalar(valueRaw);

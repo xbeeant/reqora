@@ -15,6 +15,7 @@ import {
   importPostmanEnvironment,
   previewImport,
 } from "../src/lib/transfer.ts";
+import { parseMinimalYaml } from "../src/lib/transfer/yaml.ts";
 
 function snapshot(collections, environments = []) {
   return {
@@ -288,6 +289,16 @@ paths:
   assert.equal(ping.doc.paramMeta[`q:${q.id}`].example, "hello");
   const submit = r.collections[0].items[1];
   assert.deepEqual(JSON.parse(submit.body.content), { a: 1, b: [true, null, "x"] });
+});
+
+test("YAML 块标量保留 Markdown 标题、空行、Tab 与后续映射", () => {
+  const parsed = parseMinimalYaml(
+    "description: |\n  # Heading\n\n  second\tline\nnext: 1\n",
+  );
+  assert.deepEqual(parsed, {
+    description: "# Heading\n\nsecond\tline",
+    next: 1,
+  });
 });
 
 test("importOpenApi 对解析不了的输入抛出带说明的错误", () => {

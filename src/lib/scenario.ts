@@ -225,7 +225,7 @@ function splitCsvLine(line: string): string[] {
 }
 
 /** 按 CSV 记录拆分；引号字段内的换行保留为单元格内容。 */
-function splitCsvRecords(text: string): string[] {
+function splitCsvRecords(text: string): { records: string[]; error?: string } {
   const normalized = text.replace(/\r\n?/g, "\n");
   const records: string[] = [];
   let current = "";
@@ -259,8 +259,11 @@ function splitCsvRecords(text: string): string[] {
       current += ch;
     }
   }
+  if (quoted) {
+    return { records: [], error: "CSV 引号未闭合" };
+  }
   if (current.trim() !== "") records.push(current);
-  return records;
+  return { records };
 }
 
 /**
@@ -272,7 +275,9 @@ export function parseCsvDataset(text: string): {
   rows: Record<string, string>[];
   error?: string;
 } {
-  const nonEmpty = splitCsvRecords(text);
+  const split = splitCsvRecords(text);
+  if (split.error) return { columns: [], rows: [], error: split.error };
+  const nonEmpty = split.records;
   if (nonEmpty.length < 2) {
     return { columns: [], rows: [], error: "数据集至少需要表头 + 1 行数据" };
   }

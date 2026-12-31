@@ -44,6 +44,15 @@ test("kv: colons inside values survive; quoted keys with colons work", () => {
   ]);
 });
 
+test("kv: separator choice preserves tabs and spaces in values", () => {
+  assert.deepEqual(rowsOf("a=b\tc"), [
+    { key: "a", value: "b\tc", description: "" },
+  ]);
+  assert.deepEqual(rowsOf("description: time: 12:00"), [
+    { key: "description", value: "time: 12:00", description: "" },
+  ]);
+});
+
 test("json: nested objects and arrays flatten to dotted / indexed paths", () => {
   const text = JSON.stringify({
     user: { id: 1, name: "Ada", active: true, extra: null },

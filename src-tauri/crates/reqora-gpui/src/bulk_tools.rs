@@ -166,8 +166,8 @@ fn non_empty_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// First `:` / `=` outside a quoted cell, so `"a:b": 1` splits after the quote.
-fn first_separator(line: &str) -> Option<char> {
+/// First KV delimiter outside a quoted cell. Whichever appears first wins.
+fn first_key_value_separator(line: &str) -> Option<(usize, char)> {
     let chars: Vec<char> = line.chars().collect();
     let mut in_quotes = false;
     let mut index = 0;
@@ -182,8 +182,8 @@ fn first_separator(line: &str) -> Option<char> {
             index += 1;
             continue;
         }
-        if !in_quotes && (ch == ':' || ch == '=') {
-            return Some(ch);
+        if !in_quotes && (ch == ':' || ch == '=' || ch == '\t') {
+            return Some((index, ch));
         }
         index += 1;
     }
@@ -202,23 +202,20 @@ fn bounded(mut rows: Vec<BulkRow>) -> (Vec<BulkRow>, bool) {
 fn parse_key_value_text(text: &str) -> BulkParseResult {
     let mut rows = Vec::new();
     for line in non_empty_lines(text) {
-        let has_tab = line.contains('\t');
-        let first = first_separator(&line);
-        let separator = if has_tab { '\t' } else { first.unwrap_or(':') };
-        let cells = if has_tab || first.is_some() {
-            split_quoted(&line, separator)
+        let chars: Vec<char> = line.chars().collect();
+        let (key, value) = if let Some((index, _)) = first_key_value_separator(&line) {
+            (
+                chars[..index].iter().collect::<String>(),
+                chars[index + 1..].iter().collect::<String>(),
+            )
         } else {
-            vec![line]
+            (line, String::new())
         };
-        let key = unquote(cells.first().map(String::as_str).unwrap_or(""));
+        let key = unquote(key.trim());
         if key.trim().is_empty() {
             continue;
         }
-        let value = if cells.len() > 1 {
-            cells[1..].join(&separator.to_string())
-        } else {
-            String::new()
-        };
+        let value = unquote(value.trim());
         rows.push(row(&key, &value, ""));
     }
     let (rows, truncated) = bounded(rows);
@@ -668,6 +665,19 @@ mod tests {
         assert_eq!(replaced.items.len(), 2);
         assert_eq!(replaced.items[0]["id"], "a");
         assert_eq!(replaced.items[1]["id"], "gen");
+    }
+
+    #[test]
+    fn key_value_separator_preserves_tabs_and_spaces_in_values() {
+        let tab = parse_bulk_text("a=b\tc", BulkFormat::Kv);
+        assert_eq!(tab.rows.len(), 1);
+        assert_eq!(tab.rows[0].key, "a");
+        assert_eq!(tab.rows[0].value, "b\tc");
+
+        let colon = parse_bulk_text("description: time: 12:00", BulkFormat::Kv);
+        assert_eq!(colon.rows.len(), 1);
+        assert_eq!(colon.rows[0].key, "description");
+        assert_eq!(colon.rows[0].value, "time: 12:00");
     }
 
     #[test]

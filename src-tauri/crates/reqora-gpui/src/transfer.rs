@@ -284,23 +284,55 @@ fn slug(text: &str) -> String {
 
 // ------------------------------------------------------------ YAML 读写 ----
 
+#[derive(Clone)]
 struct YLine {
     indent: usize,
     text: String,
 }
 
-fn yaml_lines(text: &str) -> Vec<YLine> {
+fn is_yaml_block_scalar_header(text: &str) -> bool {
+    let Some((_, rest)) = split_yaml_pair(text) else {
+        return false;
+    };
+    let marker = rest.split('#').next().unwrap_or(rest.as_str()).trim();
+    let mut chars = marker.chars();
+    matches!(chars.next(), Some('|' | '>'))
+        && (chars.next().is_none()
+            || (matches!(chars.next(), Some('+' | '-')) && chars.next().is_none()))
+}
+
+fn yaml_lines(text: &str) -> Result<Vec<YLine>, String> {
     let mut lines = Vec::new();
-    for raw in text.lines() {
-        let expanded = raw.replace('\t', "  ");
-        let trimmed = expanded.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+    let mut block_parent: Option<usize> = None;
+    for (line_no, raw) in text.lines().enumerate() {
+        let leading = raw.chars().take_while(|ch| *ch == ' ').count();
+        let rest = raw.get(leading..).unwrap_or("");
+        if let Some(parent) = block_parent {
+            if rest.trim().is_empty() {
+                lines.push(YLine { indent: parent + 1, text: String::new() });
+                continue;
+            }
+            if leading > parent {
+                lines.push(YLine { indent: leading, text: rest.trim_end().to_string() });
+                continue;
+            }
+            block_parent = None;
+        }
+        if rest.starts_with('\t') {
+            return Err(format!("第 {} 行使用了 Tab 缩进，请改为空格缩进", line_no + 1));
+        }
+        let content = rest.trim_end();
+        if content.trim().is_empty() || content.trim_start().starts_with('#') {
             continue;
         }
-        let indent = expanded.len() - trimmed.len();
-        lines.push(YLine { indent, text: trimmed.trim_end().to_string() });
+        let indent = leading;
+        let text = content.to_string();
+        if is_yaml_block_scalar_header(&text) {
+            block_parent = Some(indent);
+        }
+        lines.push(YLine { indent, text });
     }
-    lines
+    Ok(lines)
 }
 
 fn split_top_level(input: &str, delimiter: char) -> Vec<String> {
@@ -407,7 +439,35 @@ fn unquote_yaml(value: &str) -> String {
 }
 
 fn parse_yaml_scalar(raw: &str) -> Value {
-    let trimmed = raw.trim();
+    let mut quote: Option<char> = None;
+    let mut comment_at = None;
+    let mut escaped = false;
+    for (index, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote == Some('"') {
+            escaped = true;
+            continue;
+        }
+        if let Some(active) = quote {
+            if ch == active {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '#'
+            && (index == 0 || raw[..index].chars().next_back().is_some_and(char::is_whitespace))
+        {
+            comment_at = Some(index);
+            break;
+        }
+    }
+    let trimmed = &raw[..comment_at.unwrap_or(raw.len())];
+    let trimmed = trimmed.trim();
     if trimmed.is_empty() {
         return Value::Null;
     }
@@ -502,15 +562,27 @@ impl YamlParser {
                 }
             } else if rest.starts_with('|') || rest.starts_with('>') {
                 let folded = rest.starts_with('>');
-                let mut collected: Vec<String> = Vec::new();
+                let mut collected: Vec<YLine> = Vec::new();
                 while let Some(next) = self.peek() {
                     if next.indent <= indent {
                         break;
                     }
-                    collected.push(next.text.clone());
+                    collected.push(next.clone());
                     self.pos += 1;
                 }
-                Value::String(if folded { collected.join(" ") } else { collected.join("\n") })
+                let base_indent = collected.iter()
+                    .filter(|line| !line.text.is_empty())
+                    .map(|line| line.indent)
+                    .min()
+                    .unwrap_or(indent + 1);
+                let parts: Vec<String> = collected.iter().map(|line| {
+                    if line.text.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", " ".repeat(line.indent.saturating_sub(base_indent)), line.text)
+                    }
+                }).collect();
+                Value::String(if folded { parts.join(" ") } else { parts.join("\n") })
             } else {
                 parse_yaml_scalar(&rest)
             };
@@ -579,7 +651,7 @@ impl YamlParser {
 /// quoted scalars, block literals) — enough for OpenAPI / Insomnia / test
 /// assets documents handled by the import dialog.
 pub fn parse_yaml(text: &str) -> Result<Value, String> {
-    let lines = yaml_lines(text);
+    let lines = yaml_lines(text)?;
     if lines.is_empty() {
         return Ok(Value::Null);
     }
@@ -3952,6 +4024,14 @@ mod tests {
         });
         let yaml = to_yaml(&doc);
         assert_eq!(parse_yaml(&yaml).expect("special characters must round-trip"), doc);
+    }
+
+    #[test]
+    fn yaml_block_scalar_preserves_hash_blank_lines_tabs_and_comments() {
+        let text = "description: |\n  # Heading\n\n  second\tline\nnext: 1 # numeric comment\n";
+        let parsed = parse_yaml(text).expect("yaml parses");
+        assert_eq!(parsed["description"], "# Heading\n\nsecond\tline");
+        assert_eq!(parsed["next"], 1);
     }
 
     #[test]

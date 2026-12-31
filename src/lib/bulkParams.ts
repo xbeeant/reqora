@@ -68,8 +68,8 @@ function nonEmptyLines(text: string): string[] {
     .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith("//"));
 }
 
-/** First `:` / `=` outside a quoted cell, so `"a:b": 1` splits on the colon after the quote. */
-function firstSeparator(line: string): string | null {
+/** First KV delimiter outside a quoted cell. Whichever appears first wins. */
+function firstKeyValueSeparator(line: string): { index: number; separator: string } | null {
   let inQuotes = false;
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
@@ -81,7 +81,9 @@ function firstSeparator(line: string): string | null {
       inQuotes = !inQuotes;
       continue;
     }
-    if (!inQuotes && (char === ":" || char === "=")) return char;
+    if (!inQuotes && (char === ":" || char === "=" || char === "\t")) {
+      return { index, separator: char };
+    }
   }
   return null;
 }
@@ -95,12 +97,12 @@ function bounded(rows: BulkRow[]): { rows: BulkRow[]; truncated: boolean } {
 function parseKeyValueText(text: string): BulkParseResult {
   const rows: BulkRow[] = [];
   for (const line of nonEmptyLines(text)) {
-    const tab = line.includes("\t");
-    const separator = tab ? "\t" : (firstSeparator(line) ?? ":");
-    const cells = tab || firstSeparator(line) ? splitQuoted(line, separator) : [line];
-    const key = unquote(cells[0] ?? "");
+    const split = firstKeyValueSeparator(line);
+    const rawKey = split ? line.slice(0, split.index) : line;
+    const rawValue = split ? line.slice(split.index + 1) : "";
+    const key = unquote(rawKey.trim());
     if (!key.trim()) continue; // a bare "value" line carries no parameter name
-    const value = cells.length > 1 ? cells.slice(1).join(separator) : "";
+    const value = unquote(rawValue.trim());
     rows.push(row(key, value));
   }
   const result = bounded(rows);
