@@ -54,13 +54,15 @@ pub struct SenderHandle(Arc<(Mutex<Shared>, Condvar)>);
 
 impl SenderHandle {
     pub fn send(&self, intent: Intent) -> Result<(), std::sync::mpsc::SendError<Intent>> {
-        // Cancellation must reach the in-flight `select!` immediately, even
-        // while the serial worker is awaiting the HTTP future.
-        if matches!(intent, Intent::CancelSend(_)) {
-            crate::engine::cancel_current();
-        }
         let (lock, condvar) = &*self.0;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Cancellation must reach the in-flight `select!` immediately, even
+        // while the serial worker is awaiting the HTTP future.
+        if matches!(intent, Intent::CancelSend(_))
+            && let Some(token) = &state.cancel
+        {
+            token.cancel();
+        }
         if state.closed {
             return Err(std::sync::mpsc::SendError(intent));
         }
@@ -364,6 +366,8 @@ struct Shared {
     viewport: (f32, f32),
     /// A debounced autosave timer is already scheduled for this worker.
     autosave_timer: bool,
+    /// Cancel token for the send currently in flight on this workspace.
+    cancel: Option<Arc<crate::engine::CancelToken>>,
     closed: bool,
 }
 
@@ -383,6 +387,7 @@ impl Workspace {
                 subscribers: Vec::new(),
                 viewport: (1536., 975.),
                 autosave_timer: false,
+                cancel: None,
                 closed: false,
             }),
             Condvar::new(),
@@ -409,8 +414,10 @@ impl Workspace {
         if state.closed {
             return;
         }
-        if matches!(intent, Intent::CancelSend(_)) {
-            crate::engine::cancel_current();
+        if matches!(intent, Intent::CancelSend(_))
+            && let Some(token) = &state.cancel
+        {
+            token.cancel();
         }
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
@@ -487,6 +494,13 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
                 return None;
             }
             let task = state.queue.pop_front().unwrap();
+            // Re-apply cancellation at pop time: a CancelSend queued while the
+            // send was still arming would otherwise miss the token.
+            if matches!(task.intent, Intent::CancelSend(_))
+                && let Some(token) = &state.cancel
+            {
+                token.cancel();
+            }
             // Generation gate: never publish a result older than the latest one.
             if task.generation < state.published {
                 return Some((task, None, false));
@@ -531,7 +545,13 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
                 &task.intent,
                 Intent::SendRequest(_) | Intent::SendCurrent | Intent::SendCurrentDownload
             );
-            let cancel_token = cancellable.then(crate::engine::arm_cancel_scope);
+            let cancel_token = cancellable.then(|| {
+                let token = crate::engine::CancelToken::new();
+                let (lock, _) = &*shared;
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                state.cancel = Some(token.clone());
+                token
+            });
             tokio::spawn(async move {
                 let result = match cancel_token {
                     Some(token) => {
@@ -540,7 +560,11 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
                             scoped,
                             apply(task.generation, previous, task.intent),
                         ).await;
-                        crate::engine::clear_cancel_scope(&token);
+                        let (lock, _) = &*shared2;
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.cancel.as_ref().is_some_and(|current| Arc::ptr_eq(current, &token)) {
+                            state.cancel = None;
+                        }
                         value
                     }
                     None => apply(task.generation, previous, task.intent).await,
@@ -8601,10 +8625,6 @@ async fn apply_inner(
             state_toast_and_log(&mut state, "ok", format!("已取消冻结标签页 {id}"));
         }
         Intent::CancelSend(_) => {
-            // The queue may process `CancelSend` before the spawned send future
-            // is first polled; arm/notify the active token again here so
-            // cancellation cannot be lost to scheduling order.
-            crate::engine::cancel_current();
             state.is_sending = false;
             push_console_log(&mut state, "warn", "http", "请求已取消");
             toast(&mut state, "warn", "已取消当前请求");

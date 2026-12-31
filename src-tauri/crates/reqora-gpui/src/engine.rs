@@ -831,11 +831,11 @@ pub struct CancelToken {
 }
 
 impl CancelToken {
-    fn new() -> Arc<Self> {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self { cancelled: AtomicBool::new(false), notify: Notify::new() })
     }
 
-    fn cancel(&self) {
+    pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
     }
@@ -857,38 +857,8 @@ tokio::task_local! {
     static CURRENT_CANCEL: Arc<CancelToken>;
 }
 
-static ACTIVE_CANCEL: OnceLock<Mutex<Option<Arc<CancelToken>>>> = OnceLock::new();
-
-fn active_cancel() -> &'static Mutex<Option<Arc<CancelToken>>> {
-    ACTIVE_CANCEL.get_or_init(|| Mutex::new(None))
-}
-
-/// Arm a fresh token before spawning a heavy send. The token is read by the
-/// send future through `CURRENT_CANCEL`, while `cancel_current` can cancel it
-/// from the serial queue even before the send future is polled.
-pub fn arm_cancel_scope() -> Arc<CancelToken> {
-    let token = CancelToken::new();
-    *active_cancel().lock().unwrap_or_else(|error| error.into_inner()) = Some(token.clone());
-    token
-}
-
-pub fn clear_cancel_scope(token: &Arc<CancelToken>) {
-    let mut guard = active_cancel().lock().unwrap_or_else(|error| error.into_inner());
-    if guard.as_ref().is_some_and(|current| Arc::ptr_eq(current, token)) {
-        *guard = None;
-    }
-}
-
 pub async fn with_cancel_scope<F: std::future::Future>(token: Arc<CancelToken>, future: F) -> F::Output {
     CURRENT_CANCEL.scope(token, future).await
-}
-
-/// Abort the in-flight request owned by the serial workspace worker.
-pub fn cancel_current() {
-    let guard = active_cancel().lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(token) = guard.as_ref() {
-        token.cancel();
-    }
 }
 
 fn send_cancel_token() -> Arc<CancelToken> {
