@@ -5,6 +5,7 @@ import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import type { OpenTab, RequestDraft } from "../types";
 import { InlineRenameInput } from "./ui";
+import { nextTabIndex } from "../lib/keyboardNavigation.ts";
 
 const methodClass = (method: string) => `wb-method-${method.toLowerCase()}`;
 
@@ -121,7 +122,7 @@ export function RequestTabs() {
   );
 
   return (
-    <div className="wb-tabs scrollbar-thin">
+    <div className="wb-tabs scrollbar-thin" role="tablist">
       {items.map((tab, index) => {
         const caseItem = tab.kind === "case" ? caseById.get(tab.id) : undefined;
         const scenarioItem =
@@ -166,6 +167,7 @@ export function RequestTabs() {
             className={`wb-tab ${isActive ? "active" : ""}`}
             role="tab"
             aria-selected={isActive}
+            tabIndex={isActive ? 0 : -1}
             title={
               revisionRecord
                 ? t("request.tabs.title.revision", { name })
@@ -183,6 +185,25 @@ export function RequestTabs() {
             // fresh copy from the collection and drop unsaved edits. Double
             // clicking to rename must never do that.
             onClick={() => { if (!isActive) openTab(tab); }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                if (!isActive) {
+                  event.preventDefault();
+                  openTab(tab);
+                }
+                return;
+              }
+              const nextIndex = nextTabIndex(index, items.length, event.key);
+              if (nextIndex === null) return;
+              event.preventDefault();
+              const nextTab = items[nextIndex];
+              const nextKey = `${nextTab.kind}:${nextTab.id}`;
+              if (nextKey !== key) openTab(nextTab);
+              const strip = event.currentTarget.parentElement;
+              strip
+                ?.querySelectorAll<HTMLElement>('[role="tab"]')
+                [nextIndex]?.focus();
+            }}
             onDoubleClick={() => { if (!frozen) setEditingKey(key); }}
             onContextMenu={(event) => openTabMenu(event, tab, index)}
           >

@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -9,6 +10,7 @@ import {
 import { Check, ChevronDown, Globe2, Plus, Settings2 } from "lucide-react";
 import { useT } from "../i18n";
 import { useWorkspace } from "../store/workspace";
+import { nextListboxIndex } from "../lib/keyboardNavigation.ts";
 
 /**
  * 环境相关操作的唯一入口（放在顶栏）：
@@ -41,6 +43,9 @@ export function EnvironmentPicker({
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const pickerId = useId();
+  const listboxId = `env-listbox-${pickerId}`;
+  const optionId = (index: number) => `env-option-${pickerId}-${index}`;
 
   const activeId = activeEnvironmentId ?? null;
   const active =
@@ -106,7 +111,7 @@ export function EnvironmentPicker({
     const index = items.findIndex(
       (item) => item.kind === "env" && item.id === activeId,
     );
-    setHighlight(index >= 0 ? index : 0);
+    setHighlight(Math.max(index, 0));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -146,20 +151,11 @@ export function EnvironmentPicker({
         setOpen(false);
         break;
       case "ArrowDown":
-        event.preventDefault();
-        setHighlight((current) => Math.min(current + 1, items.length - 1));
-        break;
       case "ArrowUp":
-        event.preventDefault();
-        setHighlight((current) => Math.max(current - 1, 0));
-        break;
       case "Home":
-        event.preventDefault();
-        setHighlight(0);
-        break;
       case "End":
         event.preventDefault();
-        setHighlight(items.length - 1);
+        setHighlight((current) => nextListboxIndex(current, items.length, event.key) ?? current);
         break;
       case "Enter":
       case " ": {
@@ -179,11 +175,14 @@ export function EnvironmentPicker({
       <button
         ref={triggerRef}
         type="button"
+        role="combobox"
         className={`wb-env-trigger ${active ? "" : "none"}`}
         title={currentLabel}
         aria-label={currentLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open ? optionId(highlight) : undefined}
         onClick={() => setOpen((current) => !current)}
         onKeyDown={onKeyDown}
       >
@@ -197,6 +196,7 @@ export function EnvironmentPicker({
       {open && rect && (
         <div
           ref={menuRef}
+          id={listboxId}
           role="listbox"
           aria-label={t("shell.envPicker.switch")}
           className="wb-env-menu scrollbar-thin"
@@ -207,8 +207,10 @@ export function EnvironmentPicker({
             <Fragment key={index}>
               {item.kind === "new" && <div className="wb-env-menu-sep" />}
               <div
+                id={optionId(index)}
                 role="option"
                 aria-selected={item.kind === "env" && item.id === activeId}
+                tabIndex={-1}
                 data-index={index}
                 className={`wb-env-menu-item ${index === highlight ? "highlighted" : ""} ${
                   item.kind === "env" && item.id === activeId ? "selected" : ""

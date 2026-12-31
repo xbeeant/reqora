@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   filterVariableSuggestions,
@@ -6,6 +6,7 @@ import {
   type VariableSuggestion,
 } from "../lib/variables.ts";
 import { useT } from "../i18n";
+import { nextListboxIndex } from "../lib/keyboardNavigation.ts";
 
 interface Trigger {
   /** Index of the opening `{{`. */
@@ -85,6 +86,9 @@ export function VariableInput({
   const inputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const suggestionId = useId();
+  const listboxId = `var-listbox-${suggestionId}`;
+  const optionId = (index: number) => `var-option-${suggestionId}-${index}`;
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [highlight, setHighlight] = useState(0);
   const [rect, setRect] = useState<PanelRect | null>(null);
@@ -200,13 +204,14 @@ export function VariableInput({
     if (!open) return;
     switch (event.key) {
       case "ArrowDown":
-        event.preventDefault();
-        setHighlight((current) => (current + 1) % matches.length);
-        break;
       case "ArrowUp":
+      case "Home":
+      case "End": {
         event.preventDefault();
-        setHighlight((current) => (current - 1 + matches.length) % matches.length);
+        const next = nextListboxIndex(activeIndex, matches.length, event.key);
+        if (next !== null) setHighlight(next);
         break;
+      }
       case "Enter":
       case "Tab": {
         const item = matches[activeIndex];
@@ -232,6 +237,11 @@ export function VariableInput({
     placeholder,
     disabled,
     spellCheck,
+    role: "combobox" as const,
+    "aria-autocomplete": "list" as const,
+    "aria-expanded": open,
+    "aria-controls": open ? listboxId : undefined,
+    "aria-activedescendant": open ? optionId(activeIndex) : undefined,
     "aria-label": ariaLabel,
     onChange: handleChange,
     onPaste: handlePaste,
@@ -245,6 +255,7 @@ export function VariableInput({
       ? createPortal(
           <div
             ref={panelRef}
+            id={listboxId}
             className="wb-var-panel scrollbar-thin"
             style={{ position: "fixed", left: rect.left, top: rect.top, width: rect.width }}
             role="listbox"
@@ -258,8 +269,10 @@ export function VariableInput({
             {matches.map((item, index) => (
               <div
                 key={`${item.source}:${item.key}`}
+                id={optionId(index)}
                 role="option"
                 aria-selected={index === activeIndex}
+                tabIndex={-1}
                 data-index={index}
                 className={`wb-var-option ${index === activeIndex ? "highlighted" : ""}`}
                 onMouseEnter={() => setHighlight(index)}

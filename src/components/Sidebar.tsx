@@ -1034,7 +1034,13 @@ export function Sidebar({ view }: { view: SideView }) {
                               style={{ paddingLeft: 22 + (node.depth - 1) * 12 }}
                               title={collapsed ? t("shell.expandFolder", { path: node.path }) : t("shell.collapseFolder", { path: node.path })}
                               onClick={() => toggleFolderCollapse(node.path)}
+                              onKeyDown={(event) => {
+                                if (event.key !== "Enter" && event.key !== " ") return;
+                                event.preventDefault();
+                                toggleFolderCollapse(node.path);
+                              }}
                               role="button"
+                              tabIndex={0}
                               aria-expanded={!collapsed}
                             >
                               <ChevronRight

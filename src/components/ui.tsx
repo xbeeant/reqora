@@ -3,11 +3,12 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   ReactNode,
 } from "react";
-import { Children, isValidElement, useEffect, useMemo, useRef, useState } from "react";
+import { Children, isValidElement, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Loader2, X } from "lucide-react";
 import { useT } from "../i18n";
 import type { HttpMethod } from "../types";
 import { useFocusTrap } from "./useFocusTrap";
+import { nextListboxIndex } from "../lib/keyboardNavigation.ts";
 
 export const inputClass =
   "w-full rounded-md border border-surface-border bg-surface px-2.5 py-1.5 text-sm text-ink outline-none transition placeholder:text-ink-faint focus:border-brand-400 focus:ring-2 focus:ring-brand-100 disabled:bg-surface-sunken";
@@ -115,6 +116,9 @@ export function Select({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
   const panelRef = useRef<HTMLSpanElement>(null);
+  const selectId = useId();
+  const listboxId = `select-listbox-${selectId}`;
+  const optionId = (index: number) => `select-option-${selectId}-${index}`;
 
   const options = useMemo(() => parseOptions(children), [children]);
   const selected = options.find((option) => option.value === value);
@@ -162,7 +166,7 @@ export function Select({
   useEffect(() => {
     if (!open) return;
     const index = options.findIndex((option) => option.value === value);
-    setHighlight(index >= 0 ? index : 0);
+    setHighlight(Math.max(index, 0));
     // Re-run only on open; `value`/`options` changes mid-open are rare and
     // resetting then would fight the pointer hover.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -198,20 +202,13 @@ export function Select({
         setOpen(false);
         break;
       case "ArrowDown":
-        event.preventDefault();
-        setHighlight((current) => Math.min((current < 0 ? -1 : current) + 1, options.length - 1));
-        break;
       case "ArrowUp":
-        event.preventDefault();
-        setHighlight((current) => Math.max((current < 0 ? options.length : current) - 1, 0));
-        break;
       case "Home":
-        event.preventDefault();
-        setHighlight(0);
-        break;
       case "End":
         event.preventDefault();
-        setHighlight(options.length - 1);
+        setHighlight((current) =>
+          nextListboxIndex(Math.max(current, 0), options.length, event.key) ?? current,
+        );
         break;
       case "Enter":
       case " ": {
@@ -229,10 +226,14 @@ export function Select({
         ref={buttonRef}
         id={id}
         type="button"
+        role="combobox"
+        aria-autocomplete="none"
         title={title}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open && highlight >= 0 ? optionId(highlight) : undefined}
         disabled={disabled}
         className={`wb-select-trigger ${inputClass} flex items-center justify-between gap-1.5 text-left ${className}`}
         onClick={() => {
@@ -248,6 +249,7 @@ export function Select({
       {open && rect && (
         <span
           ref={panelRef}
+          id={listboxId}
           role="listbox"
           aria-label={ariaLabel}
           className="wb-select-panel scrollbar-thin"
@@ -264,8 +266,10 @@ export function Select({
             return (
               <span
                 key={`${option.value}:${index}`}
+                id={optionId(index)}
                 role="option"
                 aria-selected={isSelected}
+                tabIndex={-1}
                 data-index={index}
                 className={`wb-select-option ${isSelected ? "selected" : ""} ${
                   isHighlighted ? "highlighted" : ""
