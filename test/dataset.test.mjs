@@ -21,6 +21,12 @@ test("parseCsvDataset：CRLF 与空行跳过、列数不足补空串", () => {
   ]);
 });
 
+test("parseCsvDataset：UTF-8 BOM 不进入首个列名", () => {
+  const parsed = parseCsvDataset("\uFEFFname,note\r\nrow,ok\r\n");
+  assert.deepEqual(parsed.columns, ["name", "note"]);
+  assert.deepEqual(parsed.rows, [{ name: "row", note: "ok" }]);
+});
+
 test("parseCsvDataset：双引号转义（引号内逗号与重复引号）", () => {
   const parsed = parseCsvDataset('name,note\n"Alice, Jr","她说""你好"""');
   assert.deepEqual(parsed.rows, [{ name: "Alice, Jr", note: '她说"你好"' }]);

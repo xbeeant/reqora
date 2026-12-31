@@ -544,6 +544,7 @@ fn split_csv_records(text: &str) -> Result<Vec<String>, String> {
 
 /// Parse CSV text into dataset columns + row objects (Web `parseCsvDataset`).
 pub fn parse_csv_dataset(text: &str) -> (Vec<String>, Vec<Value>, Option<String>) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let records = match split_csv_records(text) {
         Ok(records) => records,
         Err(error) => return (Vec::new(), Vec::new(), Some(error)),
@@ -627,6 +628,15 @@ mod tests {
         assert!(compute_repeat_iterations(Some(&json!({"over": "items"})), &BTreeMap::from([("items".into(), "{\"a\":1}".into())])).is_err());
         assert!(compute_repeat_iterations(Some(&json!({"count": 0})), &BTreeMap::new()).is_err());
         assert!(compute_repeat_iterations(Some(&json!({"count": 101})), &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn csv_parser_drops_utf8_bom_from_the_first_header() {
+        let (columns, rows, warning) =
+            parse_csv_dataset("\u{feff}name,note\r\nrow,ok\r\n");
+        assert_eq!(columns, vec!["name", "note"]);
+        assert_eq!(rows, vec![json!({"name": "row", "note": "ok"})]);
+        assert!(warning.is_none());
     }
 
     #[test]

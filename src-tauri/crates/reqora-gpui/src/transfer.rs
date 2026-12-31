@@ -294,11 +294,23 @@ fn is_yaml_block_scalar_header(text: &str) -> bool {
     let Some((_, rest)) = split_yaml_pair(text) else {
         return false;
     };
-    let marker = rest.split('#').next().unwrap_or(rest.as_str()).trim();
+    yaml_block_scalar_indicator(&rest).is_some()
+}
+
+fn yaml_block_scalar_indicator(rest: &str) -> Option<(bool, Option<char>)> {
+    let marker = rest.split('#').next().unwrap_or(rest).trim();
     let mut chars = marker.chars();
-    matches!(chars.next(), Some('|' | '>'))
-        && (chars.next().is_none()
-            || (matches!(chars.next(), Some('+' | '-')) && chars.next().is_none()))
+    let folded = match chars.next()? {
+        '|' => false,
+        '>' => true,
+        _ => return None,
+    };
+    let chomp = match chars.next() {
+        None => None,
+        Some(value @ ('+' | '-')) => Some(value),
+        Some(_) => return None,
+    };
+    chars.next().is_none().then_some((folded, chomp))
 }
 
 fn yaml_lines(text: &str) -> Result<Vec<YLine>, String> {
@@ -462,7 +474,7 @@ fn fold_yaml_parts(parts: &[String]) -> String {
     folded
 }
 
-fn parse_yaml_scalar(raw: &str) -> Value {
+fn parse_yaml_scalar(raw: &str) -> Result<Value, String> {
     let mut quote: Option<char> = None;
     let mut comment_at = None;
     let mut escaped = false;
@@ -493,31 +505,44 @@ fn parse_yaml_scalar(raw: &str) -> Value {
     let trimmed = &raw[..comment_at.unwrap_or(raw.len())];
     let trimmed = trimmed.trim();
     if trimmed.is_empty() {
-        return Value::Null;
+        return Ok(Value::Null);
     }
     let lower = trimmed.to_ascii_lowercase();
     if matches!(lower.as_str(), "null" | "~") {
-        return Value::Null;
+        return Ok(Value::Null);
     }
     if lower == "true" {
-        return Value::Bool(true);
+        return Ok(Value::Bool(true));
     }
     if lower == "false" {
-        return Value::Bool(false);
+        return Ok(Value::Bool(false));
     }
-    if (trimmed.starts_with('"') && trimmed.ends_with('"')) || (trimmed.starts_with('\'') && trimmed.ends_with('\'')) {
-        return Value::String(unquote_yaml(trimmed));
+    if trimmed.starts_with('"') {
+        if !trimmed.ends_with('"') || trimmed.len() < 2 {
+            return Err("YAML 引号未闭合".into());
+        }
+        return serde_json::from_str::<String>(trimmed)
+            .map(Value::String)
+            .map_err(|_| "YAML 双引号字符串转义无效".to_string());
+    }
+    if trimmed.starts_with('\'') {
+        if !trimmed.ends_with('\'') || trimmed.len() < 2 {
+            return Err("YAML 引号未闭合".into());
+        }
+        return Ok(Value::String(unquote_yaml(trimmed)));
     }
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
         let inner = &trimmed[1..trimmed.len() - 1];
         let inner = inner.trim_end();
         let inner = inner.strip_suffix(',').unwrap_or(inner);
         if inner.trim().is_empty() {
-            return Value::Array(Vec::new());
+            return Ok(Value::Array(Vec::new()));
         }
-        return Value::Array(split_top_level(inner, ',').into_iter()
-            .map(|part| parse_yaml_scalar(&part))
-            .collect());
+        let mut values = Vec::new();
+        for part in split_top_level(inner, ',') {
+            values.push(parse_yaml_scalar(&part)?);
+        }
+        return Ok(Value::Array(values));
     }
     if trimmed.starts_with('{') && trimmed.ends_with('}') {
         let inner = &trimmed[1..trimmed.len() - 1];
@@ -527,21 +552,21 @@ fn parse_yaml_scalar(raw: &str) -> Value {
         if !inner.trim().is_empty() {
             for part in split_top_level(inner, ',') {
                 if let Some((key, rest)) = split_yaml_pair(&part) {
-                    map.insert(key, parse_yaml_scalar(&rest));
+                    map.insert(key, parse_yaml_scalar(&rest)?);
                 }
             }
         }
-        return Value::Object(map);
+        return Ok(Value::Object(map));
     }
     if let Ok(number) = trimmed.parse::<i64>() {
-        return json!(number);
+        return Ok(json!(number));
     }
     if let Ok(number) = trimmed.parse::<f64>()
         && trimmed.contains('.')
     {
-        return json!(number);
+        return Ok(json!(number));
     }
-    Value::String(trimmed.to_string())
+    Ok(Value::String(trimmed.to_string()))
 }
 
 struct YamlParser {
@@ -588,8 +613,8 @@ impl YamlParser {
                     Some(next) if next.indent > indent => self.parse_block(next.indent)?,
                     _ => Value::Null,
                 }
-            } else if rest.starts_with('|') || rest.starts_with('>') {
-                let folded = rest.starts_with('>');
+            } else if let Some((folded, chomp)) = yaml_block_scalar_indicator(&rest) {
+                let strip = chomp == Some('-');
                 let mut collected: Vec<YLine> = Vec::new();
                 while let Some(next) = self.peek() {
                     if next.indent <= indent {
@@ -610,9 +635,11 @@ impl YamlParser {
                         format!("{}{}", " ".repeat(line.indent.saturating_sub(base_indent)), line.text)
                     }
                 }).collect();
-                Value::String(if folded { fold_yaml_parts(&parts) } else { parts.join("\n") })
+                let formatted =
+                    if folded { fold_yaml_parts(&parts) } else { parts.join("\n") };
+                Value::String(if strip { formatted.trim_end_matches('\n').to_string() } else { formatted })
             } else {
-                parse_yaml_scalar(&rest)
+                parse_yaml_scalar(&rest)?
             };
             map.insert(key, value);
         }
@@ -649,7 +676,7 @@ impl YamlParser {
                         };
                         first_map.insert(key, nested.unwrap_or(Value::Null));
                     } else {
-                        first_map.insert(key, parse_yaml_scalar(&value));
+                        first_map.insert(key, parse_yaml_scalar(&value)?);
                     }
                 }
                 for (key, value) in first_map {
@@ -668,7 +695,7 @@ impl YamlParser {
                 }
                 list.push(Value::Object(map));
             } else {
-                list.push(parse_yaml_scalar(&rest));
+                list.push(parse_yaml_scalar(&rest)?);
             }
         }
         Ok(Value::Array(list))
@@ -679,6 +706,7 @@ impl YamlParser {
 /// quoted scalars, block literals) — enough for OpenAPI / Insomnia / test
 /// assets documents handled by the import dialog.
 pub fn parse_yaml(text: &str) -> Result<Value, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines = yaml_lines(text)?;
     if lines.is_empty() {
         return Ok(Value::Null);
@@ -4078,6 +4106,24 @@ mod tests {
         assert_eq!(parsed["map"], json!({"a": 1, "quoted: key": "value"}));
         let eof = parse_yaml("message: >\n  first\n  final\n").expect("yaml parses");
         assert_eq!(eof["message"], "first final\n");
+    }
+
+    #[test]
+    fn yaml_strip_chomping_unclosed_quotes_and_bom_are_safe() {
+        let parsed = parse_yaml("a: |-\n  one\n  two\nb: >-\n  x\n  y\n")
+            .expect("strip chomping must parse");
+        assert_eq!(parsed["a"], "one\ntwo");
+        assert_eq!(parsed["b"], "x y");
+        assert_eq!(
+            parse_yaml("a: | # comment\n  one").expect("commented block header")["a"],
+            "one"
+        );
+        assert!(parse_yaml("a: \"unterminated\n").is_err());
+        assert!(parse_yaml("a: 'unterminated\n").is_err());
+
+        let with_bom = parse_yaml("\u{feff}openapi: 3.0.3\npaths: {}\n")
+            .expect("UTF-8 BOM must not become part of the first key");
+        assert_eq!(with_bom["openapi"], "3.0.3");
     }
 
     #[test]

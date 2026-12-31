@@ -129,6 +129,149 @@ function safeParse(raw: string | null): AppConfig | null {
   return null;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function sanitizeUser(value: unknown): CloudUser | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.id !== "number" ||
+    !Number.isFinite(value.id) ||
+    typeof value.username !== "string" ||
+    typeof value.email !== "string" ||
+    typeof value.displayName !== "string" ||
+    typeof value.status !== "number" ||
+    typeof value.superAdmin !== "boolean" ||
+    !Array.isArray(value.roles) ||
+    !value.roles.every((role) => typeof role === "string") ||
+    !Array.isArray(value.permissions) ||
+    !value.permissions.every((permission) => typeof permission === "string")
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    username: value.username,
+    email: value.email,
+    displayName: value.displayName,
+    status: value.status,
+    superAdmin: value.superAdmin,
+    roles: [...value.roles],
+    permissions: [...value.permissions],
+  };
+}
+
+function sanitizeImportRecord(value: unknown): CloudImportRecord | null {
+  if (
+    !isRecord(value) ||
+    typeof value.at !== "number" ||
+    !Number.isFinite(value.at) ||
+    typeof value.version !== "number" ||
+    !Number.isFinite(value.version) ||
+    typeof value.projectId !== "number" ||
+    !Number.isFinite(value.projectId) ||
+    typeof value.projectName !== "string" ||
+    typeof value.localProjectId !== "string"
+  ) {
+    return null;
+  }
+  return {
+    at: value.at,
+    version: value.version,
+    projectId: value.projectId,
+    projectName: value.projectName,
+    localProjectId: value.localProjectId,
+  };
+}
+
+function sanitizeCollab(value: unknown): CollabConfig | null {
+  if (!isRecord(value)) return null;
+  const projects: Record<string, CloudProjectRef> = {};
+  if (isRecord(value.projects)) {
+    for (const [key, entry] of Object.entries(value.projects)) {
+      if (
+        isRecord(entry) &&
+        typeof entry.id === "number" &&
+        Number.isFinite(entry.id) &&
+        entry.id > 0
+      ) {
+        setOwn(projects, key, {
+          id: entry.id,
+          name: typeof entry.name === "string" ? entry.name : "",
+          slug: typeof entry.slug === "string" ? entry.slug : "",
+        });
+      }
+    }
+  }
+  return {
+    baseUrl: typeof value.baseUrl === "string" ? value.baseUrl : "",
+    user: sanitizeUser(value.user),
+    projects,
+    lastImport: sanitizeImportRecord(value.lastImport),
+    lastImportError:
+      typeof value.lastImportError === "string" ? value.lastImportError : null,
+  };
+}
+
+function sanitizeConfig(value: unknown): AppConfig {
+  if (!isRecord(value)) return { version: VERSION };
+  const config: AppConfig = { version: VERSION };
+  const collab = sanitizeCollab(value.collab);
+  if (collab) config.collab = collab;
+  if (typeof value.docSiteBase === "string") config.docSiteBase = value.docSiteBase;
+  if (isRecord(value.mcpExpose)) {
+    const expose: McpExposeConfig = {};
+    if (typeof value.mcpExpose.command === "string") expose.command = value.mcpExpose.command;
+    if (typeof value.mcpExpose.args === "string") expose.args = value.mcpExpose.args;
+    if (typeof value.mcpExpose.allowWrite === "boolean") {
+      expose.allowWrite = value.mcpExpose.allowWrite;
+    }
+    if (typeof value.mcpExpose.revealSecrets === "boolean") {
+      expose.revealSecrets = value.mcpExpose.revealSecrets;
+    }
+    if (typeof value.mcpExpose.environment === "string") {
+      expose.environment = value.mcpExpose.environment;
+    }
+    if (typeof value.mcpExpose.client === "string") expose.client = value.mcpExpose.client;
+    config.mcpExpose = expose;
+  }
+  if (isRecord(value.syncModes)) {
+    const modes: Record<string, SyncModeConfig> = {};
+    for (const [projectId, raw] of Object.entries(value.syncModes)) {
+      if (!isRecord(raw)) continue;
+      const mode =
+        raw.mode === "local" || raw.mode === "server" || raw.mode === "git"
+          ? raw.mode
+          : "server";
+      const entry: SyncModeConfig = { mode };
+      if (typeof raw.gitDir === "string") entry.gitDir = raw.gitDir;
+      if (typeof raw.gitAutoPull === "boolean") entry.gitAutoPull = raw.gitAutoPull;
+      if (
+        raw.convertedFrom === "local" ||
+        raw.convertedFrom === "server" ||
+        raw.convertedFrom === "git"
+      ) {
+        entry.convertedFrom = raw.convertedFrom;
+      }
+      setOwn(modes, projectId, entry);
+    }
+    config.syncModes = modes;
+  }
+  if (typeof value.sideView === "string") config.sideView = value.sideView;
+  if (typeof value.layout === "string") config.layout = value.layout;
+  return config;
+}
+
 // ---------------------------------------------------------------------------
 // In-memory cache + single-flight load
 // ---------------------------------------------------------------------------
@@ -151,7 +294,7 @@ async function readRaw(): Promise<AppConfig> {
       const raw = await api.loadAppConfig();
       if (typeof raw === "string" && raw) {
         const parsed = safeParse(raw);
-        if (parsed) return parsed;
+        if (parsed) return sanitizeConfig(parsed);
       }
     } catch {
       // Fall through to the localStorage mirror below.
@@ -161,7 +304,8 @@ async function readRaw(): Promise<AppConfig> {
 }
 
 function readLocalMirror(): AppConfig {
-  return safeParse(storage()?.getItem(STORAGE_KEY) ?? "") ?? { version: VERSION };
+  const parsed = safeParse(storage()?.getItem(STORAGE_KEY) ?? "");
+  return parsed ? sanitizeConfig(parsed) : { version: VERSION };
 }
 
 async function writeRaw(config: AppConfig): Promise<void> {
@@ -203,22 +347,22 @@ function migrateLegacy(base: AppConfig): boolean {
     const rawProjects = l.projects as Record<string, CloudProjectRef> | undefined;
     if (rawProjects && typeof rawProjects === "object") {
       for (const [key, value] of Object.entries(rawProjects)) {
-        if (value && typeof value.id === "number" && value.id > 0) {
-          legacyProjects[key] = {
+        if (value && typeof value.id === "number" && Number.isFinite(value.id) && value.id > 0) {
+          setOwn(legacyProjects, key, {
             id: value.id,
             name: typeof value.name === "string" ? value.name : "",
             slug: typeof value.slug === "string" ? value.slug : "",
-          };
+          });
         }
       }
     }
     const current = base.collab ?? defaultCollab();
     base.collab = {
       baseUrl: current.baseUrl || (typeof l.baseUrl === "string" ? l.baseUrl : ""),
-      user: current.user ?? ((l.user as CloudUser | null) ?? null),
+      user: current.user ?? sanitizeUser(l.user),
       projects:
         Object.keys(current.projects).length > 0 ? current.projects : legacyProjects,
-      lastImport: current.lastImport ?? ((l.lastImport as CloudImportRecord | null) ?? null),
+      lastImport: current.lastImport ?? sanitizeImportRecord(l.lastImport),
       lastImportError:
         current.lastImportError ??
         (typeof l.lastImportError === "string" ? l.lastImportError : null),

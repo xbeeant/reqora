@@ -13,6 +13,7 @@ interface YLine {
 }
 
 export function parseMinimalYaml(text: string): unknown {
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
   const all: YLine[] = [];
   const rawLines = text.split(/\r?\n/);
   let blockParentIndent: number | null = null;
@@ -142,7 +143,7 @@ function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string
       } else {
         out[key] = null;
       }
-    } else if (/^[|>][+-]?$/.test(valueRaw)) {
+    } else if (/^[|>][+-]?(?:\s+#.*)?$/.test(valueRaw)) {
       // 块标量：收集后续所有更深缩进的行
       const rawParts: YLine[] = [];
       while (i < items.length && items[i].indent > indent) {
@@ -168,9 +169,10 @@ function parseYamlMap(items: YLine[], i: number, indent: number): [Record<string
           }
           else folded += ` ${part}`;
         }
-        out[key] = folded;
+        out[key] = valueRaw.startsWith(">-") ? folded.replace(/\n+$/, "") : folded;
       } else {
-        out[key] = parts.join("\n");
+        const literal = parts.join("\n");
+        out[key] = valueRaw.startsWith("|-") ? literal.replace(/\n+$/, "") : literal;
       }
     } else {
       out[key] = parseYamlScalar(valueRaw);
@@ -214,6 +216,7 @@ function parseYamlScalar(input: string): unknown {
   if (s.startsWith("'")) {
     // 单引号：'' 转义为 '
     let out = "";
+    let closed = false;
     for (let i = 1; i < s.length; i++) {
       if (s[i] === "'") {
         if (s[i + 1] === "'") {
@@ -221,17 +224,30 @@ function parseYamlScalar(input: string): unknown {
           i++;
           continue;
         }
+        closed = true;
+        if (i !== s.length - 1) throw new Error("YAML 解析失败：单引号字符串格式有误");
         break;
       }
       out += s[i];
     }
+    if (!closed) throw new Error("YAML 解析失败：引号未闭合");
     return out;
   }
   if (s.startsWith('"')) {
+    let closed = false;
+    for (let i = 1; i < s.length; i++) {
+      if (s[i] === "\\") {
+        i++;
+      } else if (s[i] === '"') {
+        closed = i === s.length - 1;
+        break;
+      }
+    }
+    if (!closed) throw new Error("YAML 解析失败：引号未闭合或双引号字符串格式有误");
     try {
       return JSON.parse(s);
     } catch {
-      return s.slice(1, -1);
+      throw new Error("YAML 解析失败：双引号字符串转义无效");
     }
   }
   return s;

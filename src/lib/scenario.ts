@@ -275,6 +275,7 @@ export function parseCsvDataset(text: string): {
   rows: Record<string, string>[];
   error?: string;
 } {
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
   const split = splitCsvRecords(text);
   if (split.error) return { columns: [], rows: [], error: split.error };
   const nonEmpty = split.records;

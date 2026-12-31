@@ -19,6 +19,36 @@ export function truncateCodePoints(text: string, max: number): string {
   return text.slice(0, end);
 }
 
+function utf8ScalarBytes(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (code <= 0x7f) return 1;
+  if (code <= 0x7ff) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
+/** Count UTF-8 bytes without splitting a Unicode scalar value. */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (const char of text) bytes += utf8ScalarBytes(char);
+  return bytes;
+}
+
+/** Bound text by UTF-8 bytes while keeping every Unicode scalar intact. */
+export function truncateUtf8Bytes(text: string, max: number): string {
+  if (max <= 0 || !text) return "";
+  if (utf8ByteLength(text) <= max) return text;
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const size = utf8ScalarBytes(char);
+    if (bytes + size > max) break;
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
 /** Bound display text and append the caller's marker only when it changes. */
 export function truncateDisplayText(text: string, max: number, marker = "…"): string {
   return codePointLength(text) > max ? `${truncateCodePoints(text, max)}${marker}` : text;

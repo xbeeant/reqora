@@ -11,6 +11,7 @@ import test from "node:test";
 import {
   HISTORY_BODY_LIMIT,
   HISTORY_RAW_LIMIT,
+  HISTORY_SOFT_LIMIT,
   buildScenarioRunRecord,
   buildSingleRunRecord,
   buildHistoryStep,
@@ -209,6 +210,167 @@ test("history truncation does not report a drop when UTF-16 units exceed the cha
   });
   assert.equal(record.response.rawResponse, exact);
   assert.ok(!record.truncated.some((line) => line.includes("response.rawResponse")));
+});
+
+test("history's soft limit is enforced in UTF-8 bytes, not UTF-16 code units", () => {
+  const cjk = "中".repeat(HISTORY_BODY_LIMIT);
+  const record = buildSingleRunRecord({
+    context,
+    kind: "api",
+    subjectId: "req-1",
+    subjectName: "大响应",
+    name: "大响应",
+    request: {
+      ...request,
+      url: cjk,
+      body: { kind: "raw", text: cjk },
+    },
+    response: {
+      ...response,
+      url: cjk,
+      body: cjk,
+      rawRequest: cjk.repeat(0.25),
+      rawResponse: cjk.repeat(0.25),
+    },
+    outcome,
+    error: null,
+    startedAt: context.at,
+    ok: true,
+  });
+  const bytes = new TextEncoder().encode(JSON.stringify(record)).length;
+  assert.ok(bytes <= HISTORY_SOFT_LIMIT, `record was ${bytes} bytes`);
+  assert.ok(record.truncated.some((line) => line.includes("记录整体过大")));
+});
+
+test("history keeps the byte ceiling when many large header values are present", () => {
+  const headers = Array.from({ length: 24 }, (_, index) => ({
+    key: `X-Large-${index}`,
+    value: "中".repeat(HISTORY_BODY_LIMIT),
+  }));
+  const record = buildSingleRunRecord({
+    context,
+    kind: "api",
+    subjectId: "req-1",
+    subjectName: "大响应头",
+    name: "大响应头",
+    request: { ...request, headers },
+    response: { ...response, headers },
+    outcome,
+    error: null,
+    startedAt: context.at,
+    ok: true,
+  });
+  const bytes = new TextEncoder().encode(JSON.stringify(record)).length;
+  assert.ok(bytes <= HISTORY_SOFT_LIMIT, `record was ${bytes} bytes`);
+  assert.ok(record.truncated.some((line) => line.includes("记录整体过大")));
+});
+
+test("history bounds dynamic object keys as well as their values", () => {
+  const hugeKey = "k".repeat(1_900_000);
+  const stepResult = {
+    stepId: "step-1",
+    name: "动态变量",
+    status: 200,
+    ok: true,
+    skipped: false,
+    timeMs: 1,
+    passed: 1,
+    failed: 0,
+    extracted: { [hugeKey]: "value" },
+  };
+  const record = buildScenarioRunRecord({
+    context,
+    scenarioId: "scenario-1",
+    scenarioName: "动态键",
+    summary: {
+      at: context.at,
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      timeMs: 1,
+      steps: [stepResult],
+    },
+    steps: [],
+    startedAt: context.at,
+  });
+
+  const bytes = new TextEncoder().encode(JSON.stringify(record)).length;
+  assert.ok(bytes <= HISTORY_SOFT_LIMIT, `record was ${bytes} bytes`);
+  assert.ok(record.truncated.some((line) => line.includes("键名已截断")));
+  assert.equal(Object.values(record.summary.steps[0].extracted)[0], "value");
+});
+
+test("history shrinks nested dynamic collections when string limits are not enough", () => {
+  const steps = Array.from({ length: 200 }, (_, step) => ({
+    stepId: `step-${step}`,
+    name: "动态变量",
+    status: 200,
+    ok: true,
+    skipped: false,
+    timeMs: 1,
+    passed: 1,
+    failed: 0,
+    extracted: Object.fromEntries(
+      Array.from({ length: 500 }, (_, key) => [`v${step}_${key}`, "12345678"]),
+    ),
+  }));
+  const record = buildScenarioRunRecord({
+    context,
+    scenarioId: "scenario-1",
+    scenarioName: "大量动态键",
+    summary: {
+      at: context.at,
+      total: 200,
+      passed: 200,
+      failed: 0,
+      skipped: 0,
+      timeMs: 1,
+      steps,
+    },
+    steps: [],
+    startedAt: context.at,
+  });
+
+  const bytes = new TextEncoder().encode(JSON.stringify(record)).length;
+  assert.ok(bytes <= HISTORY_SOFT_LIMIT, `record was ${bytes} bytes`);
+  assert.ok(record.truncated.some((line) => line.includes("仅保留前")));
+});
+
+test("history preserves __proto__ as extracted variable data", () => {
+  const extracted = Object.fromEntries([["__proto__", "safe-value"]]);
+  const stepResult = {
+    stepId: "step-1",
+    name: "原型键",
+    status: 200,
+    ok: true,
+    skipped: false,
+    timeMs: 1,
+    passed: 1,
+    failed: 0,
+    extracted,
+  };
+  const record = buildScenarioRunRecord({
+    context,
+    scenarioId: "scenario-1",
+    scenarioName: "原型键",
+    summary: {
+      at: context.at,
+      total: 1,
+      passed: 1,
+      failed: 0,
+      skipped: 0,
+      timeMs: 1,
+      steps: [stepResult],
+    },
+    steps: [],
+    startedAt: context.at,
+  });
+
+  const saved = record.summary.steps[0].extracted;
+  assert.equal(Object.hasOwn(saved, "__proto__"), true);
+  assert.equal(Object.getOwnPropertyDescriptor(saved, "__proto__").value, "safe-value");
+  assert.equal(Object.getPrototypeOf(saved), Object.prototype);
 });
 
 test("scenario aggregates counts and keeps one response per step", () => {

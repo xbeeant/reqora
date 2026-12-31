@@ -23,7 +23,12 @@ import type {
   ScenarioStepResult,
   ScriptOutcome,
 } from "../types.ts";
-import { codePointLength, truncateCodePoints } from "./unicodeText.ts";
+import {
+  codePointLength,
+  truncateCodePoints,
+  truncateUtf8Bytes,
+  utf8ByteLength,
+} from "./unicodeText.ts";
 
 /** Max characters kept in any single string field (e.g. a response body). */
 export const HISTORY_BODY_LIMIT = 256 * 1024;
@@ -114,10 +119,60 @@ function limitFor(path: string, aggressive: boolean): number {
   return HISTORY_BODY_LIMIT;
 }
 
-/** Deep-clone a JSON-like value while bounding every string and array. */
-function bounded(value: unknown, path: string, aggressive: boolean, depth = 0): Bounded {
+function collectionLimit(aggressive: boolean, compactBytes: number): number {
+  if (!aggressive) return HISTORY_MAX_ARRAY;
+  return Math.min(HISTORY_MAX_ARRAY, Math.max(4, Math.ceil(compactBytes / 64)));
+}
+
+function setOwn<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function boundedKey(
+  raw: string,
+  used: Set<string>,
+  aggressive: boolean,
+  limit: number,
+): string {
+  const shorten = (value: string, max: number) =>
+    aggressive ? truncateUtf8Bytes(value, max) : truncateCodePoints(value, max);
+  let key = shorten(raw, limit);
+  let suffix = 2;
+  while (used.has(key)) {
+    const marker = `#${suffix}`;
+    const markerLength = aggressive ? utf8ByteLength(marker) : marker.length;
+    key = `${shorten(raw, Math.max(0, limit - markerLength))}${marker}`;
+    suffix += 1;
+  }
+  used.add(key);
+  return key;
+}
+
+/** Deep-clone JSON-like data while bounding strings, arrays, and maps. */
+function bounded(
+  value: unknown,
+  path: string,
+  aggressive: boolean,
+  compactBytes = COMPACT_LIMIT,
+  depth = 0,
+): Bounded {
   if (depth > 30) return { value: null, truncated: [`${path} (嵌套过深)`] };
   if (typeof value === "string") {
+    if (aggressive) {
+      const bytes = utf8ByteLength(value);
+      if (bytes > compactBytes) {
+        return {
+          value: truncateUtf8Bytes(value, compactBytes),
+          truncated: [`${path} · 截断至 ${compactBytes} 字节`],
+        };
+      }
+      return { value, truncated: [] };
+    }
     const limit = limitFor(path, aggressive);
     if (codePointLength(value) > limit) {
       return { value: truncateChars(value, limit), truncated: [`${path} · 截断至 ${limit} 字符`] };
@@ -125,13 +180,20 @@ function bounded(value: unknown, path: string, aggressive: boolean, depth = 0): 
     return { value, truncated: [] };
   }
   if (Array.isArray(value)) {
-    const items = value.slice(0, HISTORY_MAX_ARRAY);
-    const truncated = value.length > HISTORY_MAX_ARRAY
-      ? [`${path} · 仅保留前 ${HISTORY_MAX_ARRAY} 项`]
+    const itemLimit = collectionLimit(aggressive, compactBytes);
+    const items = value.slice(0, itemLimit);
+    const truncated = value.length > itemLimit
+      ? [`${path} · 仅保留前 ${itemLimit} 项`]
       : [];
     const out: unknown[] = [];
     for (let index = 0; index < items.length; index += 1) {
-      const child = bounded(items[index], `${path}[${index}]`, aggressive, depth + 1);
+      const child = bounded(
+        items[index],
+        `${path}[${index}]`,
+        aggressive,
+        compactBytes,
+        depth + 1,
+      );
       out.push(child.value);
       truncated.push(...child.truncated);
     }
@@ -140,10 +202,26 @@ function bounded(value: unknown, path: string, aggressive: boolean, depth = 0): 
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     const truncated: string[] = [];
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    const entries = Object.entries(value as Record<string, unknown>);
+    const entryLimit = collectionLimit(aggressive, compactBytes);
+    if (entries.length > entryLimit) {
+      truncated.push(`${path} · 仅保留前 ${entryLimit} 项`);
+    }
+    const usedKeys = new Set<string>();
+    const keyLimit = aggressive ? compactBytes : HISTORY_BODY_LIMIT;
+    for (const [rawKey, child] of entries.slice(0, entryLimit)) {
       if (child === undefined || typeof child === "function") continue;
-      const next = bounded(child, path ? `${path}.${key}` : key, aggressive, depth + 1);
-      out[key] = next.value;
+      const key = boundedKey(rawKey, usedKeys, aggressive, keyLimit);
+      const childPath = path ? `${path}.${key}` : key;
+      const next = bounded(
+        child,
+        childPath,
+        aggressive,
+        compactBytes,
+        depth + 1,
+      );
+      setOwn(out, key, next.value);
+      if (key !== rawKey) truncated.push(`${childPath} · 键名已截断`);
       truncated.push(...next.truncated);
     }
     return { value: out, truncated };
@@ -151,11 +229,18 @@ function bounded(value: unknown, path: string, aggressive: boolean, depth = 0): 
   return { value: value ?? null, truncated: [] };
 }
 
+function recordBytes(value: unknown): number {
+  return utf8ByteLength(JSON.stringify(value));
+}
+
 function seal(record: HistoryRunRecord): HistoryRunRecord {
   let pass = bounded(record, "", false);
   let truncated = pass.truncated;
-  if (JSON.stringify(pass.value).length > HISTORY_SOFT_LIMIT) {
-    pass = bounded(record, "", true);
+  if (recordBytes(pass.value) > HISTORY_SOFT_LIMIT) {
+    for (const compactBytes of [COMPACT_LIMIT, 8_192, 2_048, 512, 128, 32, 8]) {
+      pass = bounded(record, "", true, compactBytes);
+      if (recordBytes(pass.value) <= HISTORY_SOFT_LIMIT) break;
+    }
     truncated = [...pass.truncated, "记录整体过大，已启用紧凑截断"];
   }
   const out = pass.value as HistoryRunRecord;
@@ -163,13 +248,13 @@ function seal(record: HistoryRunRecord): HistoryRunRecord {
   // enough (a scenario with hundreds of chatty steps), shed whole steps
   // rather than losing the entire run.
   const originalSteps = out.steps.length;
-  while (JSON.stringify(out).length > HISTORY_SOFT_LIMIT && out.steps.length > 0) {
+  while (recordBytes(out) > HISTORY_SOFT_LIMIT && out.steps.length > 0) {
     out.steps = out.steps.slice(0, Math.floor(out.steps.length / 2));
   }
   if (out.steps.length < originalSteps) {
     truncated.push(`步骤明细过大，仅保留前 ${out.steps.length} 步`);
   }
-  return { ...out, truncated: [...new Set(truncated)] };
+  return { ...out, truncated: [...new Set(truncated)].slice(0, HISTORY_MAX_ARRAY) };
 }
 
 function runId(context: HistoryContext, at: number): string {

@@ -60,7 +60,10 @@ function unquote(cell: string): string {
   return cell;
 }
 
-function nonEmptyLines(text: string, separators: string): string[] {
+function nonEmptyLines(
+  text: string,
+  separators: string,
+): { lines: string[]; error: string | null } {
   const lines: string[] = [];
   let current = "";
   let inQuotes = false;
@@ -95,9 +98,14 @@ function nonEmptyLines(text: string, separators: string): string[] {
     }
   }
   lines.push(current);
-  return lines
-    .map((line) => line.trim())
-    .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith("//"));
+  return {
+    lines: inQuotes
+      ? []
+      : lines
+          .map((line) => line.trim())
+          .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith("//")),
+    error: inQuotes ? "Bulk 参数解析失败：引号未闭合" : null,
+  };
 }
 
 function firstUnquoted(line: string, separators: readonly string[]): { index: number; separator: string } | null {
@@ -139,7 +147,11 @@ function bounded(rows: BulkRow[]): { rows: BulkRow[]; truncated: boolean } {
 
 function parseKeyValueText(text: string): BulkParseResult {
   const rows: BulkRow[] = [];
-  for (const line of nonEmptyLines(text, ":=\t")) {
+  const parsedLines = nonEmptyLines(text, ":=\t");
+  if (parsedLines.error) {
+    return { rows: [], error: parsedLines.error, truncated: false };
+  }
+  for (const line of parsedLines.lines) {
     const split = firstKeyValueSeparator(line);
     const rawKey = split ? line.slice(0, split.index) : line;
     const rawValue = split ? line.slice(split.index + 1) : "";
@@ -223,7 +235,11 @@ function parseJsonText(text: string): BulkParseResult {
  */
 function parseWithDescription(text: string): BulkParseResult {
   const rows: BulkRow[] = [];
-  for (const line of nonEmptyLines(text, ":\t")) {
+  const parsedLines = nonEmptyLines(text, ":\t");
+  if (parsedLines.error) {
+    return { rows: [], error: parsedLines.error, truncated: false };
+  }
+  for (const line of parsedLines.lines) {
     const separator = firstUnquoted(line, [":", "\t"])?.separator ?? ":";
     const cells = splitQuoted(line, separator);
     const key = cells[0] ?? "";
@@ -241,6 +257,7 @@ function parseWithDescription(text: string): BulkParseResult {
 }
 
 export function parseBulkText(text: string, format: BulkFormat): BulkParseResult {
+  if (text.startsWith("\uFEFF")) text = text.slice(1);
   if (format === "json") return parseJsonText(text);
   if (format === "desc") return parseWithDescription(text);
   return parseKeyValueText(text);

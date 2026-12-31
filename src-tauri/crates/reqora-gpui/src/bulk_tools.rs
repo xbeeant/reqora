@@ -163,7 +163,7 @@ fn unquote(cell: &str) -> String {
     }
 }
 
-fn non_empty_lines(text: &str, separators: &[char]) -> Vec<String> {
+fn non_empty_lines(text: &str, separators: &[char]) -> Result<Vec<String>, String> {
     let chars: Vec<char> = text.chars().collect();
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -204,11 +204,14 @@ fn non_empty_lines(text: &str, separators: &[char]) -> Vec<String> {
         index += 1;
     }
     lines.push(current);
-    lines
+    if in_quotes {
+        return Err("Bulk 参数解析失败：引号未闭合".into());
+    }
+    Ok(lines
         .into_iter()
         .map(|line| line.trim().to_string())
         .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
-        .collect()
+        .collect())
 }
 
 fn first_unquoted_separator(line: &str, separators: &[char]) -> Option<(usize, char)> {
@@ -262,7 +265,11 @@ fn bounded(mut rows: Vec<BulkRow>) -> (Vec<BulkRow>, bool) {
 
 fn parse_key_value_text(text: &str) -> BulkParseResult {
     let mut rows = Vec::new();
-    for line in non_empty_lines(text, &[':', '=', '\t']) {
+    let lines = match non_empty_lines(text, &[':', '=', '\t']) {
+        Ok(lines) => lines,
+        Err(error) => return BulkParseResult { rows: Vec::new(), error: Some(error), truncated: false },
+    };
+    for line in lines {
         let chars: Vec<char> = line.chars().collect();
         let (key, value) = if let Some((index, _)) = first_key_value_separator(&line) {
             (
@@ -363,7 +370,11 @@ fn parse_json_text(text: &str) -> BulkParseResult {
 /// `key:value:description` — the LAST column is always the description.
 fn parse_with_description(text: &str) -> BulkParseResult {
     let mut rows = Vec::new();
-    for line in non_empty_lines(text, &[':', '\t']) {
+    let lines = match non_empty_lines(text, &[':', '\t']) {
+        Ok(lines) => lines,
+        Err(error) => return BulkParseResult { rows: Vec::new(), error: Some(error), truncated: false },
+    };
+    for line in lines {
         let separator = first_unquoted_separator(&line, &[':', '\t'])
             .map(|(_, separator)| separator)
             .unwrap_or(':');
@@ -387,6 +398,7 @@ fn parse_with_description(text: &str) -> BulkParseResult {
 }
 
 pub fn parse_bulk_text(text: &str, format: BulkFormat) -> BulkParseResult {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     match format {
         BulkFormat::Json => parse_json_text(text),
         BulkFormat::Desc => parse_with_description(text),
@@ -647,6 +659,21 @@ mod tests {
         let key_quote = parse_bulk_text("foo\"bar=baz", BulkFormat::Kv);
         assert_eq!(key_quote.rows[0].key, "foo\"bar");
         assert_eq!(key_quote.rows[0].value, "baz");
+    }
+
+    #[test]
+    fn unclosed_quotes_and_utf8_bom_are_handled_consistently() {
+        for format in [BulkFormat::Kv, BulkFormat::Desc] {
+            let parsed = parse_bulk_text("a: \"unterminated\nb: 2", format);
+            assert!(parsed.rows.is_empty());
+            assert!(parsed.error.as_deref().is_some_and(|error| error.contains("引号未闭合")));
+            assert!(!parsed.truncated);
+        }
+
+        let parsed = parse_bulk_text("\u{feff}page: 1\n", BulkFormat::Kv);
+        assert!(parsed.error.is_none());
+        assert_eq!(parsed.rows[0].key, "page");
+        assert_eq!(parsed.rows[0].value, "1");
     }
 
     #[test]

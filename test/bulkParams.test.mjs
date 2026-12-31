@@ -183,6 +183,15 @@ test("unquoted mid-cell quotes stay literal and do not swallow following rows", 
   ]);
 });
 
+test("unclosed quoted cells are rejected instead of swallowing following rows", () => {
+  for (const format of ["kv", "desc"]) {
+    const parsed = parseBulkText('a: "unterminated\nb: 2', format);
+    assert.deepEqual(parsed.rows, []);
+    assert.match(parsed.error ?? "", /引号未闭合/);
+    assert.equal(parsed.truncated, false);
+  }
+});
+
 test("itemsToBulkText drops blank rows and preserves values with colons", () => {
   const items = [
     kvRow("r1", "page", "1"),

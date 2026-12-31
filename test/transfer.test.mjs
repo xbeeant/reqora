@@ -301,6 +301,26 @@ test("YAML 块标量保留 Markdown 标题、空行、Tab 与后续映射", () =
   });
 });
 
+test("YAML 块标量遵守 strip chomping，且保留既有 clip 行为", () => {
+  assert.deepEqual(
+    parseMinimalYaml("a: |-\n  one\n  two\nb: >-\n  x\n  y\n"),
+    { a: "one\ntwo", b: "x y" },
+  );
+  assert.deepEqual(
+    parseMinimalYaml("a: |\n  one\n\n\nb: 1\n"),
+    { a: "one\n\n", b: 1 },
+  );
+  assert.deepEqual(
+    parseMinimalYaml("a: | # comment\n  one"),
+    { a: "one" },
+  );
+});
+
+test("YAML rejects unterminated quoted scalars", () => {
+  assert.throws(() => parseMinimalYaml('a: "unterminated\n'), /引号未闭合/);
+  assert.throws(() => parseMinimalYaml("a: 'unterminated\n"), /引号未闭合/);
+});
+
 test("YAML 折叠块保留段落换行，流式字符串转义和尾逗号正确往返", () => {
   assert.deepEqual(
     parseMinimalYaml(

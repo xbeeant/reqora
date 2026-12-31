@@ -14,6 +14,7 @@ import {
 import { useWorkspace } from "../store/workspace";
 import { useT } from "../i18n";
 import { isCaseStale } from "../lib/cases.ts";
+import { clampSplitRatio, SPLIT_RATIO_DEFAULT, stepSplitRatio } from "../lib/layout.ts";
 import { responseExampleHint } from "../lib/responseExamples.ts";
 import type { DetailTab } from "../types";
 import { ApiDocView } from "./ApiDocView";
@@ -52,7 +53,8 @@ const READONLY_TABS: DetailTab[] = ["debug", "history", "revisions", "benchmark"
 
 /** Shared editor/response split with a draggable divider. */
 function DebugSplit({ layout }: { layout: Layout }) {
-  const [ratio, setRatio] = useState(0.52);
+  const t = useT();
+  const [ratio, setRatio] = useState(SPLIT_RATIO_DEFAULT);
   const [dragging, setDragging] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
@@ -75,9 +77,14 @@ function DebugSplit({ layout }: { layout: Layout }) {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
+      document.body.style.cursor = "";
     };
   }, [layout]);
 
@@ -94,13 +101,34 @@ function DebugSplit({ layout }: { layout: Layout }) {
       </div>
       <div
         role="separator"
+        tabIndex={0}
         aria-orientation={layout === "split" ? "vertical" : "horizontal"}
+        aria-label={t("request.resizePanels")}
+        aria-valuemin={25}
+        aria-valuemax={75}
+        aria-valuenow={Math.round(ratio * 100)}
         className={`wb-splitter ${dragging ? "dragging" : ""}`}
         onPointerDown={(event) => {
           event.preventDefault();
+          event.currentTarget.setPointerCapture?.(event.pointerId);
           draggingRef.current = true;
           setDragging(true);
           document.body.style.cursor = layout === "split" ? "col-resize" : "row-resize";
+        }}
+        onKeyDown={(event) => {
+          const decrease = layout === "split" ? "ArrowLeft" : "ArrowUp";
+          const increase = layout === "split" ? "ArrowRight" : "ArrowDown";
+          if (event.key === "Home") {
+            event.preventDefault();
+            setRatio(clampSplitRatio(0));
+          } else if (event.key === "End") {
+            event.preventDefault();
+            setRatio(clampSplitRatio(1));
+          } else if (event.key === decrease || event.key === increase) {
+            event.preventDefault();
+            const direction = event.key === decrease ? -1 : 1;
+            setRatio((current) => stepSplitRatio(current, direction));
+          }
         }}
       />
       <div style={otherStyle} className="wb-pane">
