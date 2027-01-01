@@ -3,7 +3,7 @@
 //! reset, unknown-template-variable warning, copy and template management.
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Div, div, px};
+use gpui_kit::{Div, TestSupportExt, div, px};
 use serde_json::Value;
 
 use crate::i18n::{Lang, t_for};
@@ -13,7 +13,9 @@ use crate::workspace::WorkspaceSnapshot;
 
 use super::codegen::{self, CODE_LANGUAGES};
 use super::context_menu::ContextMenuTarget;
-use super::widgets::{area_box, button, clickable, copy_clickable, label, pill, raw_mono};
+use super::widgets::{
+    apply_click_app, area_box, button, clickable, clickable_tip, label, pill, raw_mono,
+};
 use super::{Cx, InputBinding, InputSpec};
 
 fn zh(key: &str) -> String {
@@ -104,7 +106,7 @@ pub fn code_tab(cx: &Cx<'_>) -> Div {
     let current_label = target_label(cx, &target, template.as_ref());
     let target_for_menu = target;
     let select = clickable(cx,
-        div().h(px(28.)).min_w(px(160.)).max_w(px(260.)).px(px(9.)).flex().items_center().gap(px(6.))
+        div().h(px(28.)).min_w(px(160.)).max_w(px(260.)).px(px(10.)).flex_shrink_0().flex().items_center().gap(px(6.))
             .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface)
             .child(div().flex_1().min_w(px(0.)).child(label(current_label, 11., p.ink_soft)))
             .child(super::widgets::icon(gpui_kit::assets::IconName::ChevronDown, 12., p.ink_faint)),
@@ -118,15 +120,36 @@ pub fn code_tab(cx: &Cx<'_>) -> Div {
             620., 150.,
         ));
 
-    let copy = copy_clickable(code_preview,
-        div().px(px(8.)).py(px(4.)).rounded(px(6.)).border_1().border_color(p.border).bg(p.surface)
-            .child(label(cx.t("response.common.copy"), 10., p.ink_soft)), &p, "复制");
+    let safe_code = crate::redact::redact_free_text(&code_preview);
+    let copy = apply_click_app(
+        div().h(px(28.)).px(px(10.)).flex_shrink_0().flex().items_center().gap(px(6.))
+            .id("code-copy")
+            .test_support()
+            .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface)
+            .hover(move |style| style.bg(p.hover))
+            .child(label(cx.t("response.common.copy"), 10., p.ink_soft)),
+        move |app| {
+            app.write_to_clipboard(gpui_kit::ClipboardItem::new_string(safe_code.clone()));
+        },
+    );
+
+    let manage_templates = clickable_tip(cx,
+        div().h(px(28.)).px(px(10.)).flex_shrink_0().flex().items_center().gap(px(6.))
+            .rounded(px(7.)).border_1().border_color(p.border).bg(p.surface)
+            .text_size(px(10.)).line_height(px(14.)).text_color(p.ink_soft)
+            .child(label(cx.t("response.code.manage"), 10., p.ink_soft)),
+        "code-manage-templates",
+        cx.t("response.code.manageTitle"),
+        || Intent::OpenModal("code-template".into()));
+
+    let select = div().id("code-target-select").test_support().child(select);
+    let manage_templates_wrap = div().id("code-manage-templates-wrap").test_support().child(manage_templates);
 
     let mut toolbar = div().flex().flex_wrap().items_center().gap(px(6.)).px(px(12.)).py(px(8.))
         .border_b_1().border_color(p.border).bg(p.surface_muted)
         .child(pill(cx.t("response.code.badge"), p.brand[6], p.brand[0]))
         .child(select)
-        .child(button(cx, "code-manage-templates", cx.t("response.code.manage"), || Intent::OpenModal("code-template".into())))
+        .child(manage_templates_wrap)
         .child(label(cx.t("response.code.warn"), 10., p.ink_faint));
     if dirty {
         toolbar = toolbar.child(button(cx, "code-reset", cx.t("response.code.reset"), || {

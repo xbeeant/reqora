@@ -3,11 +3,10 @@
 //! `.wb-sidebar-search`, `.wb-section-head`, `.wb-tree-group`,
 //! `.wb-tree-row`, `.wb-sidebar-foot`.
 
-use gpui_kit::MouseButton;
 use gpui_kit::prelude::*;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::{Div, FontWeight, div, px};
+use gpui_kit::{Div, FontWeight, MouseButton, TestSupportExt, div, px};
 use serde_json::{Value, json};
 
 use crate::state::{Intent, SideView};
@@ -280,14 +279,13 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let auth_type = auth.get("type").and_then(Value::as_str).unwrap_or("none").to_string();
         let collapsed = cx.snap.modal_fields.get(&format!("collection.collapsed.{col_id}")).map(String::as_str) == Some("1");
         let group_id: gpui_kit::SharedString = format!("reqora-collection-{col_id}").into();
-        let mut head_cell = div().flex_1().min_w(px(0.)).flex().items_start().gap(px(5.))
-            .px(px(6.)).py(px(6.)).rounded(px(6.))
+        let mut head_cell = div().flex_1().min_w(px(0.)).flex().items_center().gap(px(5.))
+            .pl(px(6.)).py(px(6.)).rounded(px(6.))
             .text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink_soft)
             .child(icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }, 14., p.ink_faint))
             .child(icon(IconName::Folder, 14., p.brand[5]))
             .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2)
-                .child(raw_text(name.clone(), 11., p.ink_soft, FontWeight::SEMIBOLD)))
-            .child(mini_badge(items.len().to_string(), &p));
+                .child(raw_text(name.clone(), 11., p.ink_soft, FontWeight::SEMIBOLD)));
         if auth_type != "none" {
             head_cell = head_cell.child(icon(IconName::Lock, 10.5, p.ink_faint));
         }
@@ -356,9 +354,10 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                 Intent::OpenModal("confirm-delete-collection".into()),
             ]
         });
-        let actions = div().flex().items_center().opacity(0.)
-            .group_hover(group_id.clone(), |style| style.opacity(1.))
-            .child(new_req).child(new_folder).child(auth_btn).child(delete_btn);
+        let actions = div().w(px(0.)).h(px(24.)).overflow_hidden().flex_shrink_0()
+            .group_hover(group_id.clone(), |style| style.w(px(96.)))
+            .child(div().w(px(96.)).h(px(24.)).flex().items_center()
+            .child(new_req).child(new_folder).child(auth_btn).child(delete_btn));
         let down = cx.dispatch.clone();
         let up = cx.dispatch.clone();
         let hover = cx.dispatch.clone();
@@ -366,10 +365,15 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let drag_payload = format!("col:{col_id}");
         let target_id = format!("col:{col_id}");
         let hover_target = target_id.clone();
-        let mut head = div().flex().items_center().gap(px(1.))
+        let mut head = div().flex().items_center().pr(px(8.))
+            .id(format!("collection-row-{col_id}"))
+            .test_support()
             .group(group_id)
             .child(head_cell)
             .child(actions)
+            .child(div().id(format!("collection-badge-{col_id}")).test_support()
+                .w(px(15.)).flex_shrink_0().flex().justify_end()
+                .child(mini_badge(items.len().to_string(), &p)))
             .when(drag_row_opacity(cx.snap, &target_id) < 1., |el| el.opacity(0.5))
             .on_mouse_move(move |_, _, _| {
                 if dragging_active && let Some(d) = &hover {
@@ -451,21 +455,24 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             let folder_group: gpui_kit::SharedString = format!("reqora-folder-{col_id}:{path}").into();
             let new_sub_col = col_id.clone();
             let new_sub_path = path.clone();
-            let hover_new_subfolder = div().opacity(0.)
-                .group_hover(folder_group.clone(), |style| style.opacity(1.))
-                .child(row_action_icon(
-                    cx,
-                    format!("folder-new-subfolder-{col_id}-{path}"),
-                    IconName::FolderPlus,
-                    cx.t("shell.newSubfolder"),
-                    move || vec![
-                        Intent::SetModalField("collection.folder.id".into(), new_sub_col.clone()),
-                        Intent::SetModalField("collection.folder.parent".into(), new_sub_path.clone()),
-                        Intent::SetModalField("collection.folder.name".into(), "".into()),
-                        Intent::OpenModal("collection-folder-create".into()),
-                    ],
-                ));
-            let mut folder_row = div().flex().items_start().gap(px(6.))
+            let hover_new_subfolder = div().w(px(0.)).h(px(18.)).overflow_hidden().flex_shrink_0()
+                .group_hover(folder_group.clone(), |style| style.w(px(18.)))
+                .child(div().w(px(18.)).h(px(18.))
+                    .child(row_action_icon(
+                        cx,
+                        format!("folder-new-subfolder-{col_id}-{path}"),
+                        IconName::FolderPlus,
+                        cx.t("shell.newSubfolder"),
+                        move || vec![
+                            Intent::SetModalField("collection.folder.id".into(), new_sub_col.clone()),
+                            Intent::SetModalField("collection.folder.parent".into(), new_sub_path.clone()),
+                            Intent::SetModalField("collection.folder.name".into(), "".into()),
+                            Intent::OpenModal("collection-folder-create".into()),
+                        ],
+                    )));
+            let mut folder_row = div().flex().items_center().gap(px(6.))
+                .id(format!("folder-row-{col_id}-{path}"))
+                .test_support()
                 .pl(px(12. + (depth as f32 - 1.) * 10.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
                 .group(folder_group)
                 .hover(move |style| style.bg(hover_bg))
@@ -474,7 +481,9 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                 .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2)
                     .child(raw_text(folder_label, 11.5, p.ink_faint, FontWeight::NORMAL)))
                 .child(hover_new_subfolder)
-                .child(mini_badge(subtree_count.to_string(), &p));
+                .child(div().id(format!("folder-badge-{col_id}-{path}")).test_support()
+                    .w(px(15.)).flex_shrink_0().flex().justify_end()
+                    .child(mini_badge(subtree_count.to_string(), &p)));
             folder_row = apply_click(
                 focus_visible(folder_row.tab_index(0), &p),
                 on_intent(cx, move || Intent::SetModalField(key.clone(), if collapsed_f { "0".into() } else { "1".into() })),

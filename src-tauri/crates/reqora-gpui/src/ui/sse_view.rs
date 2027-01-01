@@ -64,6 +64,7 @@ fn status_chip(cx: &Cx<'_>, resp: &Value, format: &str, frames_len: usize, merge
     let size = resp.get("size").and_then(Value::as_u64).unwrap_or(0);
     let time = resp.get("timeMs").and_then(Value::as_u64).unwrap_or(0);
     let truncated = resp.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+    let streaming = resp.get("sseStreaming").and_then(Value::as_bool).unwrap_or(false);
     let content_type = sse::content_type(resp);
     let ct_main = content_type.split(';').next().unwrap_or("").trim().to_string();
     let events_text = cx.t("response.sse.events").replace("{count}", &frames_len.to_string());
@@ -72,7 +73,11 @@ fn status_chip(cx: &Cx<'_>, resp: &Value, format: &str, frames_len: usize, merge
     div().flex().flex_wrap().items_center().gap(px(8.)).px(px(12.)).py(px(6.))
         .border_b_1().border_color(p.border).bg(p.surface_muted)
         .text_size(px(10.5))
-        .child(pill(cx.t("response.sse.done"), p.ok, p.ok_soft))
+        .child(if streaming {
+            pill("SSE 接收中…", p.brand[6], p.brand[0])
+        } else {
+            pill(cx.t("response.sse.done"), p.ok, p.ok_soft)
+        })
         .child(pill(sse::format_label(format), p.ink_soft, p.surface_sunken))
         .child(label(events_text, 10.5, p.ink_soft))
         .when(merged_len > 0, |el| el.child(label(chars_text, 10.5, p.ink_soft)))

@@ -478,6 +478,10 @@ pub enum Intent {
         Box<crate::workspace::WorkspaceSnapshot>,
         Box<crate::workspace::WorkspaceSnapshot>,
     ),
+    /// Internal live-progress snapshot published by a streaming SSE send.
+    /// Updates `response` in place while keeping `is_sending` true; never
+    /// persists and is superseded by `WorkerDone` on completion.
+    StreamProgress(u64, serde_json::Value),
     /// Internal completion of an offloaded blocking Git sync task. Carries
     /// the same base/result pair as `WorkerDone`; the serial worker merges
     /// git sync fields and clears the pre-published busy flag.

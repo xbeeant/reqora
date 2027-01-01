@@ -889,7 +889,7 @@ pub fn error_response(method: &str, url: &str, code: &str, message: &str) -> Val
     })
 }
 
-fn wire_draft(spec: &crate::state::WireRequestSpec) -> Value {
+pub(crate) fn wire_draft(spec: &crate::state::WireRequestSpec) -> Value {
     json!({
         "id": spec.id, "name": spec.name, "method": spec.method, "url": spec.url,
         "headers": spec.headers, "query": spec.query, "body": spec.body,
@@ -918,6 +918,267 @@ async fn send_spec_cancellable(spec: RequestSpec, _settings: &Value) -> Value {
             Err(error) => error_response(&method, &url, error.code(), &ErrorPayload::new(&error, "gpui").message),
         },
     }
+}
+
+/// Web `shouldUseStream` (`src/lib/sse.ts`): `stream = "on"` forces streaming,
+/// `"off"` forces buffered, and `"auto"` streams when the request advertises
+/// `Accept: text/event-stream`, `"stream": true` in a JSON/raw body, or
+/// `?stream=true` in the URL.
+pub fn should_use_stream(draft: &Value) -> bool {
+    match draft.get("stream").and_then(Value::as_str).unwrap_or("auto") {
+        "on" => return true,
+        "off" => return false,
+        _ => {}
+    }
+    let accepts_event_stream = draft
+        .get("headers")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                    && row.get("key").or_else(|| row.get("name")).and_then(Value::as_str)
+                        .is_some_and(|key| key.trim().eq_ignore_ascii_case("accept"))
+                    && row.get("value").and_then(Value::as_str)
+                        .is_some_and(|value| value.to_ascii_lowercase().contains("event-stream"))
+            })
+        });
+    if accepts_event_stream {
+        return true;
+    }
+    let body_type = draft.get("body").and_then(|body| body.get("type")).and_then(Value::as_str);
+    let body_text = draft.get("body").and_then(|body| body.get("content")).and_then(Value::as_str).unwrap_or_default();
+    if matches!(body_type, Some("json" | "raw")) && body_has_stream_true(body_text) {
+        return true;
+    }
+    let url = draft.get("url").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+    url.split(['?', '&']).any(|part| part == "stream=true")
+}
+
+fn body_has_stream_true(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("\"stream\"") {
+        let after = rest[pos + "\"stream\"".len()..].trim_start();
+        if let Some(after_colon) = after.strip_prefix(':')
+            && after_colon.trim_start().starts_with("true")
+        {
+            return true;
+        }
+        rest = &rest[pos + "\"stream\"".len()..];
+    }
+    false
+}
+
+const STREAM_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
+
+fn meta_response_json(meta: &reqora_core::service::http::ResponseMeta) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    map.insert("status".into(), json!(meta.status));
+    map.insert("statusText".into(), json!(meta.status_text));
+    map.insert("ok".into(), json!(meta.ok));
+    map.insert("url".into(), json!(meta.url));
+    map.insert("resolvedUrl".into(), json!(meta.resolved_url));
+    map.insert("missingVariables".into(), json!(meta.missing_variables));
+    map.insert("headers".into(), serde_json::to_value(&meta.headers).unwrap_or_else(|_| json!([])));
+    map.insert("rawRequest".into(), json!(meta.raw_request));
+    map.insert(
+        "timings".into(),
+        serde_json::to_value(meta.timings.finish(meta.ttfb_ms, meta.ttfb_ms, &meta.protocol, meta.https))
+            .unwrap_or_else(|_| json!({})),
+    );
+    map
+}
+
+/// Open a streaming request and invoke `on_response` with a fresh response
+/// snapshot each time headers or an SSE frame arrives, then return the final
+/// response in the same shape as the buffered send.
+pub async fn stream_spec_cancellable<F>(spec: RequestSpec, mut on_response: F) -> Value
+where
+    F: FnMut(Value),
+{
+    let method = spec.method.clone();
+    let url = spec.url.clone();
+    let token = send_cancel_token();
+    if token.is_cancelled() {
+        return error_response(&method, &url, "cancelled", "请求已取消");
+    }
+    let Ok(rt) = runtime() else {
+        return error_response(&method, &url, "unavailable", "引擎运行时不可用");
+    };
+    let opened = tokio::select! {
+        biased;
+        _ = token.wait() => return error_response(&method, &url, "cancelled", "请求已取消"),
+        result = rt.http.open_stream(spec) => result,
+    };
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            return error_response(&method, &url, error.code(), &ErrorPayload::new(&error, "gpui").message);
+        }
+    };
+    let meta = opened.meta;
+    let mut response = opened.response;
+
+    if !meta.is_event_stream() && !reqora_core::service::sse::is_ndjson_content_type(&meta.content_type) {
+        // Same contract as Tauri `stream_request`: a non-SSE answer falls back
+        // to one buffered response on the already-open connection.
+        let cap = rt.config.max_response_bytes.min(rt.config.inline_body_bytes) as u64;
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut total: u64 = 0;
+        loop {
+            if token.is_cancelled() {
+                return error_response(&method, &url, "cancelled", "请求已取消");
+            }
+            if total >= cap {
+                break;
+            }
+            match tokio::select! {
+                biased;
+                _ = token.wait() => None,
+                chunk = response.chunk() => chunk.ok().flatten(),
+            } {
+                Some(chunk) => {
+                    total += chunk.len() as u64;
+                    let room = cap.saturating_sub(bytes.len() as u64) as usize;
+                    let take = room.min(chunk.len());
+                    bytes.extend_from_slice(&chunk[..take]);
+                    if total >= cap {
+                        break;
+                    }
+                }
+                None => {
+                    if token.is_cancelled() {
+                        return error_response(&method, &url, "cancelled", "请求已取消");
+                    }
+                    break;
+                }
+            }
+        }
+        return serde_json::to_value(rt.http.payload(&meta, &bytes, "gpui"))
+            .unwrap_or_else(|_| error_response(&method, &url, "serialize", "响应序列化失败"));
+    }
+
+    let byte_limit = rt.config.max_response_bytes as u64;
+    let ndjson = reqora_core::service::sse::is_ndjson_content_type(&meta.content_type);
+    let mut parser = if ndjson {
+        reqora_core::service::sse::SseParser::new_ndjson()
+    } else {
+        reqora_core::service::sse::SseParser::new()
+    };
+    let mut frames: Vec<Value> = Vec::new();
+    let mut raw_chunks: Vec<u8> = Vec::new();
+    let mut bytes: u64 = 0;
+    let mut truncated = false;
+    let mut cancelled = false;
+    let mut idle_secs: u64 = 0;
+
+    let base = meta_response_json(&meta);
+    let build_response = |frames: &[Value],
+                          raw_chunks: &[u8],
+                          bytes: u64,
+                          truncated: bool,
+                          cancelled: bool,
+                          streaming: bool,
+                          finish_timings: bool| {
+        let mut obj = base.clone();
+        let elapsed_ms = meta.started.elapsed().as_millis() as u64;
+        obj.insert("timeMs".into(), json!(elapsed_ms));
+        obj.insert("size".into(), json!(bytes));
+        obj.insert("body".into(), json!(String::from_utf8_lossy(raw_chunks)));
+        obj.insert("bodyKind".into(), json!(if raw_chunks.is_empty() { "empty" } else { "text" }));
+        obj.insert("sseFrames".into(), Value::Array(frames.to_vec()));
+        obj.insert("sseStreaming".into(), json!(streaming));
+        obj.insert("truncated".into(), json!(truncated));
+        obj.insert("cancelled".into(), json!(cancelled));
+        if finish_timings {
+            obj.insert(
+                "timings".into(),
+                serde_json::to_value(meta.timings.finish(elapsed_ms, meta.ttfb_ms, &meta.protocol, meta.https))
+                    .unwrap_or_else(|_| json!({})),
+            );
+        }
+        obj.insert(
+            "rawResponse".into(),
+            json!(reqora_core::service::timing::wire_response(
+                &meta.protocol,
+                meta.status,
+                &meta.status_text,
+                &meta.headers,
+                raw_chunks,
+                false,
+                truncated,
+            )),
+        );
+        Value::Object(obj)
+    };
+
+    on_response(build_response(&frames, &raw_chunks, bytes, false, false, true, false));
+
+    loop {
+        if token.is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        if bytes >= byte_limit || frames.len() as u64 >= reqora_core::service::sse::MAX_FRAMES {
+            truncated = true;
+            break;
+        }
+        let chunk_result = tokio::select! {
+            biased;
+            _ = token.wait() => {
+                cancelled = true;
+                break;
+            }
+            result = tokio::time::timeout(STREAM_POLL_INTERVAL, response.chunk()) => result,
+        };
+        match chunk_result {
+            Err(_) => {
+                idle_secs += STREAM_POLL_INTERVAL.as_secs();
+                if idle_secs >= STREAM_IDLE_TIMEOUT_SECS {
+                    truncated = true;
+                    break;
+                }
+                continue;
+            }
+            Ok(Ok(Some(chunk))) => {
+                idle_secs = 0;
+                bytes += chunk.len() as u64;
+                if (raw_chunks.len() as u64) < byte_limit {
+                    raw_chunks.extend_from_slice(&chunk);
+                }
+                let arrived_at_ms = meta.started.elapsed().as_millis() as u64;
+                let parsed = parser.push(&chunk, arrived_at_ms);
+                let mut added = false;
+                for frame in parsed {
+                    if frames.len() as u64 >= reqora_core::service::sse::MAX_FRAMES {
+                        truncated = true;
+                        break;
+                    }
+                    frames.push(serde_json::to_value(frame).unwrap_or_else(|_| json!({})));
+                    added = true;
+                }
+                if added {
+                    on_response(build_response(&frames, &raw_chunks, bytes, false, false, true, false));
+                }
+                if truncated {
+                    break;
+                }
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) => break,
+        }
+    }
+
+    if let Some(frame) = parser.finish(meta.started.elapsed().as_millis() as u64)
+        && (frames.len() as u64) < reqora_core::service::sse::MAX_FRAMES
+    {
+        frames.push(serde_json::to_value(frame).unwrap_or_else(|_| json!({})));
+    }
+    truncated |= parser.truncated;
+    let final_response = build_response(&frames, &raw_chunks, bytes, truncated, cancelled, false, true);
+    on_response(final_response.clone());
+    final_response
 }
 
 /// Send a wire spec with cancellation support. Used by the serial workspace.

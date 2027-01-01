@@ -23,7 +23,13 @@ use super::widgets::{
 use super::Cx;
 
 pub fn response_loading(snap: &crate::workspace::WorkspaceSnapshot) -> bool {
-    snap.is_sending
+    if !snap.is_sending {
+        return false;
+    }
+    // While an SSE stream is live, the SSE view must stay interactive and show
+    // arriving frames instead of being covered by the "sending" modal mask.
+    !(snap.response_tab == "sse"
+        && snap.response.as_ref().and_then(|r| r.get("sseStreaming")).and_then(Value::as_bool) == Some(true))
 }
 
 pub fn response_retry_visible(resp: Option<&Value>) -> bool {

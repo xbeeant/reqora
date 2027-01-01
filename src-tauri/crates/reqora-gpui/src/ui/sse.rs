@@ -398,6 +398,16 @@ pub fn is_stream_response(response: &Value) -> bool {
 
 /// Parse frames for a buffered response body (SSE or NDJSON).
 pub fn frames_for_response(response: &Value) -> Vec<SseFrame> {
+    if let Some(rows) = response.get("sseFrames").and_then(Value::as_array) {
+        return rows.iter().enumerate().map(|(index, row)| SseFrame {
+            seq: row.get("seq").and_then(Value::as_u64).unwrap_or(index as u64 + 1) as usize,
+            at_ms: row.get("atMs").and_then(Value::as_u64).unwrap_or(0),
+            event: row.get("event").and_then(Value::as_str).unwrap_or("message").to_string(),
+            id: row.get("id").and_then(Value::as_str).unwrap_or("").to_string(),
+            data: row.get("data").and_then(Value::as_str).unwrap_or("").to_string(),
+            raw: row.get("raw").and_then(Value::as_str).unwrap_or("").to_string(),
+        }).collect();
+    }
     let body = response.get("body").and_then(Value::as_str).unwrap_or_default();
     if is_ndjson_response(response) {
         parse_ndjson_text(body)

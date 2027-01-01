@@ -2423,6 +2423,7 @@ impl Render for AppView {
                         .child(resizable_panel()
                             .size(px(first))
                             .size_range(px(RAIL_WIDTH + SIDEBAR_MIN_WIDTH)..px(RAIL_WIDTH + SIDEBAR_MAX_WIDTH))
+                            .fixed()
                             .child(div().flex().size_full()
                                 .child(sidebar::rail(&render_cx))
                                 .child(sidebar::sidebar(&render_cx))))

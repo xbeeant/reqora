@@ -15,7 +15,7 @@ use gpui_kit::{
 use reqora_gpui::state::{Intent, SideView};
 use reqora_gpui::theme::ThemeMode;
 use reqora_gpui::ui::context_menu::{ContextMenu, ContextMenuTarget, dispatch_open};
-use reqora_gpui::ui::{Cx, SaveAction, install_menus};
+use reqora_gpui::ui::{Cx, RAIL_WIDTH, SaveAction, install_menus};
 use reqora_gpui::workspace::{WorkspaceSnapshot, apply};
 
 struct EventHarness {
@@ -305,6 +305,430 @@ fn long_context_menu_scrolls_and_keeps_offset_across_frames(cx: &mut TestAppCont
         );
     })
     .unwrap();
+}
+
+struct ShellLayoutHarness {
+    snap: WorkspaceSnapshot,
+    width: gpui_kit::Pixels,
+    sidebar_split: gpui_kit::Entity<gpui_kit::component::resizable::ResizableState>,
+}
+
+impl Render for ShellLayoutHarness {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+        self.width = window.viewport_size().width;
+        let snap = self.snap.clone();
+        let sidebar_cx = Cx {
+            snap: &snap,
+            mode: ThemeMode::Light,
+            view: SideView::Apis,
+            detail_tab: reqora_gpui::state::DetailTab::Debug,
+            editor_tab: reqora_gpui::state::EditorTab::Params,
+            response_tab: reqora_gpui::state::ResponseTab::Body,
+            show_console: false,
+            stacked: false,
+            dispatch: None,
+            inputs: &Default::default(),
+            textareas: &Default::default(),
+            var_menu: None,
+            context_menu: None,
+            window_width: f32::from(self.width),
+            window_height: 820.,
+            split_h: None,
+            split_v: None,
+        };
+        let first = RAIL_WIDTH + reqora_gpui::ui::sidebar_width(&snap);
+        div().id("shell-harness").w_full().h(px(820.)).child(
+            h_resizable("sidebar-main-split")
+                .with_state(&self.sidebar_split)
+                .child(
+                    resizable_panel()
+                        .size(px(first))
+                        .size_range(px(RAIL_WIDTH + 240.)..px(RAIL_WIDTH + 440.))
+                        .fixed()
+                        .child(
+                            div()
+                                .flex()
+                                .size_full()
+                                .child(reqora_gpui::ui::sidebar::rail(&sidebar_cx))
+                                .child(reqora_gpui::ui::sidebar::sidebar(&sidebar_cx)),
+                        ),
+                )
+                .child(
+                    resizable_panel().child(
+                        div()
+                            .id("main-pane-probe")
+                            .test_support()
+                            .size_full()
+                            .bg(gpui_kit::rgb(0xffffff)),
+                    ),
+                ),
+        )
+    }
+}
+
+#[gpui_kit::test]
+fn maximized_window_keeps_sidebar_and_main_pane_flush(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut snap = WorkspaceSnapshot {
+        loading: false,
+        ..Default::default()
+    };
+    snap.snapshot["settings"] = serde_json::json!({ "sidebarWidth": 272. });
+    snap.snapshot["collections"] = serde_json::json!([{
+        "id": "c1", "name": "集合", "items": [{
+            "id": "r1", "name": "登录", "method": "GET", "url": "https://example.test", "folder": ""
+        }]
+    }]);
+    let sidebar_split = cx.new(|_| Default::default());
+    let window = cx
+        .add_window(|_, _| ShellLayoutHarness {
+            snap: snap.clone(),
+            width: px(1100.),
+            sidebar_split,
+        })
+        .into();
+    cx.simulate_window_resize(window, size(px(1100.), px(820.)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let initial_first = px(RAIL_WIDTH + reqora_gpui::ui::sidebar_width(&snap));
+        let sidebar_right = window.find("collection-row-c1").bounds().right();
+        let main_left = window.find("main-pane-probe").bounds().left();
+        assert!(
+            main_left == initial_first && sidebar_right < initial_first,
+            "at initial size the main pane starts at the sidebar right edge: {main_left:?} vs {sidebar_right:?}"
+        );
+        assert_eq!(window.find("main-pane-probe").bounds().size.width, px(1100.) - initial_first);
+    })
+    .unwrap();
+
+    cx.simulate_window_resize(window, size(px(1920.), px(1080.)));
+    let window_handle = window;
+    cx.update_window(window_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let initial_first = px(RAIL_WIDTH + reqora_gpui::ui::sidebar_width(&snap));
+        let sidebar_right = window.find("collection-row-c1").bounds().right();
+        let main = window.find("main-pane-probe").bounds();
+        assert!(
+            main.left() == initial_first && sidebar_right < initial_first,
+            "after maximizing, the sidebar keeps its fixed width and main pane starts at its right edge without a gap: main_left={:?}, initial_first={initial_first:?}, sidebar_right={sidebar_right:?}",
+            main.left()
+        );
+        assert_eq!(main.size.width, px(1920.) - initial_first);
+        assert!(
+            (main.right() - px(1920.)).abs() <= px(2.),
+            "main pane fills to the right window edge, got right={:?}",
+            main.right()
+        );
+    })
+    .unwrap();
+}
+
+struct SidebarBadgeHarness {
+    snap: WorkspaceSnapshot,
+}
+
+impl Render for SidebarBadgeHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let cx = Cx {
+            snap: &self.snap,
+            mode: ThemeMode::Light,
+            view: SideView::Apis,
+            detail_tab: reqora_gpui::state::DetailTab::Debug,
+            editor_tab: reqora_gpui::state::EditorTab::Params,
+            response_tab: reqora_gpui::state::ResponseTab::Body,
+            show_console: false,
+            stacked: false,
+            dispatch: None,
+            inputs: &Default::default(),
+            textareas: &Default::default(),
+            var_menu: None,
+            context_menu: None,
+            window_width: 1280.,
+            window_height: 820.,
+            split_h: None,
+            split_v: None,
+        };
+        div()
+            .id("badge-harness")
+            .w(px(272.))
+            .h(px(600.))
+            .child(reqora_gpui::ui::sidebar::sidebar(&cx))
+    }
+}
+
+#[gpui_kit::test]
+fn folder_and_collection_badges_stay_right_aligned_on_hover(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let mut items = Vec::new();
+    for index in 0..14 {
+        let folder = if (10..13).contains(&index) {
+            "OpenAI API/Chat"
+        } else if index == 13 {
+            "OpenAI API/Sub"
+        } else {
+            "OpenAI API"
+        };
+        items.push(serde_json::json!({
+            "id": format!("r{index}"), "name": format!("接口 {index}"),
+            "method": "GET", "url": "https://example.test", "folder": folder,
+        }));
+    }
+    let mut snap = WorkspaceSnapshot::default();
+    snap.snapshot["collections"] = serde_json::json!([{
+        "id": "c1", "name": "默认集合", "items": items
+    }]);
+    let window = cx.add_window(|_, _| SidebarBadgeHarness { snap }).into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let right = px(272. - 6. - 8.);
+        let col_badge = window.find("collection-badge-c1").bounds();
+        let big_folder = window.find("folder-badge-c1-OpenAI API").bounds();
+        let sub_a = window.find("folder-badge-c1-OpenAI API/Chat").bounds();
+        let sub_b = window.find("folder-badge-c1-OpenAI API/Sub").bounds();
+        for (name, b) in [
+            ("collection", col_badge),
+            ("OpenAI API (14)", big_folder),
+            ("Chat", sub_a),
+            ("Sub", sub_b),
+        ] {
+            assert!(
+                (b.right() - right).abs() <= px(1.),
+                "{name} badge must sit against the right edge {right:?}, got {b:?}"
+            );
+        }
+        assert_eq!(
+            big_folder.size.height, sub_a.size.height,
+            "large and small folder badges share the same height"
+        );
+
+        // Hovering the folder row reveals the action button to the LEFT of
+        // the badge without pushing the badge left.
+        window.hover("folder-row-c1-OpenAI API", cx);
+        window.render_frame(cx);
+        let hovered_badge = window.find("folder-badge-c1-OpenAI API").bounds();
+        assert!(
+            (hovered_badge.right() - big_folder.right()).abs() <= px(0.5),
+            "badge stays right-aligned when its hover button appears: before={big_folder:?}, after={hovered_badge:?}"
+        );
+
+        window.hover("collection-row-c1", cx);
+        window.render_frame(cx);
+        let hovered_col_badge = window.find("collection-badge-c1").bounds();
+        assert!(
+            (hovered_col_badge.right() - col_badge.right()).abs() <= px(0.5),
+            "collection badge stays right-aligned on hover: before={col_badge:?}, after={hovered_col_badge:?}"
+        );
+        let badge_right = hovered_badge.right();
+        window.render_frame(cx);
+        assert_eq!(window.find("folder-badge-c1-OpenAI API").bounds().right(), badge_right);
+    })
+    .unwrap();
+}
+
+struct CodeTabHarness {
+    snap: WorkspaceSnapshot,
+    intents: Arc<Mutex<Vec<Intent>>>,
+}
+
+impl Render for CodeTabHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let dispatch = {
+            let intents = self.intents.clone();
+            Arc::new(move |intent: Intent| {
+                intents.lock().unwrap().push(intent);
+            }) as Arc<dyn Fn(Intent) + Send + Sync>
+        };
+        let cx = Cx {
+            snap: &self.snap,
+            mode: ThemeMode::Light,
+            view: SideView::Apis,
+            detail_tab: reqora_gpui::state::DetailTab::Debug,
+            editor_tab: reqora_gpui::state::EditorTab::Params,
+            response_tab: reqora_gpui::state::ResponseTab::Curl,
+            show_console: false,
+            stacked: false,
+            dispatch: Some(dispatch),
+            inputs: &Default::default(),
+            textareas: &Default::default(),
+            var_menu: None,
+            context_menu: None,
+            window_width: 1280.,
+            window_height: 820.,
+            split_h: None,
+            split_v: None,
+        };
+        div()
+            .id("code-harness")
+            .w(px(900.))
+            .h(px(600.))
+            .child(reqora_gpui::ui::code_view::code_tab(&cx))
+    }
+}
+
+#[gpui_kit::test]
+fn code_tab_manage_button_matches_select_and_copy_height_and_dispatches(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let intents = Arc::new(Mutex::new(Vec::new()));
+    let window = cx
+        .add_window(|_, _| CodeTabHarness {
+            snap: WorkspaceSnapshot::default(),
+            intents: intents.clone(),
+        })
+        .into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let select_h = window.find("code-target-select").bounds().size.height;
+        let manage_wrap = window.find("code-manage-templates-wrap").bounds();
+        let manage_h = manage_wrap.size.height;
+        let copy_h = window.find("code-copy").bounds().size.height;
+        assert_eq!(select_h, px(28.));
+        assert_eq!(
+            manage_h, select_h,
+            "manage templates button must match the code target dropdown height"
+        );
+        assert_eq!(
+            copy_h, select_h,
+            "manage templates button must match the copy button height"
+        );
+        window.click("code-manage-templates-wrap", cx);
+    })
+    .unwrap();
+    assert!(
+        intents
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|intent| matches!(intent, Intent::OpenModal(name) if name == "code-template")),
+        "manage templates button still opens the code template modal"
+    );
+}
+
+#[test]
+fn sse_stream_helpers_detect_stream_true_requests() {
+    assert!(reqora_gpui::engine::should_use_stream(&serde_json::json!({
+        "stream": "auto",
+        "headers": [],
+        "url": "https://api.openai.com/v1/chat/completions",
+        "body": { "type": "json", "content": "{ \"model\": \"gpt-4o\", \"stream\": true }" },
+    })));
+    assert!(reqora_gpui::engine::should_use_stream(&serde_json::json!({
+        "stream": "auto",
+        "headers": [{ "key": "Accept", "value": "text/event-stream", "enabled": true }],
+        "url": "https://api.example.com/sse",
+    })));
+    assert!(!reqora_gpui::engine::should_use_stream(
+        &serde_json::json!({
+            "stream": "off",
+            "body": { "type": "json", "content": "{\"stream\":true}" },
+        })
+    ));
+    assert!(!reqora_gpui::engine::should_use_stream(
+        &serde_json::json!({
+            "stream": "auto",
+            "body": { "type": "json", "content": "{\"stream\":false}" },
+        })
+    ));
+}
+
+#[test]
+fn workspace_publishes_live_sse_progress_before_request_completion() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    fn write_chunk(stream: &mut std::net::TcpStream, payload: &str) {
+        let frame = format!("{:x}\r\n{payload}\r\n", payload.len());
+        stream.write_all(frame.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    }
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .unwrap();
+        write_chunk(&mut stream, "data: {\"v\":\"first\"}\n\n");
+        // Keep the connection open until the test observes the live frame.
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+        write_chunk(&mut stream, "data: {\"v\":\"second\"}\n\n");
+        stream.write_all(b"0\r\n\r\n").unwrap();
+        stream.flush().unwrap();
+    });
+
+    let mut ws = reqora_gpui::workspace::Workspace::start();
+    let rx = ws.subscribe();
+    // Drain initial snapshot publications.
+    while rx.try_recv().is_ok() {}
+
+    ws.dispatch(Intent::SetDraftField(
+        "url".into(),
+        format!("http://{addr}/sse"),
+    ));
+    ws.dispatch(Intent::SetDraftField("stream".into(), "auto".into()));
+    ws.dispatch(Intent::SetBodyContent(
+        "{\"model\":\"test\",\"stream\":true}".into(),
+    ));
+    ws.dispatch(Intent::SendCurrent);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut live_snapshot: Option<WorkspaceSnapshot> = None;
+    while Instant::now() < deadline {
+        if let Ok(snap) = rx.recv_timeout(Duration::from_millis(50))
+            && snap.is_sending
+            && snap.response.as_ref().is_some_and(|resp| {
+                resp.get("sseFrames")
+                    .and_then(|f| f.as_array())
+                    .map(Vec::len)
+                    == Some(1)
+            })
+        {
+            live_snapshot = Some((*snap).clone());
+            break;
+        }
+    }
+    let live = live_snapshot.expect("first SSE frame must be published before the stream ends");
+    assert_eq!(live.response_tab, "sse");
+    assert!(!reqora_gpui::ui::response::response_loading(&live));
+    let merged = reqora_gpui::ui::sse::merge_frames(
+        &reqora_gpui::ui::sse::SseMergeConfig::default(),
+        &reqora_gpui::ui::sse::frames_for_response(live.response.as_ref().unwrap()),
+    );
+    assert_eq!(merged.frames[0].data, "{\"v\":\"first\"}");
+    assert_eq!(merged.frames[0].seq, 1);
+
+    release_tx.send(()).unwrap();
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    let mut settled: Option<WorkspaceSnapshot> = None;
+    while Instant::now() < settle_deadline {
+        if let Ok(snap) = rx.recv_timeout(Duration::from_millis(50))
+            && !snap.is_sending
+            && snap.response.as_ref().is_some_and(|resp| {
+                resp.get("sseFrames")
+                    .and_then(|f| f.as_array())
+                    .map(Vec::len)
+                    == Some(2)
+            })
+        {
+            settled = Some((*snap).clone());
+            break;
+        }
+    }
+    let settled = settled.expect("completed stream merges into a two-frame response");
+    assert_eq!(settled.response.as_ref().unwrap()["sseStreaming"], false);
+    assert!(
+        settled.response.as_ref().unwrap()["timeMs"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    ws.close();
 }
 
 struct ModalFocusHarness {

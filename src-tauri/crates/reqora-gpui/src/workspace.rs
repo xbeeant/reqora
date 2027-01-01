@@ -16,6 +16,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
+tokio::task_local! {
+    static STREAM_PROGRESS_TX: SenderHandle;
+    static STREAM_PROGRESS_GEN: u64;
+}
+
 /// Maximum open centre tabs before the oldest editable tab is frozen.
 const MAX_OPEN_TABS: usize = 12;
 /// Maximum captured log lines kept in memory for the console / error view.
@@ -86,6 +91,8 @@ pub struct WorkspaceSnapshot {
     pub active_tab: Option<String>,
     pub tab_drafts: HashMap<String, Value>,
     pub is_sending: bool,
+    /// Generation of the live SSE send allowed to publish partial frames.
+    pub live_stream_generation: Option<u64>,
     pub error: Option<String>,
     pub theme: String,
     pub view: String,
@@ -224,6 +231,7 @@ impl Default for WorkspaceSnapshot {
             active_tab: None,
             tab_drafts: HashMap::new(),
             is_sending: false,
+            live_stream_generation: None,
             error: None,
             theme: "light".into(),
             view: "apis".into(), detail_tab: "debug".into(),
@@ -519,6 +527,7 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             let base = spawn_heavy.then(|| (*state.snapshot).clone());
             if starts_send {
                 Arc::make_mut(&mut state.snapshot).is_sending = true;
+                Arc::make_mut(&mut state.snapshot).live_stream_generation = Some(task.generation);
                 let published = state.snapshot.clone();
                 state.subscribers.retain(|tx| tx.send(published.clone()).is_ok());
             }
@@ -558,7 +567,13 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
                         let scoped = token.clone();
                         let value = crate::engine::with_cancel_scope(
                             scoped,
-                            apply(task.generation, previous, task.intent),
+                            STREAM_PROGRESS_TX.scope(
+                                SenderHandle(shared2.clone()),
+                                STREAM_PROGRESS_GEN.scope(
+                                    task.generation,
+                                    apply(task.generation, previous, task.intent),
+                                ),
+                            ),
                         ).await;
                         let (lock, _) = &*shared2;
                         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -567,7 +582,15 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
                         }
                         value
                     }
-                    None => apply(task.generation, previous, task.intent).await,
+                    None => {
+                        STREAM_PROGRESS_TX.scope(
+                            SenderHandle(shared2.clone()),
+                            STREAM_PROGRESS_GEN.scope(
+                                task.generation,
+                                apply(task.generation, previous, task.intent),
+                            ),
+                        ).await
+                    }
                 };
                 let (lock, condvar) = &*shared2;
                 {
@@ -665,6 +688,7 @@ fn intent_touches_snapshot(intent: &Intent) -> bool {
             | Intent::ScrollResponseLines(..)
             | Intent::ResetResponseLineWindow
             | Intent::SetDragHover(_)
+            | Intent::StreamProgress(..)
     )
 }
 
@@ -712,6 +736,7 @@ fn merge_worker_result(state: &mut WorkspaceSnapshot, base: &WorkspaceSnapshot, 
     }
     state.response = result.response.clone();
     state.is_sending = result.is_sending;
+    state.live_stream_generation = result.live_stream_generation;
     state.protocol_result = result.protocol_result.clone();
     state.grpc_schema = result.grpc_schema.clone();
     state.grpc_stream = result.grpc_stream.clone();
@@ -2507,12 +2532,37 @@ fn apply_global_headers_to_draft(state: &WorkspaceSnapshot, draft: &Value) -> Va
 }
 
 async fn send_http_draft(state: &mut WorkspaceSnapshot, draft: Value, expected_status: Option<u16>) -> Value {
+    send_http_draft_inner(state, draft, expected_status, false).await
+}
+
+async fn send_http_draft_inner(
+    state: &mut WorkspaceSnapshot,
+    draft: Value,
+    expected_status: Option<u16>,
+    allow_live_stream: bool,
+) -> Value {
     let base_settings = state.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
     let variables = env_variables(state);
     let effective = collection_auth_for_draft(state, &draft);
     let effective = apply_global_headers_to_draft(state, &effective);
     let settings = request_settings(&effective, &base_settings);
-    let mut response = crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await;
+    let live_stream = allow_live_stream
+        && crate::engine::should_use_stream(&effective)
+        && STREAM_PROGRESS_TX.try_with(Clone::clone).ok().zip(STREAM_PROGRESS_GEN.try_with(|g| *g).ok()).is_some();
+    let mut response = if live_stream {
+        if let Ok(spec) = crate::engine::spec_from_draft_with_variables(&effective, &settings, &variables) {
+            let generation = STREAM_PROGRESS_GEN.with(|g| *g);
+            crate::engine::stream_spec_cancellable(spec, move |partial| {
+                if let Ok(tx) = STREAM_PROGRESS_TX.try_with(Clone::clone) {
+                    let _ = tx.send(Intent::StreamProgress(generation, partial));
+                }
+            }).await
+        } else {
+            crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await
+        }
+    } else {
+        crate::engine::send_draft_cancellable_with_variables(&effective, &settings, &variables).await
+    };
     if response.get("errorCode").and_then(Value::as_str) == Some("invalid_input") {
         let message = response.get("errorMessage").and_then(Value::as_str).unwrap_or("请求参数校验失败");
         state.error = Some(format!("无法发送: {message}"));
@@ -2599,7 +2649,7 @@ async fn handle_send_current(state: &mut WorkspaceSnapshot) {
             run_protocol(state, "grpc-invoke", &payload).await;
         }
         _ => {
-            let response = send_http_draft(state, draft.clone(), None).await;
+            let response = send_http_draft_inner(state, draft.clone(), None, true).await;
             let status = response.get("status").and_then(Value::as_u64).unwrap_or(0);
             let bytes = response.get("size").and_then(Value::as_u64).unwrap_or(0);
             push_log(state, format!("响应 {status} · {} B", bytes));
@@ -8486,6 +8536,15 @@ async fn apply_inner(
         }
         Intent::WorkerDone(base, result) => {
             merge_worker_result(&mut state, &base, &result);
+        }
+        Intent::StreamProgress(stream_generation, response) => {
+            persist = false;
+            if state.is_sending && state.live_stream_generation == Some(stream_generation) {
+                state.response = Some(response);
+                if state.response_tab != "sse" {
+                    state.response_tab = "sse".into();
+                }
+            }
         }
         Intent::SyncWorkerDone(base, result) => {
             persist = false;
