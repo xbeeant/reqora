@@ -6,7 +6,7 @@
 
 - `src-tauri/crates/reqora-core` 是桌面端与 sidecar 共用的请求引擎：变量解析、鉴权、代理、TLS、重定向、Cookie Jar、分段计时、响应解码。
 - `reqora-send` sidecar 通过 NDJSON 调用同一 crate，不存在第二套发送逻辑。
-- `src/lib/wireSpec.ts` 是 Web / CLI / MCP 的 `RequestSpec` 构造出口（桌面 Tauri 与 sidecar 共用）；GPUI 桌面端使用 `src-tauri/crates/reqora-gpui/src/engine.rs::spec_from_draft` 作为唯一 Rust 构造器，语义镜像 `wireSpec.ts`，双端共同断言 `test/fixtures/dual/wire-spec-vectors.json`（TS：`test/dualImplementation.test.mjs`，Rust：`wire_spec_golden_vectors_match_typescript`）。
+- `src/lib/wireSpec.ts` 是共享 TS / CLI / MCP 的 `RequestSpec` 构造出口；GPUI 桌面端使用 `src-tauri/crates/reqora-gpui/src/engine.rs::spec_from_draft` 作为唯一 Rust 构造器，语义镜像 `wireSpec.ts`，双端共同断言 `test/fixtures/dual/wire-spec-vectors.json`（TS：`test/dualImplementation.test.mjs`，Rust：`wire_spec_golden_vectors_match_typescript`）。
 - `src/lib/wireContract.gen.ts` 由 Rust 模型生成，`contract:check` 校验漂移。
 
 ## 镜像实现（双份语义，需对称约束）
@@ -25,7 +25,7 @@
 
 ## 分层边界
 
-- `src-tauri/src/commands/`：仅做 IPC 控制器，解析输入、日志、错误 shaping，不含业务规则。
+- `src-tauri/crates/reqora-gpui/`：GPUI 原生桌面端（唯一桌面 GUI，`workspace.rs` 串行处理 `Intent`）。根 crate 的 `src-tauri/src/commands/` 仅为保留的 Rust lib target 提供模块闭包，桌面发布不再走 Tauri IPC。
 - `src-tauri/src/service/*`：桌面专有业务层，不依赖 Tauri IPC 类型。
 - `src-tauri/crates/reqora-core`：纯 Rust 引擎，不依赖 Tauri。
 - 前端 `src/components/*` 绝不直接 `invoke`，统一走 `src/lib/api.ts` → `store/workspace.ts`。

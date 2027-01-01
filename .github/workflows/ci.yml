@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
-    name: Frontend (typecheck / test / build)
+  ts-shared:
+    name: TS shared modules (typecheck / test / MCP build)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -46,9 +46,9 @@ jobs:
       - name: Unit tests
         shell: bash
         run: bun run test:unit
-      - name: Build
+      - name: MCP bundle build check
         shell: bash
-        run: bun run build
+        run: bun run mcp:build
 
   e2e:
     name: E2E (opt-in / network tests)

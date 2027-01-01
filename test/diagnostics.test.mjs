@@ -108,61 +108,6 @@ test("describeError：非 Error 抛出值也得到可用消息", () => {
   assert.deepEqual(describeError(null), { message: "unknown error" });
 });
 
-// -------------------------------------------------------------- 真实创建路径 ----
-
-test("3000 个接口时新建接口：同步完成、无异常，并留下带计数的诊断行", async () => {
-  const { useWorkspace } = await import("../src/store/workspace.ts");
-  const { emptyRequest } = await import("../src/lib/defaults.ts");
-  const lines = [];
-  collector((line) => lines.push(line));
-
-  const requests = Array.from({ length: 3000 }, (_, index) => {
-    const request = emptyRequest();
-    request.name = `接口 ${index}`;
-    request.updatedAt = 1000;
-    request.doc = { ...request.doc, summary: "x".repeat(5000) };
-    return request;
-  });
-  const base = useWorkspace.getState().snapshot;
-  useWorkspace.setState({
-    snapshot: {
-      ...base,
-      collections: [{ id: "c1", name: "集合", items: requests }],
-      revisions: Object.fromEntries(
-        Array.from({ length: 3000 }, (_, i) => [`r${i}`, [{ id: `v${i}`, at: 1, request: emptyRequest() }]]),
-      ),
-    },
-    activeCollectionId: "c1",
-    workspaceRev: 1,
-    workspaceConflict: null,
-    saveError: null,
-  });
-
-  const before = calls.length;
-  const started = performance.now();
-  useWorkspace.getState().newRequest("c1");
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 500, `新建接口耗时 ${elapsed.toFixed(1)}ms，疑似 UI 卡死回归`);
-  assert.equal(useWorkspace.getState().saveError, null);
-  assert.equal(useWorkspace.getState().snapshot.collections[0].items.length, 3001);
-
-  const rows = lines.map((line) => JSON.parse(line));
-  const creation = rows.find((row) => row.op === "workspace.newRequest");
-  const commit = rows.find((row) => row.op === "workspace.commit");
-  assert.ok(creation && commit, "创建与提交都必须留下诊断行");
-  assert.equal(creation.context.collections, 1);
-  assert.equal(commit.context.requests, 3001);
-  assert.equal(commit.context.revisions, 3000);
-  assert.ok(!rows.some((row) => row.level === "error"), "正常路径不应记录 error");
-  assert.equal(calls.length, before, "点击处理里不应同步等待 IPC");
-
-  // 等 400ms 防抖保存跑完，避免定时器泄漏到别的用例。
-  await new Promise((resolve) => setTimeout(resolve, 450));
-  const saves = calls.slice(before).filter((call) => call.command === "save_workspace_rows");
-  assert.ok(saves.length > 0, "防抖保存必须真的走到 IPC，不能空集通过");
-  assert.ok(calls.slice(before).every((call) => call.command === "save_workspace_rows"));
-});
-
 // ------------------------------------------------------------- 辅助表快路径 ----
 
 test("diffAux：辅助域引用不变时跳过全量修订扫描", () => {

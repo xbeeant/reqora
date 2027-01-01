@@ -5,15 +5,15 @@ description: Reqora（驿）架构、分层、隐私/脱敏与测试约定。在
 
 # Reqora 架构与工程标准
 
-你正在 **Reqora（驿）** 仓库中工作——一个本地优先、可自托管协作的多协议 API 工作台（Tauri 2 + React 19/TypeScript + Rust edition 2024 + 可选 Spring Boot 4 后端）。
+你正在 **Reqora（驿）** 仓库中工作——一个本地优先的多协议 API 工作台（GPUI 原生桌面端 + Rust edition 2024 + 共享 TypeScript `src/lib` + CLI/MCP + 可选 Spring Boot 4 后端）。桌面 GUI 只发布 GPUI；React Web 工作台、Tauri 打包与公开 `/?doc=` 网页文档站已下线。
 
 ## 三层边界（硬性）
 
-- `src-tauri/src/commands.rs` —— 仅做 IPC 控制器：解析输入、日志、错误 shaping。**不含业务规则**。
-- `src-tauri/src/service/*` —— 桌面专有业务层（ws / tcp / grpc / mcp / ai / bench / db / vault）。**不得依赖 Tauri IPC 类型**。
+- `src-tauri/crates/reqora-gpui/` —— GPUI 原生桌面窗口与状态层（`workspace.rs` `Intent` 队列 + `ui/`）。
+- `src-tauri/src/service/*` —— 共享桌面业务层（ws / tcp / grpc / mcp / ai / bench / db / vault），由 GPUI 通过 `reqora_lib` 链接使用。
 - `src-tauri/crates/reqora-core` —— 纯 Rust 请求引擎（models / config / error + service/{http,cookies,timing,template,response_body,…}）。不依赖 Tauri；桌面端与 sidecar 共用同一份实现。
-- 前端 `src/components/*` **绝不直接 `invoke`** —— 统一走 `src/lib/api.ts` → `store/workspace.ts`。
-- 所有来自 WebView 的输入在 Rust 边界校验（方法白名单、scheme、header、body 与快照大小上限）。
+- GPUI 界面与状态交互通过 `workspace.rs` 的 `Intent` 队列驱动；CLI / MCP 复用 `src/lib/` 共享纯逻辑，不引入 React UI。
+- 所有进入 Rust 引擎/服务边界的输入在 Rust 侧校验（方法白名单、scheme、header、body 与快照大小上限）。
 
 ## 发送链（唯一真相源）
 

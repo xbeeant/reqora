@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="public/reqora.svg" alt="Reqora" width="92" />
+  <img src="docs/site/public/reqora.svg" alt="Reqora" width="92" />
 </p>
 
 <h1 align="center">Reqora（驿）</h1>
 
 <p align="center">
-  <strong>本地优先、可自托管的多协议 API 工作台。</strong><br />
+  <strong>本地优先的多协议 API 工作台（GPUI 原生桌面端 · CLI · MCP）。</strong><br />
   一个工作区，装下接口调试、用例回归、场景编排与多端协作 —— 数据始终留在你自己的机器上。
 </p>
 
@@ -25,7 +25,7 @@
 - **本地优先**：每个项目一份 SQLite 工作区，离线可用；凭据进本机保险库，不外发。
 - **多协议**：HTTP、gRPC、WebSocket、SSE、TCP、MQTT、SOAP、Mock 共用一套请求 / 响应 / 断言模型。
 - **从调试到回归**：把一次调通的请求沉淀成用例，再串成场景与套件，命令行和 CI 都能重跑。
-- **可自托管协作**：需要多人协同时，用 CRDT + Git-native 同步；服务端可以自己部署，也可以完全不用。
+- **本地优先协作**：桌面端支持 Git-native 同步；可选 Spring Boot 后端提供 API 与协作后端（当前 GPUI 不做行级云端自动同步）。
 - **给 AI 留了入口**：内置 MCP 服务，让 AI 读同一份数据、走同一条执行链。
 
 「驿」是驿站 —— 请求从这里出发，响应回到这里。
@@ -35,7 +35,7 @@
 - **统一请求模型**：环境变量、集合鉴权、前置 / 后置脚本、断言、响应提取，一套语义贯穿所有协议。
 - **用例与场景**：为请求挂测试用例（正向 / 负向），用条件、循环、等待、变量提取编排多步链路，再打包成套件批量回归。
 - **可复现证据**：每次运行产出确定性、可 diff 的 `reqora.run.v1` 证据，可导出 JUnit XML 与 JSON 报告，接入 CI 门禁。
-- **三端同一发送链**：桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与 `src/lib/` 纯逻辑；模板解析等少数纯计算在 TS 与 Rust 各有一份镜像实现，由共享 golden vectors 双向约束（见 `test/dualImplementation.test.mjs` 与 `docs/ARCHITECTURE.md`），不得各自漂移。
+- **同一发送链**：GPUI 桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与共享纯逻辑；模板解析等少数纯计算在 TS 与 Rust 各有一份镜像实现，由共享 golden vectors 双向约束（见 `test/dualImplementation.test.mjs` 与 `docs/ARCHITECTURE.md`），不得各自漂移。
 - **AI 原生**：26 个 MCP 工具覆盖检索、编写、执行与诊断；读取默认可用，写入需显式 `--allow-write`。
 - **同步与协作**：Automerge CRDT 变更日志 + Git 双向同步通道，配合可选的自托管 Spring Boot 协作后端。
 - **隐私设计**：外发物统一脱敏；标记为「私密」的变量永不出本机；日志只记录元信息，不落 URL、请求体与 token。
@@ -59,87 +59,71 @@
 
 ### 安装预构建包
 
-macOS 提供 `.dmg`（universal，Apple Silicon 与 Intel 通用），Windows 提供 `.exe`（NSIS），Linux 提供 `.AppImage` / `.deb` / `.rpm`。请到仓库的 **Releases** 页面按平台下载，发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，校验方法与产物清单随发布一起提供（`SHA256SUMS.txt`）。
+桌面版为 **GPUI 原生应用**（无 WebView）：macOS 提供 `.dmg`（universal，Apple Silicon 与 Intel 通用）/ `.zip`，Windows 提供 `.exe`（NSIS 安装包）/ 便携 `.zip`，Linux 提供 `.zip`。请到仓库的 **Releases** 页面按平台下载，发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，校验方法与产物清单随发布一起提供（`SHA256SUMS.txt`）。
 
 > **签名提示**：若维护者未配置 Apple 签名与公证 secrets，macOS DMG 是**未签名、未公证**的，首次打开可能需要在「系统设置 → 隐私与安全性」中允许，或执行 `xattr -d com.apple.quarantine /path/to/Reqora.dmg`；Windows 安装包可能出现 SmartScreen 提示。请先核对校验和再运行。
 
-### 从源码构建
+### 从源码构建与运行（GPUI）
 
 环境要求：
 
 | 组件 | 版本 | 用途 |
 | --- | --- | --- |
-| Bun | 1.3+ | 前端 / 桌面端依赖与脚本（锁文件为 `bun.lock`） |
-| Node.js | 22+ | 运行测试与 CLI |
-| Rust | 1.91+（edition 2024） | Tauri 桌面端与请求引擎 |
+| Bun | 1.3+ | 脚本与依赖锁文件（`bun.lock`） |
+| Node.js | 22+ | 运行测试、CLI 与 MCP |
+| Rust | 1.91+（edition 2024） | GPUI 桌面端与请求引擎 |
 | JDK | 21 | 可选后端 `server/` |
 | Gradle | 9.8.2 wrapper | 可选后端构建（不使用 Maven） |
 | MySQL | 8.4 | 可选后端冒烟测试 |
 
+桌面版为 Rust + [GPUI](https://www.gpui.org) 原生窗口（`src-tauri/crates/reqora-gpui`），无 WebView，无需 Vite dev server。React Web 工作台、Tauri 窗口打包和公开网页版 `/?doc=<token>` 已下线，桌面只发布 GPUI。
+
 ```bash
 bun install
-bun run tauri:dev        # Vite 1420 + Tauri 窗口，热更新
-
-bun run typecheck        # tsc --noEmit
-bun run test             # node --test，前端纯逻辑
-bun run build            # tsc && vite build
-
-cd src-tauri && cargo test --workspace --lib   # Rust 单测（包括桌面壳/引擎/GPUI）
-```
-
-> `bun run dev` 只启动 Vite；Tauri 的 `beforeDevCommand` 正是它，不要改成 `tauri dev`，否则会递归。Rust 测试需在 `src-tauri/` 目录内执行，以加载该目录 `.cargo/config.toml` 里 HTTP/3 所需的 rustflags。更多约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-### 构建与运行 GPUI 版本
-
-GPUI 版是用 Rust + [GPUI](https://www.gpui.org) 实现的原生桌面窗口，位于 `src-tauri/crates/reqora-gpui`，与 Tauri 壳共享同一个 cargo workspace（根清单为 `src-tauri/Cargo.toml`，目标产物统一落在 `src-tauri/target/`）。
-
-前置依赖与上表一致：**Rust 1.91+（edition 2024）** 为必需；Node 22+ / Bun 1.3+ 仅在跑门禁脚本（`contract:check`、dualImplementation 测试）时需要；平台支持 macOS / Windows / Linux，与 Tauri 版相同。
-
-构建（`cargo` 需在 `src-tauri/` 目录内运行，HTTP/3 所需 rustflags 来自仓库根 `.cargo/config.toml`，从根目录用 `--manifest-path src-tauri/Cargo.toml` 调用同样生效）：
-
-```bash
 cd src-tauri
-cargo build -p reqora-gpui            # debug：产物 src-tauri/target/debug/reqora-gpui
-cargo build -p reqora-gpui --release  # release：产物 src-tauri/target/release/reqora-gpui
+cargo run -p reqora-gpui                  # 直接运行原生窗口（HTTP/3 rustflags 已在根 .cargo/config.toml 配置）
+cargo build -p reqora-gpui --release      # release 二进制：target/release/reqora-gpui
+
+# 回到仓库根目录跑门禁：
+bun run typecheck                         # tsc --noEmit（共享 TS 模块）
+bun run test                              # node --test 单测
+bun run build                             # 保留的构建脚本入口：等价于 tsc --noEmit（不再构建 Web SPA）
+cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib
 ```
 
-离线 / 内网场景：依赖已在本机 cargo 缓存（或已 vendor）时加 `--offline`，例如 `cargo build -p reqora-gpui --offline`；网络受限时也可像 QA 基线那样指定镜像源，如 `cargo build -p reqora-gpui --offline --config 'source.crates-io.replace-with="aliyun"'`。
-
-运行方式 —— 直接执行二进制即可，无需 Vite dev server 或 WebView（与 Web/Tauri 版的 `bun run tauri:dev` 不同，它是单一原生窗口进程）：
+Release 打包（产物默认落在 `dist-gpui/`）：
 
 ```bash
-src-tauri/target/debug/reqora-gpui    # 或在 src-tauri/ 下 ./target/debug/reqora-gpui
+node scripts/build-gpui-release.mjs       # 构建 + 打包（或 bun run gpui:package）
+node scripts/build-gpui-release.mjs --skip-build   # 复用已编译二进制打包
+node scripts/release.mjs                 # 一键发布：GPUI 安装包 + MCP 单文件 + reqora-send + skills 打 zip
 ```
 
-Release 打包（`cargo build --release -p reqora-gpui` 后封装为可分发安装包，产物默认落在 `dist-gpui/`）：
+平台产物：
 
-```bash
-cd src-tauri && cargo build --release -p reqora-gpui --offline && cd ..
-node scripts/build-gpui-release.mjs --skip-build     # macOS: Reqora-GPUI-<version>-<arch>.dmg 与 .zip
-                                                      # Windows: Reqora-GPUI-<version>-<arch>-setup.exe（NSIS 安装包；加 --portable-zip 另出便携 .zip）
-                                                      # Linux: reqora-gpui-<version>-<arch>.zip
-# 或一步完成（构建 + 打包）：node scripts/build-gpui-release.mjs
-# 一键发布时同时产出 GPUI 包：node scripts/release.mjs --gpui
-```
+- macOS：`.dmg` 与 `.zip`（`.app` 由系统自带 `hdiutil` 生成；有 `APPLE_SIGNING_IDENTITY` 时 codesign，否则为未签名未公证包）。
+- Windows：`Reqora-GPUI-<version>-x64-setup.exe`（NSIS 3 `makensis` 生成；查找顺序 `MAKENSIS` → `PATH` → 默认安装目录）与便携 `.zip`。
+- Linux：`.zip`。
 
-macOS 的 `.app` 与 DMG 由系统自带 `hdiutil` 生成，无需 `create-dmg` / `appdmg`；若已配置 `APPLE_SIGNING_IDENTITY` 会调用 `codesign`，否则与 Tauri 版一样产出**未签名、未公证**的安装包（首次打开需按上方「签名提示」放行）。Windows 安装包由 NSIS 3（`makensis`）根据 `scripts/gpui-windows.nsi` 生成，按用户安装到 `%LOCALAPPDATA%\Programs\Reqora GPUI`（无需管理员权限），并创建开始菜单 / 桌面快捷方式与卸载项；`makensis` 查找顺序为 `MAKENSIS` 环境变量 → `PATH` → `C:\Program Files (x86)\NSIS\makensis.exe`，缺失时会明确报错。Windows 版未做代码签名，SmartScreen 首次提示属预期行为。若先执行 `node scripts/stage-bundle-assets.mjs --strict`，MCP / skills / `reqora-send` sidecar 会一并打进安装包的 `Contents/Resources/bundle-assets/`、Windows 安装目录的 `resources/` 或 zip 的 `resources/`（GPUI 版解包后需自行放到 `~/.reqora/` 才能被当前引擎读取）。GPUI 版暂不接入 Tauri 的 Windows-only `update.json` 自更新链路，只支持版本检查。
+若先执行 `node scripts/stage-bundle-assets.mjs --strict`，MCP / skills / `reqora-send` sidecar 会一并打进安装包的资源目录。
 
 常用门禁命令：
 
 ```bash
 cd src-tauri
-cargo test -p reqora-gpui -- --test-threads=1                    # GPUI 单测
-cargo clippy -p reqora-gpui --all-targets -- -D warnings          # lint 零告警
+cargo test -p reqora-gpui -- --test-threads=1
+cargo clippy -p reqora-gpui --all-targets -- -D warnings
 cd ..
-bun run contract:check                     # wire 契约生成物一致性
-node --test test/dualImplementation.test.mjs   # TS ↔ Rust 双实现 golden vectors
+bun run contract:check
+bun run i18n:gpui:check
+node --test test/dualImplementation.test.mjs
 ```
 
-> 仓库根还有 `bun run cargo:test` / `bun run cargo:clippy`，分别等价于整个 workspace 的 `cargo test --workspace --lib` 与 `cargo clippy -- -D warnings`（CI 口径）。
+仓库根 `bun run cargo:test` / `bun run cargo:clippy` 分别等价于整个 workspace 的 `cargo test --workspace --lib` 与 `cargo clippy --workspace --all-targets -- -D warnings`（CI 口径）。
 
-## 🧭 三端一体
+## 🧭 桌面 · CLI · MCP
 
-**桌面端（Tauri 2）** —— 完整 GUI：请求编辑、集合与环境、用例 / 场景 / 套件、文档站、同步、保险库与设置中心。数据落在应用数据目录，每项目一个 `workspace.db`。
+**桌面端（GPUI）** —— 原生 GUI：请求编辑、集合与环境、用例 / 场景 / 套件、本地 HTML 文档导出、Git 同步与设置中心。数据落在应用数据目录，每项目一个 `workspace.db`。
 
 **命令行（CLI）** —— 把回归搬进终端与 CI：
 
@@ -165,45 +149,45 @@ reqora mcp --allow-write    # 启动服务；加 --allow-write 才开放写入�
 
 ## 🏗️ 架构
 
-- **前端**：React 19 + TypeScript + Vite + Tailwind CSS + Zustand，组件统一经 `src/lib/api.ts` → `store/workspace.ts`，不直接 `invoke`。
-- **桌面端**：Tauri 2 + Rust edition 2024。`src-tauri/src/commands/` 只做 IPC 解析与错误 shaping，`src-tauri/src/service/` 承载桌面专有业务。
+- **桌面端**：Rust + GPUI 原生窗口（`src-tauri/crates/reqora-gpui`），无 WebView；通过 `workspace.rs` 的 `Intent` 队列驱动状态与 Rust 服务。
+- **共享 Rust crate**：`src-tauri/src/service/`、`storage/`、`embedded.rs` 等由 `reqora_lib` 提供给 GPUI 链接（保留 `tauri.conf.json` 仅作 Rust crate 编译占位，不再构建 Tauri WebView 窗口与 bundle）。
 - **请求引擎**：`src-tauri/crates/reqora-core` 是纯 Rust 引擎（变量、鉴权、代理、TLS、重定向、Cookie、计时、解码），桌面直接链接，进程外经 `reqora-send` sidecar（NDJSON）调用 —— 它是唯一的发送真相源。
-- **同步**：`src/lib/workspaceRows.ts` 统一行模型（快照拆行 / 重组 / 合并），对接 Automerge CRDT 与 Git-native 通道；可选后端为 Spring Boot 4 + MyBatis-Plus + Flyway + MySQL。
-- **配置**：进程级参数来自 `REQORA_*` 环境变量，启动时集中校验，非法值直接退出；样例见 [.env.example](.env.example)。
+- **CLI / MCP 共享 TS**：`src/lib/` 下的纯逻辑模块（发送契约、模板、脱敏、代码生成、导入导出、`rowProtocol` 行模型）继续供 `bin/` 与测试使用；npm 包仍发布 `src/`。
+- **后端**：可选 Spring Boot 4 + MyBatis-Plus + Flyway + MySQL，提供协作 API、管理后台 `/admin/` 与文档 payload JSON 接口；不再托管 Web SPA。
 
 架构与工程约定详见 [skills/reqora-standards/SKILL.md](skills/reqora-standards/SKILL.md)。
 
 ## 🔐 隐私与安全
 
-- 导出、上传、文档站 payload 与 MCP 返回值统一走 `src/lib/redact.ts` 脱敏；导出的 Markdown / OpenAPI 只写鉴权方案与占位符，不写真实 token。
+- 导出、本地 HTML 文档站 payload 与 MCP 返回值统一走脱敏出口（`src/lib/redact.ts` / Rust `redact.rs`）；导出的 Markdown / OpenAPI 只写鉴权方案与占位符，不写真实 token。
 - 标记为「私密」的变量值绝不离开本机；大响应体分块落盘，仅小体积预览跨过 IPC。
 - 保险库对凭据形态字段做 AES-256-GCM；主密钥优先用 OS 钥匙串，回退 `~/.reqora/vault.key`（0600）。**更换或删除主密钥前请先导出工作区。**
-- WebView 输入在 Rust 边界校验，CSP 收紧（脚本运行在 `worker-src blob:` 的 Blob Worker 中，不放开 `unsafe-eval`）。
+- 输入在 Rust 边界校验；桌面为原生 GPUI 窗口，不运行 WebView 页面。
 - 日志只记录 method / origin / 状态码 / 耗时 / 字节数 / 错误码。安全漏洞请走私有上报通道，不要开公开 issue。
 
 ## 📁 项目结构
 
 ```text
 reqora/
-├── src/                  # React 前端
-│   ├── components/       # UI 组件（请求编辑、协议面板、场景、同步等）
-│   ├── lib/              # 纯逻辑：发送契约、脚本、脱敏、同步、代码生成
-│   ├── store/            # 工作区状态
-│   └── i18n/             # 中英词典
-├── src-tauri/            # Tauri 桌面端
-│   ├── src/commands/     # IPC 控制器
-│   ├── src/service/      # 桌面业务层（ws / tcp / grpc / mcp / ai / vault / db …）
+├── src/                  # 共享 TS 模块（npm 包与 CLI/MCP 运行时引用）
+│   ├── lib/              # 纯逻辑：发送契约、脚本、脱敏、行模型、代码生成
+│   ├── store/workspace/  # rowProtocol.ts 与 externalMerge.ts（行协议闭包保留）
+│   └── i18n/ns/          # GPUI 词典生成源（i18n:gpui:check 读取）
+├── src-tauri/            # Rust workspace
+│   ├── src/service/      # 共享桌面服务（ws / tcp / grpc / mcp / ai / vault / db …）
+│   ├── src/storage/      # SQLite 行存储（供 GPUI 链接）
 │   └── crates/
 │       ├── reqora-core/  # 纯 Rust 请求引擎
 │       ├── reqora-send/  # NDJSON sidecar
-│       └── reqora-gpui/  # GPUI 原生桌面壳（无 WebView）
-├── server/               # 可选 Spring Boot 后端（自托管协作）
+│       └── reqora-gpui/  # GPUI 原生桌面壳（唯一桌面 GUI）
+├── docs/site/            # VitePress 产品文档站（发布到 GitHub Pages）
+├── server/               # 可选 Spring Boot 后端（协作 API 与 /admin/ 控制台）
 ├── bin/                  # CLI 与工具入口（reqora.mjs / evidence.mjs …）
-├── scripts/              # 构建、发布、测试、签名脚本
+├── scripts/              # 构建、GPUI 发布、签名与检查脚本
 ├── skills/               # MCP 使用手册与架构标准
-├── test/                 # 前端单元测试（node --test）
+├── test/                 # 单元测试（node --test）
 ├── examples/             # 示例（如 SSE server）
-└── .github/              # CI / 发布 / 供应链工作流与 issue 模板
+└── .github/              # CI / GPUI 发布 / 供应链工作流
 ```
 
 ## 🧪 测试
@@ -211,7 +195,7 @@ reqora/
 三套运行器，CI 另有证据门禁：
 
 ```bash
-bun run test              # 前端纯逻辑：由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
+bun run test              # 共享 TS / CLI / 契约单测：由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
 bun run lint              # Biome 静态检查（格式不震荡，warn 债务可见）
 cd src-tauri && cargo test --workspace --lib
 cd server && ./gradlew build                  # JUnit（可选后端）
@@ -220,6 +204,10 @@ bun run supply-chain                          # 依赖供应链检查
 ```
 
 ## ⚠️ 已知限制
+
+- **Web 与 Tauri 壳已移除**：不再有 React Web 工作台、Vite dev server、Tauri 桌面安装包或公开网页版 `/?doc=<token>` 文档站（已发出的公开 `/?doc=` 链接不再可访问）。后端 `/api/v1/doc-sites/**` JSON 接口保留；GPUI 文档分享使用本地 HTML 导出。
+- **GPUI 功能差异（相对原 Web 工作台）**：暂不提供云端行级同步（Sync Data / CRDT 自动同步 / Git→Server 转换）、组织与邀请 CRUD GUI（可用后端 API 与 `/admin/` 控制台）、场景定时调度（`scheduleInterval`）与 MCP Expose 配置面板（改用 `reqora mcp --config` / `reqora mcp --allow-write` 手动配置 AI 客户端）。
+- **更新方式**：不支持自动下载安装更新，只支持 Ed25519 版本检查（`REQORA_UPDATE_MANIFEST_URL`）；升级需从 Releases 下载新版本。
 
 - 鉴权暂不支持 Digest / NTLM / Hawk / OAuth 1.0；mTLS 的 PKCS#12 需先转 PEM。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
@@ -237,7 +225,7 @@ bun run supply-chain                          # 依赖供应链检查
 
 ## 🤝 贡献
 
-欢迎参与。功能建议请先开 issue 讨论方案，安全漏洞走私有上报；提交前请跑通类型检查、测试与构建，并遵守 [CONTRIBUTING.md](CONTRIBUTING.md) 中的分层、脱敏与测试约定。本项目以 MIT 发布，参与贡献即表示同意按该许可授权你的代码。
+欢迎参与。功能建议请先开 issue 讨论方案，安全漏洞走私有上报；提交前请跑通类型检查、测试与共享模块检查（`bun run build`），并遵守 [CONTRIBUTING.md](CONTRIBUTING.md) 中的分层、脱敏与测试约定。本项目以 MIT 发布，参与贡献即表示同意按该许可授权你的代码。
 
 ## 📄 许可
 

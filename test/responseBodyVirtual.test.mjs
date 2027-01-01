@@ -126,14 +126,6 @@ test("spilled body materialization degrades cleanly when line reads fail", async
   assert.equal(empty.ok, false);
 });
 
-test("VirtualCodeView avoids innerHTML and positions rows with translateY", () => {
-  const component = source("../src/components/VirtualCodeView.tsx");
-  assert.ok(!component.includes("dangerouslySetInnerHTML"));
-  assert.match(component, /translateY/);
-  assert.match(component, /aria-label/);
-  assert.match(component, /windowFor/);
-});
-
 test("Rust body pipeline streams, tees to BLOB chunks and decodes four codecs", () => {
   const pipeline = source("../src-tauri/crates/reqora-core/src/service/response_body.rs");
   assert.match(pipeline, /bytes_stream\(\)/);
@@ -187,12 +179,4 @@ test("workspace saves diff staged rows instead of deleting every table", () => {
   assert.ok(!storage.includes('"DELETE FROM entity"'));
   assert.ok(!storage.includes('"DELETE FROM history"'));
   assert.ok(!storage.includes('"DELETE FROM meta"'));
-});
-
-test("post-scripts materialise the full spooled body before running", () => {
-  const pipeline = source("../src/store/workspace/pipeline.ts");
-  assert.match(pipeline, /materializeResponseBody/);
-  assert.match(pipeline, /scriptResponse/);
-  assert.match(pipeline, /if \(!materialized\.ok\)/);
-  assert.match(pipeline, /evaluateAssertions\(request\.assertions, scriptResponse\)/);
 });

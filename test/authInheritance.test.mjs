@@ -2,7 +2,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readWorkspaceSource } from "./helpers/workspaceSource.mjs";
 import {
   NONE_AUTH,
   caseOwnerRequestId,
@@ -114,30 +113,8 @@ test("架构护栏：inherit 绝不进入 Rust，且桌面端与 CLI 都做解�
   assert.match(api, /return toWireSpec\(request, options\)/, "桌面端必须复用共享 wire contract");
   const wireSpec = source("../src/lib/wireSpec.ts");
   assert.match(wireSpec, /auth: toWireAuth\(request\.auth\)/);
-  const store = readWorkspaceSource();
-  assert.match(store, /resolveRequestAuth\(\s*request,\s*snapshot\.collections/);
-  assert.match(store, /snapshot\.cases,/, "store 必须传入 cases 以自动反查用例副本");
-  assert.match(store, /get\(\)\.snapshot, caseItem\.requestId\)/, "runCase 必须回退到原接口 id");
-  // 场景步骤的 owner 反查现在只有一份实现（runner），store 必须复用而不是另写一份。
-  assert.match(store, /runScenarioEngine\(scenario, \{/, "store 必须复用共享场景运行器");
-  assert.doesNotMatch(store, /computeRepeatIterations\(/, "编排语义不允许在 store 里再实现一份");
-  // 进程外执行（CLI + MCP）共用 requester.mjs / scenarioRunner.ts 做同一份解析。
-  const requester = source("../bin/requester.mjs");
-  assert.match(requester, /resolveRequestAuth\(request, collections, ownerRequestId, cases\)/);
-  const runner = source("../src/lib/scenarioRunner.ts");
-  assert.match(runner, /resolveStepOwnerRequestId\(step, options\.cases\)/);
-  // 用例 tab 里的 draft 是带新 id 的副本：复制代码 / 模板预览也必须传 cases。
-  const responseViewer = source("../src/components/ResponseViewer.tsx");
-  assert.match(
-    responseViewer,
-    /resolveRequestAuth\(draft, collections, undefined, allCases\)/,
-    "域级 selector 收窄后仍必须传入 cases 以反查用例副本",
-  );
-  const codeTemplateModal = source("../src/components/CodeTemplateModal.tsx");
-  assert.match(
-    codeTemplateModal,
-    /resolveRequestAuth\(draft, collections, undefined, cases\)/,
-  );
+  const gpuiWorkspace = source("../src-tauri/crates/reqora-gpui/src/workspace.rs");
+  assert.match(gpuiWorkspace, /fn collection_auth_for_draft\(/, "GPUI 必须在发送前解析集合继承鉴权");
   // Rust 侧仍是四个具体变体，没有 inherit —— 前端解析是唯一入口。
   const models = source("../src-tauri/crates/reqora-core/src/models.rs");
   const authEnum = models.match(/pub enum AuthSpec \{[\s\S]*?\n\}/);

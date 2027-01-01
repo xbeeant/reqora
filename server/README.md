@@ -145,24 +145,16 @@ src/main/java/com/xbeeant/reqora/server/
 
 桌面端在「设置 → 协作空间」中只需填写服务器地址并登录一次：协作空间按本地项目自动识别或创建，登录后即可按行双向同步。
 
-## 文档站分享
+## 文档站数据接口
 
-`V3__doc_sites.sql` 新增 `doc_site_share`。发布链路只传数据：桌面端 `buildDocSitePayload(snapshot)`
-生成只含文档字段的 JSON，管理端点（需登录 + 项目权限）写入；`GET /api/v1/doc-sites/{token}`
-是唯一公开的读取端点，直接返回该 JSON。Java 侧**没有**任何 HTML / Markdown 渲染逻辑——
-网页版 `/?doc=<token>` 就是同一个 Vite SPA，用同一个 `DocSiteViewer` 组件渲染，
-因此桌面端「文档站预览」与网页版不会漂移。
+`V3__doc_sites.sql` 新增 `doc_site_share`。发布链路只传数据：客户端构建只含文档字段的 `DocSitePayload` JSON，管理端点（需登录 + 项目权限）写入；`GET /api/v1/doc-sites/{token}` 是唯一公开的读取端点，直接返回该 JSON。
 
 - 令牌只存 SHA-256 摘要，明文仅在发布 / 轮换响应返回一次；轮换会让旧链接立即失效。
-- 「更新内容」保持链接不变；撤销、过期统一返回 `1004 / 404`。
-- **同源托管（默认推荐）**：先在仓库根目录 `bun run build`，再 `./gradlew bootRun` / `bootJar`；
-  Gradle 会把 `dist/` 复制进 `classpath:/static/`，内嵌 Tomcat 同时提供 `/`、`/assets/**` 与
-  `/admin/`。一个端口即可打开 `/?doc=<token>`，无需另起 Vite / Nginx；`api` 参数由服务端
-  自动指向自身，无需手动填写。
-- `REQORA_DOC_SITE_URL` 配置网页版站点地址（可选），用于生成可复制链接；同源部署时留空，
-  服务端按请求 origin 自动拼链接，但要发给外部用户请显式设为公网可达地址；
-  `REQORA_DOC_SITE_MAX_BYTES` 控制 payload 上限（默认 2 MiB）。
-- 公开 payload 已过滤凭据类环境变量、鉴权头与敏感 query 值，不含脚本 / 断言 / 历史 / 回收站。
+- 「更新内容」保持令牌不变；撤销、过期统一返回 `1004 / 404`。
+- **不再同源托管 Web SPA**：公开网页版 `/?doc=<token>` 与 Vite React 前端已随 Web 工作台一起下线，`server/build.gradle.kts` 不再把根目录 `dist/` 复制进 `classpath:/static/`。已发出的 `/?doc=<token>` 网页链接不再可访问，请改用 `GET /api/v1/doc-sites/{token}` JSON 或客户端本地 HTML 导出。
+- `REQORA_DOC_SITE_URL`（可选）仅为兼容接口保留：配置外部地址时 `PublishResponse.url` 返回 `<base>?doc=<token>`；留空则 `url` 为空字符串，服务端不再按请求 origin 自动拼接 `/?doc=` 链接。
+- `REQORA_DOC_SITE_MAX_BYTES` 控制 payload 上限（默认 2 MiB）。
+- 公开 payload 应过滤凭据类环境变量、鉴权头与敏感 query 值，不含脚本 / 断言 / 历史 / 回收站。
 
 ## 验证
 

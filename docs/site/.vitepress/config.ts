@@ -66,7 +66,7 @@ export default defineConfig({
           { text: "MCP 与 AI", link: "/guide/runtime/mcp-ai" },
           { text: "设置与迁移", link: "/guide/runtime/settings" },
           { text: "工作区与项目", link: "/guide/platform/workspaces" },
-          { text: "GPUI 与 Web 差异", link: "/guide/platform/gpui-web" },
+          { text: "平台与能力边界", link: "/guide/platform/gpui-web" },
         ],
       },
       {

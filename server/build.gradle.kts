@@ -64,18 +64,3 @@ tasks.named<Test>("test") {
         events("passed", "failed", "skipped")
     }
 }
-
-// 网页版文档站 SPA 与后端同源托管：把仓库根目录 `bun run build` 的产物 dist/
-// 复制进 classpath:/static/，由内嵌 Tomcat 直接提供 /、/assets/**、/*.svg 等静态资源，
-// 不再需要单独启动 Vite / Nginx。dist/ 已在 .gitignore 中，构建产物不入库。
-// 跨源部署（SPA 单独托管）时保持原样：不打进 jar，客户端用「网页版站点地址」拼接。
-val spaDist = layout.projectDirectory.dir("../dist")
-tasks.named<ProcessResources>("processResources") {
-    if (spaDist.asFile.isDirectory) {
-        from(spaDist) {
-            into("static")
-        }
-    } else {
-        logger.warn("dist/ 缺失：本次构建不含网页版 SPA，请先在项目根目录执行 `bun run build`")
-    }
-}

@@ -334,17 +334,3 @@ test("a failed migration write keeps the legacy keys so the next startup retries
   assert.equal(data.has("reqora.layout"), false);
   assert.equal(JSON.parse(data.get(STORAGE_KEY)).layout, "stacked");
 });
-
-test("UI configuration consumers use the unified document instead of legacy keys", () => {
-  assert.doesNotMatch(source("../src/App.tsx"), /reqora\.sideView/);
-  assert.doesNotMatch(source("../src/components/RequestDetail.tsx"), /reqora\.layout/);
-  assert.doesNotMatch(source("../src/components/DocShareModal.tsx"), /reqora\.docSiteBase/);
-  assert.doesNotMatch(
-    source("../src/components/McpExposePanel.tsx"),
-    /reqora\.mcp\.expose\./,
-  );
-  assert.match(
-    source("../src/store/workspace/slices/core.ts"),
-    /await ensureAppConfigLoaded\(\)/,
-  );
-});

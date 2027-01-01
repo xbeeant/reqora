@@ -10,8 +10,8 @@ Reqora 内置 Model Context Protocol 服务，让 AI 客户端读取项目概览
 
 ## MCP 在哪里
 
-- GUI：`AI 工具` 打开 MCP 模态框。
-- 项目对外提供页签生成客户端片段。
+- GUI：协议面板中的 MCP 客户端（连接外部 MCP server 并调用工具）。
+- 对外暴露当前项目的 MCP 配置：运行 `reqora mcp --config` 生成客户端片段（原 Web 的 Expose 配置面板未迁入 GPUI）。
 - 终端运行 `reqora mcp` 或 `node bin/mcp.mjs`。
 
 ## 启动服务

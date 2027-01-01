@@ -2,7 +2,7 @@
 
 本文件记录 Reqora（「驿」）的重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/) 风格（按版本倒序、以类别分组），版本号采用[语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 当前版本 **0.0.4**，在 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/crates/reqora-gpui/Cargo.toml`、`server/build.gradle.kts` 及 `Cargo.lock` 中保持一致；首个发布版本为 [0.0.1]。发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，下载与校验见发布页。
+> 当前版本 **0.0.4**，在 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/crates/reqora-gpui/Cargo.toml`、`server/build.gradle.kts` 及 `Cargo.lock` 中保持一致；首个发布版本为 [0.0.1]。发布说明见 [.github/RELEASE_BODY.md](.github/RELEASE_BODY.md)，下载与校验见发布页。
 
 ## [Unreleased]
 
@@ -15,6 +15,8 @@
 
 ### Changed
 
+- **桌面端全面切换为 GPUI**：移除 React Web 工作台（组件、Zustand store、Vite 入口）、`/?doc=<token>` 公开网页版文档站与 Tauri WebView 打包链；`release.yml` 与 `scripts/release.mjs` 只发布 GPUI 原生安装包，版本号不再写回 `tauri.conf.json`。
+- **桌面能力边界收口**：公开网页版 `/?doc=<token>` 链接不再可访问（后端 `/api/v1/doc-sites` 数据接口保留）；云端行级同步、组织/邀请 CRUD、场景定时运行、MCP Expose 配置面板与 Tauri 自动更新安装器暂不在 GPUI 提供，文档与发布说明已同步注明。
 - GPUI 版 ⌘S 按 `active_tab.kind` 分派（case 写回用例、history/revision 只读），启动布局等待工作区加载完成，右键菜单收敛为单一状态源，自动保存改为 debounce + 脏路径检测，发布快照改为 Arc 共享，响应体行渲染改为虚拟窗口。
 - 发布工作流在构建前重跑 contract / typecheck / lint / i18n / 单测 / 供应链门禁；发布时把产物、当前版本的 CHANGELOG 条目与自动生成的提交说明一并写入 GitHub Release。
 - `src/lib/transfer.ts`、`src-tauri/src/storage.rs` 与四个巨型 React 组件按职责拆分，对外 API 不变。

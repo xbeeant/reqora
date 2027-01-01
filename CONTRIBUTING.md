@@ -12,26 +12,26 @@
 
 | 组件 | 版本 | 用途 |
 | --- | --- | --- |
-| Bun | 1.3+ | 前端 / 桌面端依赖与脚本（锁文件为 `bun.lock`） |
+| Bun | 1.3+ | 脚本与依赖管理（锁文件为 `bun.lock`） |
 | Node.js | 22+ | 运行测试与 CLI（`bun run test` 实际仍是 `node --test`） |
-| Rust | 1.91+（edition 2024） | Tauri 侧 |
+| Rust | 1.91+（edition 2024） | GPUI 桌面端与共享 Rust crate |
 | JDK | 21 | 可选后端 `server/` |
 | Gradle | 9.8.2 wrapper | 后端构建，**不使用 Maven** |
 | MySQL | 8.4 | 可选后端冒烟测试 |
 
-macOS 还需 Xcode Command Line Tools；Linux 构建桌面端需 `libwebkit2gtk-4.1-dev`、`libappindicator3-dev`、`librsvg2-dev`、`patchelf`。
+macOS 还需 Xcode Command Line Tools；Linux 构建 GPUI 桌面端需要 X11 / Wayland / xkbcommon / fontconfig 开发包（如 `libx11-dev`、`libxkbcommon-dev`、`libxkbcommon-x11-dev`、`libwayland-dev`、`libfontconfig-dev`）。
 
 ## 本地开发
 
 ```bash
 bun install
-bun run tauri:dev        # Vite 1420 + Tauri 窗口，热更新
+cd src-tauri && cargo run -p reqora-gpui   # 运行 GPUI 原生桌面窗口（无 WebView / Vite）
 
-bun run typecheck        # tsc --noEmit
+# 回到仓库根目录：
+bun run typecheck        # tsc --noEmit（共享 src/lib 等 TS 模块）
 bun run test             # 由 scripts/run-tests.mjs 编排（含超时与 e2e 排除）
-bun run build            # tsc && vite build
-
-cargo test --workspace --lib   # 在 src-tauri/ 目录内执行（需加载该目录 .cargo/config.toml 的 rustflags）
+bun run build            # 保留的构建检查入口：tsc --noEmit（React SPA 与 Vite 构建已移除）
+cd src-tauri && cargo test --workspace --lib
 
 cd server && ./gradlew build     # 后端单元测试
 node bin/reqora.mjs --help  # CLI 冒烟
@@ -39,23 +39,23 @@ node bin/reqora.mjs --help  # CLI 冒烟
 
 注意：
 
-- `bun run dev` 只启动 Vite；`tauri.conf.json` 的 `beforeDevCommand` 正是它，不要改成 `tauri dev`，否则会无限递归。
-- Rust 测试需在 `src-tauri/` 目录内执行：cargo 按 cwd 向上查找 `.cargo/config.toml`，从仓库根传 `--manifest-path` 会漏掉 HTTP/3 所需的 rustflags。
+- 桌面端只保留 GPUI 原生窗口（`src-tauri/crates/reqora-gpui`）；React 工作台、`vite.config.ts`、`bun run dev` 与 `tauri:dev` 已移除。`src-tauri/tauri.conf.json` 仅为根 Rust crate `tauri::generate_context!()` 编译保留（`frontendDist` 指向仓库内已存在的 `src`），版本号不再写入它。
+- HTTP/3 所需的 `--cfg reqwest_unstable` 已配置在仓库根 `.cargo/config.toml`，从根目录带 `--manifest-path` 或在 `src-tauri/` 内执行 cargo 都会生效。
 - 依赖下载若需代理，Gradle wrapper 走 JVM 参数 `GRADLE_OPTS="-Dhttps.proxyHost=... -Dhttps.proxyPort=..."`，不读 shell 的 `HTTPS_PROXY`。
 - 后端冒烟需要真实 MySQL 与 `server/.env`。用 `set -a; source server/.env; set +a` 注入环境变量，**不要在脚本里写明文口令**；本地 curl 加 `--noproxy '*'`（后端默认 18080）。
 
 ## 代码约定
 
-- 分层：`commands.rs` 只解析 IPC / 错误 shaping，业务规则在 `service/`，持久化在 `storage.rs`（SQLite 行存储，与后端 `ws_entity` 行模型同构）。前端组件不直接 `invoke`，统一走 `lib/api.ts` → `store/workspace.ts`。
-- 所有来自 WebView 的输入在 Rust 边界校验（方法白名单、scheme、header、body 与快照大小上限）。
-- 脚本必须继续跑在 `worker-src blob:` 的 Blob Worker 里，**不得**为 `script-src` 放开 `unsafe-eval`，也不要给 WebView 外部网络权限。
+- 分层：桌面 GUI 状态与交互在 `src-tauri/crates/reqora-gpui/src/`（`workspace.rs` 处理 `Intent` 队列），共享业务规则在 `src-tauri/src/service/`，持久化在 `src-tauri/src/storage/`（SQLite 行存储，与后端 `ws_entity` 行模型同构）。`src/lib/api.ts` 与 `rowProtocol.ts` 仅作为共享行协议/CLI 闭包保留。
+- 所有进入桌面端与后端边界的输入都必须在 Rust 侧校验（方法白名单、scheme、header、body 与快照大小上限）。
+- CLI 脚本在 `node:vm` 隔离上下文执行，不得为宿主环境引入任意原生模块访问。
 - CLI 与桌面端复用 `src/lib/` 下的生产模块（模板替换、断言、变量提取、快照归一化），并且 CLI 的 `bin/cliScriptRuntime.mjs` 直接 import `src/lib/scripts.ts` 导出的 `WORKER_HELPERS_SOURCE` 在 `node:vm` 里执行脚本——**不要复制一份 helper 源码**。改动 helper 语义时桌面端与 CLI 会同时变化，请同步更新 `test/cliScripts.test.mjs`。
-- `AuthSpec` 的 `inherit` 是**前端专用**标记：Rust 的 `AuthSpec` 是 internally-tagged serde 枚举，未知变体会让四个发送命令在反序列化阶段失败。新增鉴权类型时，确保 `store/workspace.ts` 的 `withGlobalHeaders()`、CLI 的 `buildFetch()` 与 `lib/api.ts` 的 `toWireAuth()` 这条链路完整。用例与场景引用用例步骤保存的是带新 id 的请求副本（`cases.ts:newCaseFromRequest`），解析必须支持 `ApiCase.requestId` / `resolveStepOwnerRequestId(step, cases)` 回退，并在省略时从 `snapshot.cases` 自动推断；导出（`transfer.ts`）也要先解析再输出。跑 `test/authInheritance.test.mjs` 的架构护栏用例。
-- 新增任何会进入工作区快照的字段时，同步检查 `src/lib/redact.ts` 的递归脱敏规则；`stripForUpload()` **必须保持深拷贝**，浅拷贝会把置空的凭据写回用户磁盘。`KeyValue.secret` 三态的编辑入口是 `KeyValueTable` 的 `showSecret`，新增 KeyValue 表格时按需开启；`normalizeRequest()` 重建 KeyValue 数组、`setPathValue()` 编辑路径参数、`applyEnvMerge()` 合并环境时都要保留该标记（合并时随来源值迁移），回到「自动」时必须删除字段而不是写入 `undefined`（否则 `stableStringify` 会产生虚假同步差异）。
-- 云端同步走统一行模型：快照拆行 / 重组 / 合并只用 `src/lib/workspaceRows.ts` 的 `snapshotToRows` / `rowsToSnapshot` / `mergeRows`，行 payload 字段名必须与后端 `WorkspaceRowDtos` 与桌面端 `storage.rs` 三方一致（改动任何一侧时跑 `test/workspaceRows.test.mjs` 与后端 `WorkspaceRowProtocolTest`）。不要在 store 里引入整快照拉取 / 写回路径（架构护栏 `test/cloudImport.test.mjs` 会拦截 `cloudGetWorkspace` / `restoreLocalData` 等标识符）。
+- `AuthSpec` 的 `inherit` 是 **GUI 层专用**标记：Rust 的 `AuthSpec` 是 internally-tagged serde 枚举，不能反序列化 `inherit`。发送前由 GPUI `workspace.rs::collection_auth_for_draft` 与 CLI/MCP `wireSpec.ts:toWireAuth()` 解析。用例与场景引用用例步骤保存的是带新 id 的请求副本（`cases.ts:newCaseFromRequest`），解析必须支持 `ApiCase.requestId` / `resolveStepOwnerRequestId(step, cases)` 回退；导出（`transfer.ts`）也要先解析再输出。跑 `test/authInheritance.test.mjs` 的架构护栏用例。
+- 新增任何会进入工作区快照的字段时，同步检查 `src/lib/redact.ts` 的递归脱敏规则；`stripForUpload()` **必须保持深拷贝**，浅拷贝会把置空的凭据写回用户磁盘。私密变量（`KeyValue.secret`）在外发物中必须保持脱敏；`normalizeRequest()` 重建 KeyValue 数组、`setPathValue()` 编辑路径参数、`applyEnvMerge()` 合并环境时都要保留该标记（合并时随来源值迁移），回到「自动」时必须删除字段而不是写入 `undefined`（否则 `stableStringify` 会产生虚假同步差异）。
+- 云端同步走统一行模型：快照拆行 / 重组 / 合并只用 `src/lib/workspaceRows.ts` 的 `snapshotToRows` / `rowsToSnapshot` / `mergeRows`，行 payload 字段名必须与后端 `WorkspaceRowDtos` 与桌面端 `storage.rs` 三方一致（改动任何一侧时跑 `test/workspaceRows.test.mjs` 与后端 `WorkspaceRowProtocolTest`）。不要在共享行协议模块里引入整快照直接覆盖写回路径。
 - 导出文件是外发物：Markdown / OpenAPI 导出不得写入真实 token / 密码 / API Key 值。新增鉴权变体时同步更新 `transfer.ts` 的 `mdAuthLine()`（只写方案 + 占位符）与 `authToSecurity()`，并跑 `test/transfer.test.mjs` 的脱敏断言。
 - 日志只记录 method / origin / 状态码 / 耗时 / 字节数 / 错误码；不要记录完整 URL、请求头、请求体、token 或密码。
-- 单元测试：前端纯逻辑放 `test/*.test.mjs`（Node 原生 test runner，可直接加载 `.ts`），Rust 放 `#[cfg(test)]`，后端放 JUnit。新增行为请同时补测试。
+- 单元测试：共享 TS 纯逻辑与 CLI/MCP 放 `test/*.test.mjs`（Node 原生 test runner，可直接加载 `.ts`），Rust 放 `#[cfg(test)]`，后端放 JUnit。新增行为请同时补测试。
 
 ## 不要做的事
 
@@ -68,7 +68,7 @@ node bin/reqora.mjs --help  # CLI 冒烟
 
 提交信息用 `type: 简述`，type 取 `feat` / `fix` / `docs` / `refactor` / `test` / `chore`。PR 请说明动机、改动范围与验证结果，并确认：
 
-- [ ] `bun run typecheck`、`bun run test`、`bun run build` 通过
+- [ ] `bun run typecheck`、`bun run test:all`、`bun run lint`、`bun run i18n:gpui:check`、`bun run contract:check` 通过
 - [ ] `cargo test --workspace --lib`（在 `src-tauri/` 内）通过
 - [ ] 涉及后端时 `./gradlew build` 与 `scripts/smoke.mjs` 通过
 - [ ] 新增行为有对应测试
@@ -77,7 +77,7 @@ node bin/reqora.mjs --help  # CLI 冒烟
 
 ## 维护者发布前检查
 
-- [ ] 三处版本号同步：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`，`CHANGELOG.md` 已更新，tag 与版本号一致
-- [ ] 签名与公证 secrets 已配置；未配置时 release 工作流会产出**未签名**安装包，需在发布说明里明确提示
-- [ ] `.env.production` 已填 `REQORA_COLLAB_SERVER_URL`、`REQORA_RELEASE_URL_BASE`（HTTPS）与 `REQORA_UPDATE_MANIFEST_URL`，`bun run release` 输出的下载地址与清单地址正确
-- [ ] 签名私钥（`REQORA_UPDATE_SIGNING_KEY` 或 `~/.reqora/update-signing.key`）已就位；`bun run release` 同步内置验签公钥后，又执行过一次**完整** `tauri build`（不要只复用旧产物）
+- [ ] 版本号已同步：`package.json`、`src-tauri/Cargo.toml`、`reqora-core` / `reqora-send` / `reqora-gpui` 的 `Cargo.toml`（或运行 `bun run release` 自动写回），`CHANGELOG.md` 已更新，tag 与版本号一致
+- [ ] 签名与公证 secrets 已配置；未配置时 release 工作流会产出**未签名** GPUI DMG / 安装包，需在发布说明里明确提示
+- [ ] 只发布 GPUI 安装包（macOS dmg/zip、Windows NSIS setup.exe/zip、Linux zip）与 MCP / sidecar 资源；不再生成 Tauri bundle 或 Windows 自更新 `update.json`
+- [ ] 如配置 GPUI 版本检查（Ed25519 清单），使用 `bun run update:sign` 生成签名信封并核对 `REQORA_UPDATE_MANIFEST_URL` 与内置公钥一致

@@ -6,7 +6,6 @@ import { registerDict, t } from "../src/i18n/index.ts";
 import { zh as cloudZh } from "../src/i18n/ns/cloud.ts";
 
 registerDict("zh", cloudZh);
-import { readWorkspaceSource } from "./helpers/workspaceSource.mjs";
 import {
   CloudError,
   clearCloudSession,
@@ -373,78 +372,6 @@ test("同步基线与冲突记录：按本地项目存取，换空间即失效",
   assert.equal(record.entries[0].base, null);
   await clearSyncConflicts("p1");
   assert.equal(await loadSyncConflicts("p1"), null);
-});
-
-test("架构护栏：store 走行级双向同步，不存在任何整快照写回路径", () => {
-  const source = readWorkspaceSource();
-  for (const forbidden of [
-    "cloudGetWorkspace",
-    "cloudPutWorkspace",
-    "cloudSubscribeWorkspace",
-    "mergeSnapshots",
-    "cloudPullWorkspace",
-    "cloudRestore",
-    "startRealtime",
-    "handleRemoteVersion",
-  ]) {
-    assert.ok(!source.includes(forbidden), `store 不应再包含 ${forbidden}`);
-  }
-  assert.ok(source.includes("cloudImport"), "必须保留同步 action（沿用 cloudImport 名称）");
-  assert.ok(source.includes("stripForUpload"), "上传前必须剔除本地专属数据并脱敏");
-  assert.ok(source.includes("snapshotToRows"), "必须把本地快照拆成行参与比对");
-  assert.ok(
-    source.includes("threeWayMerge") && source.includes("loadSyncBaseline"),
-    "必须走基线三方合并（冲突可检出），不得退回无基线的静默 LWW",
-  );
-  assert.ok(source.includes("rowsToSnapshot"), "必须用服务端合并结果重建本地共享域");
-});
-
-test("架构护栏：同步目标必须显式绑定，不存在静默自动创建或回退路径", () => {
-  const source = readWorkspaceSource();
-  assert.ok(
-    source.includes("cloudPickerOpen"),
-    "未绑定时必须弹出协作空间选择框",
-  );
-  assert.ok(
-    source.includes("cloudBindSpace"),
-    "必须保留显式绑定 action",
-  );
-  assert.ok(
-    source.includes("cloudCreateAndBindSpace"),
-    "必须保留「新建并绑定」action",
-  );
-  assert.ok(
-    !/ensureCloudProject\([^)]*,/.test(source),
-    "ensureCloudProject 只接收本地项目 id，不应再传名称触发自动创建",
-  );
-  assert.ok(
-    !source.includes("shouldDownloadOnBind"),
-    "换绑行为已由显式流程取代：绑定动作里不得再做自动方向判定",
-  );
-  assert.ok(
-    source.includes("downloadOnly"),
-    "cloudImport 必须支持仅下载分支（GET 行集 + 不 POST），供显式拉取流程使用",
-  );
-  assert.ok(
-    source.includes("saveSyncConflicts") && source.includes("saveSyncBaseline"),
-    "同步成功后必须落基线并持久化冲突记录",
-  );
-  assert.ok(
-    source.includes("renameProject"),
-    "空默认项目绑定空间 / 拉取项目时必须把本地项目重命名为协作空间名",
-  );
-});
-
-test("架构护栏：纯位置重排走云端紧凑补丁通道", async () => {
-  const source = readWorkspaceSource();
-  assert.ok(
-    source.includes("outcome.localPositionPatches"),
-    "云同步必须把三方合并产出的位置补丁带上行",
-  );
-  assert.ok(
-    source.includes("chunk.positions?.rows") && source.includes("applied === false"),
-    "ackOnly 必须把位置补丁的拒绝行纳入收敛处理",
-  );
 });
 
 test("架构护栏：导入的上传载荷不含云端连接配置与本地凭据", async () => {

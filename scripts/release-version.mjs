@@ -2,7 +2,7 @@
 /**
  * release 版本号解析 / 递增 / 写回。
  *
- * 版本号是这个仓库里的一个「分布式常量」：桌面壳、Tauri 配置、Rust 引擎、
+ * 版本号是这个仓库里的一个「分布式常量」：GPUI 桌面、Rust 引擎、
  * 服务端、MCP 运行时各自持有一份。发版时若只改 package.json，产物会出现
  * 「安装包叫 0.0.2 但关于页 / MCP 握手仍报 0.0.1」的版本漂移。本模块是
  * 这些权威来源的唯一写回点，被 release.mjs 在构建之前调用。
@@ -75,12 +75,6 @@ const VERSION_TARGETS = [
     file: "package.json",
     expect: (v) => `"version": "${v}"`,
     replace: (src, oldV, newV) => replaceOnce(src, `"version": "${oldV}"`, `"version": "${newV}"`, "package.json"),
-  },
-  {
-    file: "src-tauri/tauri.conf.json",
-    expect: (v) => `"version": "${v}"`,
-    replace: (src, oldV, newV) =>
-      replaceOnce(src, `"version": "${oldV}"`, `"version": "${newV}"`, "tauri.conf.json"),
   },
   {
     file: "src-tauri/Cargo.toml",

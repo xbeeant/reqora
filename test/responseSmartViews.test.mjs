@@ -4,38 +4,24 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readWorkspaceSource } from "./helpers/workspaceSource.mjs";
 import test from "node:test";
 
 const source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
 
-test("response viewer wires timing, raw exchange and image preview tabs", () => {
-  // ResponseViewer 已把视图实现抽到 responseViewer/ 子模块；静态接线检查
-  // 读取主文件 + 子模块的合集，避免组件拆分被误判为功能丢失。
-  const viewer = [
-    "../src/components/ResponseViewer.tsx",
-    "../src/components/responseViewer/ResponseParts.tsx",
-  ].map(source).join("\n");
-  // 标签文案已接入 i18n（response.tab.*），这里校验接线而非具体语言。
-  assert.match(viewer, /key: "timing", label: t\("response\.tab\.timing"\)/);
-  assert.match(viewer, /key: "raw", label: t\("response\.tab\.raw"\)/);
-  assert.match(viewer, /<TimingView response=\{response\} \/>/);
-  assert.match(viewer, /<RawView/);
-  assert.match(viewer, /<ImagePreviewPane/);
-  assert.match(viewer, /queryJsonPath\(parsedBody, jsonPath\)/);
-  assert.match(viewer, /detectImage\(response\)/);
-  assert.match(viewer, /timingSegments\(timings\)/);
-  assert.match(viewer, /wb-timing-jump/);
+test("GPUI response viewer mounts timing, raw and SSE tabs", () => {
+  const response = source("../src-tauri/crates/reqora-gpui/src/ui/response.rs");
+  for (const tab of [
+    "ResponseTab::Timing => timing_tab(cx, resp)",
+    "ResponseTab::Raw => raw_tab(cx, resp)",
+    "ResponseTab::Sse => sse_tab(cx, resp)",
+  ]) {
+    assert.ok(response.includes(tab), `missing ${tab}`);
+  }
 });
 
-test("JSON tree receives filter paths, expand controls and path copying", () => {
-  const tree = source("../src/components/JsonTree.tsx");
-  assert.match(tree, /exactPaths\?\.has\(path\)/);
-  assert.match(tree, /ancestorPaths\?\.has\(path\)/);
-  assert.match(tree, /onlyMatches/);
-  assert.match(tree, /expandAll/);
-  assert.match(tree, /onCopyPath/);
-  assert.match(tree, /childPath\(path, key\)/);
+test("GPUI state defines the response tab set", () => {
+  const state = source("../src-tauri/crates/reqora-gpui/src/state.rs");
+  assert.match(state, /pub enum ResponseTab/);
 });
 
 test("frontend response type carries the new optional fields", () => {
@@ -92,9 +78,6 @@ test("SSE streams carry timings and verbatim wire bytes too", () => {
   assert.match(sseLib, /extra\.timings/);
   assert.match(sseLib, /extra\.rawResponse/);
 
-  const store = readWorkspaceSource();
-  assert.match(store, /rawResponse: received\.done\?\.rawResponse/);
-  assert.match(store, /timings: received\.done\?\.timings/);
 
   const types = source("../src/types.ts");
   assert.match(types, /export interface SseDone \{[\s\S]*?timings\?: ResponseTimings/);
@@ -105,17 +88,7 @@ test("CSP allows data: image previews", () => {
   assert.match(config, /img-src 'self' data:/);
 });
 
-test("styles cover every new surface", () => {
-  const css = source("../src/index.css");
-  for (const selector of [
-    ".wb-jsonpath-bar",
-    ".wb-jsonpath-results",
-    ".wb-json-row-hit",
-    ".wb-image-stage",
-    ".wb-timeline",
-    ".wb-timing-table",
-    ".wb-raw",
-  ]) {
-    assert.ok(css.includes(selector), `missing ${selector}`);
-  }
+test("GPUI theme carries built-in palette tokens", () => {
+  const theme = source("../src-tauri/crates/reqora-gpui/src/theme/mod.rs");
+  assert.match(theme, /pub struct Palette/);
 });

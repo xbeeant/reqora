@@ -127,13 +127,15 @@ test("MCP 写工具包装器会把 workspaceRev 暴露给调用方", () => {
   assert.match(source, /writer: after\.writer/);
 });
 
-test("桌面保存链携带 expectedRev，冲突时 WORKSPACE_CONFLICT 且提供两个动作", () => {
-  const context = readFileSync(join(root, "src", "store", "workspace", "context.ts"), "utf8");
-  assert.match(context, /saveWorkspace\(get\(\)\.snapshot, \{ expectedRev \}\)/);
-  assert.match(context, /error\.code === "WORKSPACE_CONFLICT"/);
-  assert.match(context, /workspaceConflict: messageOf\(error\)/);
-  const core = readFileSync(join(root, "src", "store", "workspace", "slices", "core.ts"), "utf8");
-  assert.match(core, /api\.loadWorkspaceRev\(\)/);
-  assert.match(core, /api\.backupWorkspace\("before-force-overwrite"\)/);
-  assert.match(core, /force: true/);
+test("GPUI 保存链携带 expectedRev 乐观锁，冲突时拒绝写入并支持强制覆盖前备份", () => {
+  const engine = readFileSync(
+    join(root, "src-tauri", "crates", "reqora-gpui", "src", "engine.rs"),
+    "utf8",
+  );
+  assert.match(engine, /pub fn save_workspace_checked\([\s\S]*?expected_rev: Option<i64>,[\s\S]*?force: bool/);
+  assert.match(engine, /\.save_checked\(snapshot, expected_rev, force\)/);
+  assert.match(engine, /pub fn backup_workspace\(/);
+  const delta = readFileSync(join(root, "src-tauri", "src", "storage", "delta.rs"), "utf8");
+  assert.match(delta, /expected != current\.rev/);
+  assert.match(delta, /StoreOutcome::Conflict\(current\)/);
 });

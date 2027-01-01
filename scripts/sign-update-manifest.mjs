@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Sign (and verify) the self-hosted update manifest consumed by
-// src-tauri/src/service/update.rs.
+// Sign (and verify) the GPUI update-check manifest consumed by
+// reqora-core/src/service/update.rs.
 //
 // The envelope is:
 //   { "payload": "<exact manifest JSON text>", "signature": "<base64 Ed25519>", "keyId": "..." }

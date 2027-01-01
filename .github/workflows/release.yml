@@ -30,12 +30,10 @@ jobs:
             const fs = require("fs");
             const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
-            const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
             const cargo = (file) => fs.readFileSync(file, "utf8").match(/^version\s*=\s*"([^"]+)"/m)[1];
             const versions = {
               tag,
               "package.json": pkg,
-              "tauri.conf.json": conf,
               "src-tauri/Cargo.toml": cargo("src-tauri/Cargo.toml"),
               "reqora-core/Cargo.toml": cargo("src-tauri/crates/reqora-core/Cargo.toml"),
               "reqora-send/Cargo.toml": cargo("src-tauri/crates/reqora-send/Cargo.toml"),
@@ -70,6 +68,7 @@ jobs:
       - name: Contract / typecheck / lint / i18n
         run: |
           bun run contract:check
+          bun run i18n:gpui:check
           bun run typecheck
           bun run lint
           bun run i18n:check
@@ -78,25 +77,18 @@ jobs:
       - name: Supply-chain gate
         run: node scripts/supply-chain.mjs --ci
 
-  build:
-    name: Build ${{ matrix.label }}
+  build-gpui:
+    name: Build GPUI ${{ matrix.label }}
     needs: [verify-version, quality-gate]
     if: always() && (needs['verify-version'].result == 'success' || needs['verify-version'].result == 'skipped') && needs['quality-gate'].result == 'success'
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     env:
-      # reqwest 0.12 exposes the `http3` feature behind an unstable cfg.
       RUSTFLAGS: --cfg reqwest_unstable
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      REQORA_COLLAB_SERVER_URL: ${{ vars.REQORA_COLLAB_SERVER_URL }}
-      REQORA_RELEASE_URL_BASE: ${{ vars.REQORA_RELEASE_URL_BASE }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # GitHub-hosted macOS runner. The universal bundle targets below add
-          # both Apple Silicon and Intel architectures.
           - label: macos
             platform: macos-latest
           - label: windows
@@ -131,17 +123,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
             build-essential \
             curl \
             wget \
             file \
-            libxdo-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
             libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            rpm
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig-dev
 
       - name: Install dependencies
         shell: bash
@@ -152,49 +146,10 @@ jobs:
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ -n "$APPLE_SIGNING_IDENTITY" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            echo "Apple signing and notarization enabled."
-          else
-            echo "::warning::Apple signing secrets are missing. The DMG will be UNSIGNED and NOT notarized."
+          if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::warning::APPLE_SIGNING_IDENTITY is missing. The DMG will be UNSIGNED and NOT notarized."
           fi
-
-      - name: Build bundles (macOS universal)
-        if: matrix.label == 'macos'
-        shell: bash
-        env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: bunx tauri build --target universal-apple-darwin
-
-      # WiX v3 (used for .msi) is archived and its light.exe reliably fails on
-      # GitHub-hosted Windows runners even when VBSCRIPT is enabled. NSIS is
-      # Tauri's supported target here and produces the .exe users expect.
-      - name: Build bundles (Windows)
-        if: matrix.label == 'windows'
-        run: bunx tauri build --bundles nsis
-
-      - name: Build bundles (Linux)
-        if: matrix.label == 'linux'
-        shell: bash
-        run: bunx tauri build --bundles deb,appimage,rpm
-
-      - name: Upload bundles
-        uses: actions/upload-artifact@v7
-        with:
-          name: bundles-${{ matrix.label }}
-          if-no-files-found: error
-          path: |
-            src-tauri/target/**/bundle/dmg/*.dmg
-            src-tauri/target/**/bundle/nsis/*.exe
-            src-tauri/target/**/bundle/deb/*.deb
-            src-tauri/target/**/bundle/appimage/*.AppImage
-            src-tauri/target/**/bundle/rpm/*.rpm
 
       - name: Stage bundle assets for GPUI
         shell: bash
@@ -266,7 +221,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [build]
+    needs: [build-gpui]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -294,39 +249,6 @@ jobs:
           fi
           find artifacts -maxdepth 1 -type f -printf '%f\n' | sort
 
-      - name: Generate signed update manifest
-        shell: bash
-        env:
-          REQORA_UPDATE_SIGNING_KEY: ${{ secrets.REQORA_UPDATE_SIGNING_KEY }}
-          REQORA_RELEASE_URL_BASE: ${{ vars.REQORA_RELEASE_URL_BASE }}
-          REPOSITORY: ${{ github.repository }}
-          MANIFEST_PATH: ${{ runner.temp }}/reqora-manifest.json
-        run: |
-          if [ -z "$REQORA_UPDATE_SIGNING_KEY" ]; then
-            echo "::warning::REQORA_UPDATE_SIGNING_KEY is not configured; update.json will not be published."
-            exit 0
-          fi
-          manifest="$MANIFEST_PATH"
-          node -e '
-            const fs = require("fs");
-            const version = process.env.GITHUB_REF_NAME.replace(/^v/, "");
-            const base = (process.env.REQORA_RELEASE_URL_BASE || "").trim().replace(/\/+$/, "");
-            if (base && !/^https:\/\//i.test(base)) {
-              console.error("::error::REQORA_RELEASE_URL_BASE must be an HTTPS URL");
-              process.exit(1);
-            }
-            const releaseUrl = `https://github.com/${process.env.REPOSITORY}/releases/tag/${process.env.GITHUB_REF_NAME}`;
-            const url = base ? `${base}/reqora-${version}-x64-update.zip` : releaseUrl;
-            fs.writeFileSync(process.env.MANIFEST_PATH, JSON.stringify({
-              version,
-              pubDate: new Date().toISOString().slice(0, 10),
-              notes: `Release notes: ${releaseUrl}`,
-              url,
-            }, null, 2));
-          '
-          node scripts/sign-update-manifest.mjs --sign "$manifest" --out artifacts/update.json --days 365
-          node scripts/sign-update-manifest.mjs --verify artifacts/update.json
-
       - name: Generate SHA256 checksums
         shell: bash
         run: |
@@ -353,7 +275,6 @@ jobs:
       - name: Publish release with artifacts
         uses: softprops/action-gh-release@v3
         with:
-          # Assets must be attached before the release is made public.
           draft: false
           generate_release_notes: true
           body_path: ${{ runner.temp }}/release-body.md

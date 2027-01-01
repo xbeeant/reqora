@@ -213,7 +213,7 @@ data: {}
 ## 文档站分享 `/api/v1/doc-sites`
 
 网页版文档站与桌面端是**同一个 React 应用**：发布时只上传 `DocSitePayload` JSON，
-服务端不渲染任何 HTML；公开端点匿名返回该 JSON，由前端 `DocSiteViewer` 渲染。
+服务端不渲染任何 HTML；公开端点匿名返回该 JSON（公开网页版 `/?doc=<token>` SPA 已下线，需自建查看器或客户端本地读取）。
 
 | 方法 | 路径 | 所需能力 | 说明 |
 | --- | --- | --- | --- |
@@ -229,14 +229,14 @@ data: {}
 `REQORA_DOC_SITE_MAX_BYTES` 控制（默认 2 MiB），超限返回 `1010 / 413`。
 
 令牌只以 SHA-256 摘要入库（`doc_site_share.token_hash`），明文只在发布/轮换响应里出现一次。
-链接失效（撤销、过期、轮换）统一返回 `1004 / 404`。设置 `REQORA_DOC_SITE_URL` 可让服务端
-直接返回可复制链接；前后端不同源时把 `api` 参数写进该地址，例如
-`https://docs.example.com/?api=https%3A%2F%2Fapi.example.com`，网页版据此请求后端。
+链接失效（撤销、过期、轮换）统一返回 `1004 / 404`。公开网页版 `/?doc=<token>` SPA 已下线，
+服务端不再托管或自动生成同源网页链接。`REQORA_DOC_SITE_URL` 仅作为可选的外部查看器地址配置：
+配置后响应中的 `url` 字段为 `<base>?doc=<token>`，未配置时 `url` 为空字符串；公开数据通过
+`GET /api/v1/doc-sites/{token}` 直接读取 JSON。
 
 **安全边界**：公开 payload 由桌面端 `buildDocSitePayload()` 生成，只含文档字段；
 token/口令/API Key 类环境变量、鉴权头与敏感 query 值、脚本、断言、历史、回收站均不上传。
-把前端 `dist/` 部署到任意静态托管后访问 `/?doc=<token>` 即可查看；与后端同源部署时
-链接里不需要 `api` 参数。跨源部署时请把站点来源加入 `REQORA_CORS_ORIGINS`。
+如需自建查看器，可读取该公开 JSON 端点渲染（跨源调用时请把查看器来源加入 `REQORA_CORS_ORIGINS`）。
 
 ## 管理端 `/api/v1/admin`（服务端内置 `/admin/` 控制台使用）
 

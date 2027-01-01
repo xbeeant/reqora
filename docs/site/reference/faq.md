@@ -10,9 +10,13 @@ title: 常见问题
 
 先核对 SHA-256。macOS 未公证包在首次打开后需要到「系统设置 → 隐私与安全性」允许；Windows SmartScreen 提示属于未签名产物的预期行为。
 
-### `bun run dev` 没有打开桌面窗口？
+### 为什么不能运行 `bun run dev` 或 `bun run tauri:dev`？
 
-这是 Web/Vite 入口。完整桌面开发使用 `bun run tauri:dev`。
+React Web/Vite 工作台和 Tauri WebView 壳已经下线，桌面端只保留 GPUI 原生窗口。请使用 `cd src-tauri && cargo run -p reqora-gpui` 运行。
+
+### 之前发出的 `/?doc=<token>` 文档链接还能打开吗？
+
+不能。公开网页版文档站 SPA 已随 Web 一起下线。桌面端可导出本地 HTML 文档站分享；后端 `/api/v1/doc-sites/{token}` JSON 接口仍保留。
 
 ### 构建需要哪些版本？
 
@@ -52,13 +56,13 @@ Bun 1.3+、Node.js 22+、Rust 1.91+。可选 Spring Boot 后端需要 JDK 21 与
 
 ## 同步与迁移
 
-### 云端同步会保存历史吗？
+### 桌面端支持云端行级同步吗？
 
-不会。服务端同步统一行模型；历史和回滚保留在本地 SQLite。
+GPUI 桌面端暂不提供云端行级同步（Sync Data）和 CRDT 自动合并 GUI，推荐使用 Git 同步；CLI 同步脚本 `bin/git-sync.mjs` 可用。历史和回滚保留在本地 SQLite。
 
 ### 两边都改了怎么办？
 
-云端按行 `updatedAt` last-writer-wins 合并。桌面端检测外部写入后，可选择刷新保留外部改动或备份后覆盖。
+桌面端检测外部写入（如 MCP/CLI 写入）后，可选择刷新保留外部改动或备份后覆盖；Git 冲突在 Git 同步流程中处理。
 
 ### 换电脑后保险库还能解密吗？
 
@@ -68,7 +72,7 @@ Bun 1.3+、Node.js 22+、Rust 1.91+。可选 Spring Boot 后端需要 JDK 21 与
 
 ### 导出文件里为什么没有 token？
 
-这是设计行为。导出、文档站和 MCP 默认脱敏，真实值应保存在本地环境或保险库。
+这是设计行为。导出、本地 HTML 文档站和 MCP 默认脱敏，真实值应保存在本地环境或保险库。
 
 ### MCP 什么时候开启 `--allow-write`？
 

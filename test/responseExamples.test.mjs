@@ -4,7 +4,6 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readWorkspaceSource } from "./helpers/workspaceSource.mjs";
 import test from "node:test";
 import { deriveResponseParams } from "../src/lib/responseParams.ts";
 import {
@@ -154,17 +153,11 @@ test("responseParamTreeRows：同名字段跨多条数组元素合并到同一�
   assert.equal(tree[0].children, 2);
 });
 
-test("store：两个保存入口复用 buildResponseExample 与 writeDoc（单一实现）", () => {
-  const store = readWorkspaceSource();
+test("共享 lib 集中实现响应示例去重与字段继承", () => {
   const lib = source("../src/lib/responseExamples.ts");
-  // 去重 / 字段继承规则集中在 buildResponseExample 这一份实现里。
   assert.match(lib, /isDuplicateResponseExample\(base\.responses, response\.status, response\.body\)/);
   assert.match(lib, /inheritResponseParams\(/);
   assert.match(lib, /deriveResponseParams\(/);
-  // 两个入口都只通过 buildResponseExample 走这一套规则（不再各自实现）。
-  assert.equal(store.match(/buildResponseExample\(/g)?.length, 2);
-  // 写回集合的代码也只保留一份 helper，两个入口各调用一次。
-  assert.equal(store.match(/writeDoc\(/g)?.length, 2);
 });
 
 // --------------------------------------- buildResponseExample / hint -------
@@ -270,9 +263,7 @@ test("buildResponseExample：格式化后的示例仍能与原始响应正确判
   );
 });
 
-test("文档视图 / mock 预览复用同一份格式化逻辑", () => {
-  const view = source("../src/components/ApiDocView.tsx");
-  assert.match(view, /formatResponseExampleBody\(example\.body\)/);
+test("文档导出复用同一份格式化逻辑", () => {
   const docs = source("../src/lib/docs.ts");
   assert.match(docs, /import \{ formatResponseExampleBody \}/);
   assert.doesNotMatch(docs, /JSON\.stringify\(JSON\.parse\(example\.body\)/);

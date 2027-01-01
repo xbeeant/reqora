@@ -8,8 +8,6 @@ import com.xbeeant.reqora.server.common.ErrorCode;
 import com.xbeeant.reqora.server.common.JsonSupport;
 import com.xbeeant.reqora.server.project.ProjectAccess;
 import com.xbeeant.reqora.server.project.ProjectCapability;
-import jakarta.servlet.http.HttpServletRequest;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,19 +17,15 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 /**
- * Stores and serves client-rendered documentation payloads.
+ * Stores and serves documentation payloads via JSON API.
  *
- * <p>The Java side deliberately contains no HTML/Markdown rendering: the public
- * page is the very same React SPA as the desktop preview, driven by
- * {@code DocSitePayload} JSON. Publishing therefore only persists data plus an
- * opaque token digest, and the public GET returns that data unchanged.
+ * <p>Publishing persists a sanitized {@code DocSitePayload} JSON plus an opaque
+ * token digest; public GET returns the JSON unchanged. The former hosted React
+ * {@code /?doc=<token>} SPA has been removed with the Web workbench.
  */
 @Service
 public class DocSiteService {
@@ -39,9 +33,6 @@ public class DocSiteService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int MAX_TOKEN_LENGTH = 200;
     private static final int MAX_TITLE_LENGTH = 200;
-    /** True when the same-origin SPA bundle was packaged into the classpath. */
-    private static final boolean SPA_BUNDLED =
-            new ClassPathResource("static/index.html").exists();
 
     private final DocSiteMapper docSiteMapper;
     private final ProjectAccess projectAccess;
@@ -201,52 +192,13 @@ public class DocSiteService {
     }
 
     /**
-     * Build a ready-to-copy URL. Set REQORA_DOC_SITE_URL to the deployed SPA
-     * address; for a split origin, include the api parameter there, e.g.
-     * {@code https://docs.example.com/?api=https%3A%2F%2Fapi.example.com}.
+     * Build a legacy-compatible share URL only when REQORA_DOC_SITE_URL is
+     * explicitly configured; the server no longer hosts the Web SPA itself.
      */
     private String url(String token) {
         String base = publicBaseUrl == null ? "" : publicBaseUrl.trim().replaceAll("/+$", "");
-        // Same-origin deployment: this server also serves the SPA, so when
-        // REQORA_DOC_SITE_URL is unset we can derive a working link from the
-        // current request instead of returning an empty string. Cross-origin
-        // deployments ship no bundled SPA and keep the old behaviour (the client
-        // fills in its own site address, or the admin sets the variable).
-        if (base.isEmpty() && SPA_BUNDLED) {
-            String origin = currentOrigin();
-            if (!origin.isEmpty()) {
-                // 显式带上指向自身的 api 参数：客户端 urlFor 见到已有 api 就不会
-                // 用它本地配置的后端地址（常为 localhost）覆盖，局域网/公网打开
-                // 链接时 SPA 才会请求到真正托管它的这台后端。
-                base = origin + "?api=" + URLEncoder.encode(origin, StandardCharsets.UTF_8);
-            }
-        }
         if (base.isEmpty()) return "";
         return base + (base.contains("?") ? "&" : "?") + "doc=" + token;
-    }
-
-    /** Origin of the current request, honouring reverse-proxy headers. */
-    private static String currentOrigin() {
-        if (!(RequestContextHolder.getRequestAttributes()
-                instanceof ServletRequestAttributes attributes)) {
-            return "";
-        }
-        HttpServletRequest request = attributes.getRequest();
-        String scheme = firstNonBlank(
-                request.getHeader("X-Forwarded-Proto"), request.getScheme());
-        String host = firstNonBlank(
-                request.getHeader("X-Forwarded-Host"), request.getHeader("Host"));
-        if (host.isEmpty()) {
-            host = request.getServerName() + ":" + request.getServerPort();
-        }
-        return scheme.isEmpty() || host.isEmpty() ? "" : scheme + "://" + host;
-    }
-
-    private static String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (value != null && !value.isBlank()) return value.trim();
-        }
-        return "";
     }
 
     private DocSiteDtos.DocSiteView view(DocSiteEntity row) {

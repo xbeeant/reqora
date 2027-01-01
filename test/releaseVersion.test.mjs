@@ -87,7 +87,6 @@ test("applyVersion 把新版本写回全部权威来源", () => {
     assert.deepEqual(result.files, VERSION_FILES);
 
     assert.equal(readCurrentVersion(tmp), target, "package.json 版本应已更新");
-    assert.match(readAt(tmp, "src-tauri/tauri.conf.json"), new RegExp(`"version": "${target}"`));
     assert.match(readAt(tmp, "src-tauri/Cargo.toml"), new RegExp(`^version = "${target}"`, "m"));
     assert.match(
       readAt(tmp, "src-tauri/crates/reqora-core/Cargo.toml"),
@@ -134,9 +133,9 @@ test("applyVersion 遇到版本漂移（旧值不匹配）时中止，不改任�
   try {
     mirrorVersionFiles(tmp);
     const current = readCurrentVersion(tmp);
-    // 人为把 tauri.conf.json 改成别的版本，制造「部分改动」的仓库。
-    const tauriPath = path.join(tmp, "src-tauri/tauri.conf.json");
-    fs.writeFileSync(tauriPath, readAt(tmp, "src-tauri/tauri.conf.json").replace(`"version": "${current}"`, `"version": "9.9.9"`));
+    // 人为把 Cargo.toml 改成别的版本，制造「部分改动」的仓库。
+    const cargoPath = path.join(tmp, "src-tauri/Cargo.toml");
+    fs.writeFileSync(cargoPath, readAt(tmp, "src-tauri/Cargo.toml").replace(`version = "${current}"`, `version = "9.9.9"`));
     const snapshots = new Map(VERSION_FILES.map((rel) => [rel, readAt(tmp, rel)]));
 
     assert.throws(() => applyVersion(tmp, bumpPatch(current), current), /版本|漂移|部分修改/);

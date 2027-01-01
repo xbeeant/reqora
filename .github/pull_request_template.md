@@ -14,7 +14,7 @@
 
 - [ ] `bun typecheck`
 - [ ] `bun test`
-- [ ] `bun build`
+- [ ] `bun run build`（tsc --noEmit）
 - [ ] `cargo test --manifest-path <abs>/src-tauri/Cargo.toml`
 - [ ] 涉及后端：`./gradlew build` 与 `scripts/smoke.mjs`
 - [ ] 涉及 CLI：`node bin/reqora.mjs --help` 及至少一条 run 冒烟
