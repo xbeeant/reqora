@@ -46,7 +46,7 @@ node bin/reqora.mjs --help  # CLI 冒烟
 
 ## 代码约定
 
-- 分层：桌面 GUI 状态与交互在 `src-tauri/crates/reqora-gpui/src/`（`workspace.rs` 处理 `Intent` 队列），共享业务规则在 `src-tauri/src/service/`，持久化在 `src-tauri/src/storage/`（SQLite 行存储，与后端 `ws_entity` 行模型同构）。`src/lib/cloudSync.ts` → `syncStateStore.ts` 与 `rowProtocol.ts` 作为共享行协议/`bench.mjs` 传递闭包保留；`syncStateStore.ts` 直接调用 `__TAURI_INTERNALS__.invoke`，不再引入 `src/lib/api.ts`（后者仅被无生产引用的 Web lib 与测试引用，连同 `@tauri-apps/api` 一并保留）。
+- 分层：桌面 GUI 状态与交互在 `src-tauri/crates/reqora-gpui/src/`（`workspace.rs` 处理 `Intent` 队列），共享业务规则在 `src-tauri/src/service/`，持久化在 `src-tauri/src/storage/`（SQLite 行存储，与后端 `ws_entity` 行模型同构）。`src/lib/cloudSync.ts` → `syncStateStore.ts` 与 `rowProtocol.ts` 作为共享行协议/`bench.mjs` 传递闭包保留；`syncStateStore.ts` 直接调用 `__TAURI_INTERNALS__.invoke`，`src/lib/api.ts` 仅在 `__TAURI_INTERNALS__.invoke` 存在时动态 `import("@tauri-apps/api/core")`，因此 Node/bench/CLI 加载链完全不解析该包，npm 依赖中也不声明 `@tauri-apps/api`。
 - 所有进入桌面端与后端边界的输入都必须在 Rust 侧校验（方法白名单、scheme、header、body 与快照大小上限）。
 - CLI 脚本在 `node:vm` 隔离上下文执行，不得为宿主环境引入任意原生模块访问。
 - CLI 与桌面端复用 `src/lib/` 下的生产模块（模板替换、断言、变量提取、快照归一化），并且 CLI 的 `bin/cliScriptRuntime.mjs` 直接 import `src/lib/scripts.ts` 导出的 `WORKER_HELPERS_SOURCE` 在 `node:vm` 里执行脚本——**不要复制一份 helper 源码**。改动 helper 语义时桌面端与 CLI 会同时变化，请同步更新 `test/cliScripts.test.mjs`。

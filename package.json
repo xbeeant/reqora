@@ -83,8 +83,7 @@
     "gpui:package": "node scripts/build-gpui-release.mjs"
   },
   "dependencies": {
-    "@automerge/automerge": "^3.5.0",
-    "@tauri-apps/api": "^2"
+    "@automerge/automerge": "^3.5.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",

@@ -1,4 +1,33 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+type TauriInternals = {
+  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+};
+
+/**
+ * Resolve Tauri's WebView bridge without importing `@tauri-apps/api` at module
+ * load time. Node CLI / bench imports (rowProtocol → cloudSync) must work even
+ * when `@tauri-apps/api` is not installed.
+ */
+function tauriInternals(): TauriInternals {
+  const scope = globalThis as unknown as {
+    window?: { __TAURI_INTERNALS__?: TauriInternals };
+    __TAURI_INTERNALS__?: TauriInternals;
+  };
+  const internals = scope.window?.__TAURI_INTERNALS__ ?? scope.__TAURI_INTERNALS__;
+  if (typeof internals?.invoke !== "function") {
+    throw new Error("Tauri IPC is unavailable outside the WebView runtime");
+  }
+  return internals;
+}
+
+async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  return (await tauriInternals().invoke(command, args)) as T;
+}
+
+async function createChannel<T>(): Promise<{ onmessage: unknown }> {
+  const { Channel } = await import("@tauri-apps/api/core");
+  return new Channel<T>();
+}
+
 import type {
   BenchmarkReport,
   BodyInfo,
@@ -183,9 +212,11 @@ export const api = {
     sessionId: string,
     onMessage: (message: unknown) => void,
   ) => {
-    const channel = new Channel<unknown>();
-    channel.onmessage = onMessage;
-    return call<void>("mqtt_connect", { spec, sessionId, channel });
+    return (async () => {
+      const channel = await createChannel<unknown>();
+      channel.onmessage = onMessage;
+      return call<void>("mqtt_connect", { spec, sessionId, channel });
+    })();
   },
   mqttSubscribe: (sessionId: string, topics: Array<{ topic: string; qos: number }>) =>
     call<void>("mqtt_subscribe", { sessionId, topics }),
@@ -205,9 +236,11 @@ export const api = {
     sessionId: string,
     onMessage: (message: unknown) => void,
   ) => {
-    const channel = new Channel<unknown>();
-    channel.onmessage = onMessage;
-    return call<void>("grpc_stream_start", { spec, sessionId, channel });
+    return (async () => {
+      const channel = await createChannel<unknown>();
+      channel.onmessage = onMessage;
+      return call<void>("grpc_stream_start", { spec, sessionId, channel });
+    })();
   },
   grpcStreamSend: (sessionId: string, messageJson: string) =>
     call<void>("grpc_stream_send", { sessionId, messageJson }),
@@ -307,13 +340,15 @@ export const api = {
     sessionId: string,
     onMessage: (message: WsClientMessage) => void,
   ) => {
-    const channel = new Channel<WsClientMessage>();
-    channel.onmessage = onMessage;
-    return call<void>("ws_connect", {
-      spec: toSpec(request, options),
-      sessionId,
-      channel,
-    });
+    return (async () => {
+      const channel = await createChannel<WsClientMessage>();
+      channel.onmessage = onMessage;
+      return call<void>("ws_connect", {
+        spec: toSpec(request, options),
+        sessionId,
+        channel,
+      });
+    })();
   },
   wsSend: (sessionId: string, message: string) =>
     call<number>("ws_send", { sessionId, message }),
@@ -492,7 +527,7 @@ export async function streamRequest(
   request: RequestDraft,
   options: StreamOptions,
 ): Promise<void> {
-  const channel = new Channel<SseMessage>();
+  const channel = await createChannel<SseMessage>();
   channel.onmessage = options.onMessage;
   if (options.signal?.aborted) throw abortError();
   await call<void>("stream_request", {
