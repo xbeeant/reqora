@@ -52,3 +52,5 @@ src-tauri/bundle-assets/mcp/
 src-tauri/bundle-assets/skills/
 .cli-test*
 outputs
+/.vitepress/
+docs/site/.vitepress/cache/
