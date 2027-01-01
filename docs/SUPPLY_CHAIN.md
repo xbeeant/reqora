@@ -33,3 +33,7 @@ node --test test/supplyChain.test.mjs    # 离线校验已生成产物
 `--ci` 默认对可靠来源的 high/critical 失败。仅在无可用修复版本且当前用法不可达时可登记例外，规则见 `SECURITY.md`：按 advisory 编号 + 生态 + 严重性精确匹配，必须写明理由与复审日期，过期自动失效，命中项仍在报告中完整留痕。
 
 当前例外：`GHSA-fc5q-39xc-vjpf`（picomatch ReDoS，仅构建期、无修复版本），复审日期 2027-02-18。
+
+## Vite 版本覆盖
+
+`vitepress@1.6.4` 声明依赖 `vite@^5.4.14`，上游暂无 1.x 新版（仅 `2.0.0-alpha`）。仓库通过 `package.json` 的 `"overrides": { "vite": "6.4.6" }` 将 Vite 统一钉在 `6.4.6`（同时满足 `GHSA-587h-7wmj-h5pm` 修复线 6.4.4 与 `GHSA-p4f5-76q4-ffq7` 修复线 6.4.6）。`scripts/supply-chain.mjs` 的 `auditNpm` 会把根 `overrides` 透传给临时审计目录，保证 npm audit 结果与实际安装树一致。

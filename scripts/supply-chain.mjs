@@ -731,6 +731,7 @@ function auditNpm(packageJson, offline, env) {
       dependencies: packageJson.dependencies || {},
       devDependencies: packageJson.devDependencies || {},
     };
+    if (packageJson.overrides) minimal.overrides = packageJson.overrides;
     fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify(minimal, null, 2), "utf8");
     const npmEnv = { ...process.env, npm_config_registry: NPM_REGISTRY };
     const install = run(

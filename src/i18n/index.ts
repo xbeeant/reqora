@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react";
 import "./locales/index.ts";
 import { dicts } from "./dicts.ts";
 import type { Lang } from "./dicts.ts";
@@ -51,11 +50,6 @@ export function subscribeLang(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-/** Reactive language value for components. */
-export function useLang(): Lang {
-  return useSyncExternalStore(subscribeLang, getLang, getLang);
-}
-
 /**
  * Translate a key in the current language, with `{name}`-style interpolation.
  * Falls back: current lang → zh → raw key.
@@ -69,12 +63,6 @@ export function t(key: string, vars?: Record<string, string | number>): string {
     }
   }
   return text;
-}
-
-/** Hook returning the translator; components re-render when the language changes. */
-export function useT(): typeof t {
-  useSyncExternalStore(subscribeLang, getLang, getLang);
-  return t;
 }
 
 /** Accept-Language header value matching the current UI language. */

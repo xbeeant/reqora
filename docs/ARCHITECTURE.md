@@ -25,10 +25,10 @@
 
 ## 分层边界
 
-- `src-tauri/crates/reqora-gpui/`：GPUI 原生桌面端（唯一桌面 GUI，`workspace.rs` 串行处理 `Intent`）。根 crate 的 `src-tauri/src/commands/` 仅为保留的 Rust lib target 提供模块闭包，桌面发布不再走 Tauri IPC。
-- `src-tauri/src/service/*`：桌面专有业务层，不依赖 Tauri IPC 类型。
+- `src-tauri/crates/reqora-gpui/`：GPUI 原生桌面端（唯一桌面 GUI，`workspace.rs` 串行处理 `Intent`），直接链接 `reqora_lib` 与 `reqora-core`，不走 Tauri WebView IPC。
+- `src-tauri/src/lib.rs`（`reqora_lib`）：纯 `rlib` 共享库，导出 `service/`、`storage/`、`embedded.rs`、`projects.rs`、`paths.rs`、`logging.rs` 供 GPUI 链接；Tauri 窗口壳（`main.rs`、`commands/`、`tauri.conf.json`）已删除，仅保留 `tauri` 依赖的 `ipc::Channel` / `InvokeResponseBody` 类型。
 - `src-tauri/crates/reqora-core`：纯 Rust 引擎，不依赖 Tauri。
-- 前端 `src/components/*` 绝不直接 `invoke`，统一走 `src/lib/api.ts` → `store/workspace.ts`。
+- 浏览器端 IPC 封装 `src/lib/api.ts` 仅被 `syncStateStore.ts`（经 `cloudSync.ts` 进入 `rowProtocol.ts` 共享行协议闭包）引用，不再是桌面 UI 入口。
 
 ## 脱敏与隐私
 

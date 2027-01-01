@@ -1,15 +1,14 @@
 //! Install the assets bundled inside the desktop installer into `~/.reqora`.
 //!
 //! The release pipeline stages MCP server + skills (+ optional engine sidecar)
-//! into `src-tauri/bundle-assets/`, which Tauri copies into every installer via
-//! `bundle.resources`. On first launch — and on every version change — this
-//! module copies that directory into the machine-local data dir:
+//! into `src-tauri/bundle-assets/` and packages it into the GPUI installer.
+//! `install_from_dirs` copies that directory into the machine-local data dir:
 //!
 //! ```text
-//! $RESOURCE/bundle-assets/manifest.json      -> (read only)
-//! $RESOURCE/bundle-assets/mcp/mcp.mjs        -> ~/.reqora/mcp/mcp.mjs
-//! $RESOURCE/bundle-assets/skills/*/SKILL.md  -> ~/.reqora/skills/*/SKILL.md
-//! $RESOURCE/bundle-assets/bin/reqora-send*   -> ~/.reqora/bin/reqora-send*
+//! <resources>/bundle-assets/manifest.json      -> (read only)
+//! <resources>/bundle-assets/mcp/mcp.mjs        -> ~/.reqora/mcp/mcp.mjs
+//! <resources>/bundle-assets/skills/*/SKILL.md  -> ~/.reqora/skills/*/SKILL.md
+//! <resources>/bundle-assets/bin/reqora-send*   -> ~/.reqora/bin/reqora-send*
 //! ```
 //!
 //! Design rules (same spirit as the rest of the shell):
@@ -18,8 +17,8 @@
 //!   install is repaired on the next launch (sha256 is checked per file).
 //! - **Never touch user data**: only the explicit manifest targets are written.
 //!   Projects, config, vault, history and logs are never read or overwritten.
-//! - **Best-effort**: a missing bundle (plain `cargo tauri dev` without staging)
-//!   or a failing copy is logged, not fatal — the desktop app still starts.
+//! - **Best-effort**: a missing bundle (build without staging) or a failing
+//!   copy returns `NoBundle`/`Err` and never touches existing user data.
 //! - **Runtime paths in generated config**: `~/.reqora/mcp/CONFIG.md` is rendered
 //!   from the *installing* user's home, never the build machine's.
 
@@ -30,13 +29,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tauri::Manager;
 
-use crate::logging::{log, new_request_id};
-use crate::paths::app_data_dir;
-use reqora_core::config::LogLevel;
+use crate::logging::new_request_id;
 
-/// Folder inside Tauri's `$RESOURCE` dir (matches `bundle.resources`).
+/// Folder name inside the installer's resource directory.
 pub const RESOURCE_FOLDER: &str = "bundle-assets";
 /// Marker file under `~/.reqora` recording which version was installed.
 pub const VERSION_MARKER: &str = ".bundled-assets-version";
@@ -131,7 +127,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// Pure install pass. `resource_dir` is Tauri's `$RESOURCE`; `home` is `~/.reqora`.
+/// Pure install pass. `resource_dir` is the installer resource dir; `home` is `~/.reqora`.
 /// Both are parameters so tests can use throwaway directories.
 pub fn install_from_dirs(resource_dir: &Path, home: &Path) -> Result<InstallOutcome, String> {
     let staged = resource_dir.join(RESOURCE_FOLDER);
@@ -203,68 +199,6 @@ pub fn install_from_dirs(resource_dir: &Path, home: &Path) -> Result<InstallOutc
         version: manifest.version,
         files: planned.len(),
     })
-}
-
-/// Called once from Tauri setup. Missing/failed bundles are non-fatal.
-pub fn install_from_app(app: &tauri::AppHandle, log_level: LogLevel) {
-    let request_id = new_request_id();
-    let home = match app_data_dir() {
-        Ok(path) => path,
-        Err(error) => {
-            log(
-                LogLevel::Warn,
-                "assets.install.skipped",
-                &request_id,
-                json!({ "reason": "no_home", "detail": error }),
-                log_level,
-            );
-            return;
-        }
-    };
-    let resource_dir = match app.path().resource_dir() {
-        Ok(path) => path,
-        Err(error) => {
-            log(
-                LogLevel::Warn,
-                "assets.install.skipped",
-                &request_id,
-                json!({ "reason": "no_resource_dir", "detail": error.to_string() }),
-                log_level,
-            );
-            return;
-        }
-    };
-
-    match install_from_dirs(&resource_dir, &home) {
-        Ok(InstallOutcome::NoBundle) => log(
-            LogLevel::Debug,
-            "assets.install.skipped",
-            &request_id,
-            json!({ "reason": "no_bundle" }),
-            log_level,
-        ),
-        Ok(InstallOutcome::UpToDate) => log(
-            LogLevel::Debug,
-            "assets.install.up_to_date",
-            &request_id,
-            json!({ "path": home.display().to_string() }),
-            log_level,
-        ),
-        Ok(InstallOutcome::Installed { version, files }) => log(
-            LogLevel::Info,
-            "assets.installed",
-            &request_id,
-            json!({ "version": version, "files": files, "path": home.display().to_string() }),
-            log_level,
-        ),
-        Err(error) => log(
-            LogLevel::Warn,
-            "assets.install.failed",
-            &request_id,
-            json!({ "detail": error }),
-            log_level,
-        ),
-    }
 }
 
 #[cfg(test)]

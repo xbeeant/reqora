@@ -39,14 +39,14 @@ node bin/reqora.mjs --help  # CLI 冒烟
 
 注意：
 
-- 桌面端只保留 GPUI 原生窗口（`src-tauri/crates/reqora-gpui`）；React 工作台、`vite.config.ts`、`bun run dev` 与 `tauri:dev` 已移除。`src-tauri/tauri.conf.json` 仅为根 Rust crate `tauri::generate_context!()` 编译保留（`frontendDist` 指向仓库内已存在的 `src`），版本号不再写入它。
+- 桌面端只保留 GPUI 原生窗口（`src-tauri/crates/reqora-gpui`）；React 工作台、`vite.config.ts`、`bun run dev`、`tauri:dev` 以及 Tauri WebView 壳（`tauri.conf.json`、`src-tauri/src/main.rs`、`src-tauri/src/commands/`）均已移除。根 crate `src-tauri` 仅保留 `reqora_lib`（纯 `rlib`）供 GPUI 链接共享服务。
 - HTTP/3 所需的 `--cfg reqwest_unstable` 已配置在仓库根 `.cargo/config.toml`，从根目录带 `--manifest-path` 或在 `src-tauri/` 内执行 cargo 都会生效。
 - 依赖下载若需代理，Gradle wrapper 走 JVM 参数 `GRADLE_OPTS="-Dhttps.proxyHost=... -Dhttps.proxyPort=..."`，不读 shell 的 `HTTPS_PROXY`。
 - 后端冒烟需要真实 MySQL 与 `server/.env`。用 `set -a; source server/.env; set +a` 注入环境变量，**不要在脚本里写明文口令**；本地 curl 加 `--noproxy '*'`（后端默认 18080）。
 
 ## 代码约定
 
-- 分层：桌面 GUI 状态与交互在 `src-tauri/crates/reqora-gpui/src/`（`workspace.rs` 处理 `Intent` 队列），共享业务规则在 `src-tauri/src/service/`，持久化在 `src-tauri/src/storage/`（SQLite 行存储，与后端 `ws_entity` 行模型同构）。`src/lib/api.ts` 与 `rowProtocol.ts` 仅作为共享行协议/CLI 闭包保留。
+- 分层：桌面 GUI 状态与交互在 `src-tauri/crates/reqora-gpui/src/`（`workspace.rs` 处理 `Intent` 队列），共享业务规则在 `src-tauri/src/service/`，持久化在 `src-tauri/src/storage/`（SQLite 行存储，与后端 `ws_entity` 行模型同构）。`src/lib/cloudSync.ts` → `syncStateStore.ts` 与 `rowProtocol.ts` 作为共享行协议/`bench.mjs` 传递闭包保留；`syncStateStore.ts` 直接调用 `__TAURI_INTERNALS__.invoke`，不再引入 `src/lib/api.ts`（后者仅被无生产引用的 Web lib 与测试引用，连同 `@tauri-apps/api` 一并保留）。
 - 所有进入桌面端与后端边界的输入都必须在 Rust 侧校验（方法白名单、scheme、header、body 与快照大小上限）。
 - CLI 脚本在 `node:vm` 隔离上下文执行，不得为宿主环境引入任意原生模块访问。
 - CLI 与桌面端复用 `src/lib/` 下的生产模块（模板替换、断言、变量提取、快照归一化），并且 CLI 的 `bin/cliScriptRuntime.mjs` 直接 import `src/lib/scripts.ts` 导出的 `WORKER_HELPERS_SOURCE` 在 `node:vm` 里执行脚本——**不要复制一份 helper 源码**。改动 helper 语义时桌面端与 CLI 会同时变化，请同步更新 `test/cliScripts.test.mjs`。

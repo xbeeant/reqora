@@ -91,8 +91,8 @@ pub fn tail(limit: usize) -> Result<Vec<String>, String> {
     Ok(ring)
 }
 
-// The `#[tauri::command]` wrappers (`append_error_log`, `error_log_path`,
-// `read_error_log`) live in `commands.rs` and are registered from `lib.rs`.
+// The Tauri `#[tauri::command]` wrappers were removed with the WebView shell;
+// `read_error_log`) lived in the deleted WebView `commands/` module.
 // This module stays dependency-free and deliberately exposes only the file I/O
-// helpers those commands call — adding a command here would collide with the
-// generated macro names of the same functions in `commands.rs`.
+// These helpers remain available to callers; GPUI uses them directly
+// without going through Tauri IPC.

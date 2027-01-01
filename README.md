@@ -150,7 +150,7 @@ reqora mcp --allow-write    # 启动服务；加 --allow-write 才开放写入�
 ## 🏗️ 架构
 
 - **桌面端**：Rust + GPUI 原生窗口（`src-tauri/crates/reqora-gpui`），无 WebView；通过 `workspace.rs` 的 `Intent` 队列驱动状态与 Rust 服务。
-- **共享 Rust crate**：`src-tauri/src/service/`、`storage/`、`embedded.rs` 等由 `reqora_lib` 提供给 GPUI 链接（保留 `tauri.conf.json` 仅作 Rust crate 编译占位，不再构建 Tauri WebView 窗口与 bundle）。
+- **共享 Rust crate**：`src-tauri/src/service/`、`storage/`、`embedded.rs` 等由 `reqora_lib`（纯 `rlib`）提供给 GPUI 链接；Tauri WebView 壳（`src/main.rs`、`commands/`、`tauri.conf.json`）已全部移除，`tauri` 依赖仅保留传输无关的 `ipc::Channel` 流类型供流式桥与 GPUI 使用。
 - **请求引擎**：`src-tauri/crates/reqora-core` 是纯 Rust 引擎（变量、鉴权、代理、TLS、重定向、Cookie、计时、解码），桌面直接链接，进程外经 `reqora-send` sidecar（NDJSON）调用 —— 它是唯一的发送真相源。
 - **CLI / MCP 共享 TS**：`src/lib/` 下的纯逻辑模块（发送契约、模板、脱敏、代码生成、导入导出、`rowProtocol` 行模型）继续供 `bin/` 与测试使用；npm 包仍发布 `src/`。
 - **后端**：可选 Spring Boot 4 + MyBatis-Plus + Flyway + MySQL，提供协作 API、管理后台 `/admin/` 与文档 payload JSON 接口；不再托管 Web SPA。
@@ -160,7 +160,7 @@ reqora mcp --allow-write    # 启动服务；加 --allow-write 才开放写入�
 ## 🔐 隐私与安全
 
 - 导出、本地 HTML 文档站 payload 与 MCP 返回值统一走脱敏出口（`src/lib/redact.ts` / Rust `redact.rs`）；导出的 Markdown / OpenAPI 只写鉴权方案与占位符，不写真实 token。
-- 标记为「私密」的变量值绝不离开本机；大响应体分块落盘，仅小体积预览跨过 IPC。
+- 标记为「私密」的变量值绝不离开本机；大响应体分块落盘，仅小体积预览进入 UI 事件流。
 - 保险库对凭据形态字段做 AES-256-GCM；主密钥优先用 OS 钥匙串，回退 `~/.reqora/vault.key`（0600）。**更换或删除主密钥前请先导出工作区。**
 - 输入在 Rust 边界校验；桌面为原生 GPUI 窗口，不运行 WebView 页面。
 - 日志只记录 method / origin / 状态码 / 耗时 / 字节数 / 错误码。安全漏洞请走私有上报通道，不要开公开 issue。

@@ -84,8 +84,7 @@
   },
   "dependencies": {
     "@automerge/automerge": "^3.5.0",
-    "@tauri-apps/api": "^2",
-    "react": "^19.1.0"
+    "@tauri-apps/api": "^2"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
@@ -93,5 +92,8 @@
     "rolldown": "^1.2.18",
     "typescript": "~6.0.3",
     "vitepress": "1.6.4"
+  },
+  "overrides": {
+    "vite": "6.4.6"
   }
 }

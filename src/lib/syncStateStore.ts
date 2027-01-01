@@ -18,7 +18,27 @@
  * 所有操作串行化：调用方有 fire-and-forget 的清理动作（换服务端 / 解绑），
  * 必须保证「先清后读」的顺序，不能让未完成的异步删除被下一次同步读到。
  */
-import { api } from "./api.ts";
+type TauriInternals = {
+  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
+};
+
+/** Direct Tauri v2 bridge call so Node/bench imports never load lib/api.ts. */
+function invokeSync<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const internals = (globalThis as unknown as { __TAURI_INTERNALS__?: TauriInternals })
+    .__TAURI_INTERNALS__;
+  if (!internals) return Promise.reject(new Error("Tauri IPC unavailable"));
+  return internals.invoke(command, args) as Promise<T>;
+}
+
+const syncIpc = {
+  loadSyncBaseline: (projectKey: string) =>
+    invokeSync<unknown>("load_sync_baseline", { projectKey }),
+  saveSyncBaseline: (projectKey: string, payload: unknown) =>
+    invokeSync<unknown>("save_sync_baseline", { projectKey, payload }),
+  clearSyncBaseline: (projectKey: string) =>
+    invokeSync<unknown>("clear_sync_baseline", { projectKey }),
+  clearAllSyncBaselines: () => invokeSync<unknown>("clear_all_sync_baselines"),
+};
 
 export type SyncStateValue = Record<string, unknown>;
 
@@ -178,14 +198,14 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
     const legacy = () => parseLocal(localKey(projectKey));
     if (isDesktop()) {
       try {
-        const stored: unknown = await api.loadSyncBaseline(dbKey(projectKey));
+        const stored: unknown = await syncIpc.loadSyncBaseline(dbKey(projectKey));
         if (isRecord(stored)) {
           return isBlocked(projectKey, stored) ? null : stored;
         }
         // 旧版本升级后的第一次同步：把 localStorage 里的状态搬进 SQLite。
         const old = legacy();
         if (old && !isBlocked(projectKey, old)) {
-          await api.saveSyncBaseline(dbKey(projectKey), { ...old, savedAt: Date.now() });
+          await syncIpc.saveSyncBaseline(dbKey(projectKey), { ...old, savedAt: Date.now() });
           removeLocal(localKey(projectKey));
           return old;
         }
@@ -206,7 +226,7 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
     const stamped: SyncStateValue = { ...value, savedAt: nextSavedAt(projectKey) };
     if (isDesktop()) {
       try {
-        await api.saveSyncBaseline(dbKey(projectKey), stamped);
+        await syncIpc.saveSyncBaseline(dbKey(projectKey), stamped);
         removeLocal(localKey(projectKey));
         invalidated.delete(projectKey);
         savedSinceInvalidation.add(projectKey);
@@ -226,7 +246,7 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
     savedSinceInvalidation.delete(projectKey);
     if (!isDesktop()) return;
     try {
-      await api.clearSyncBaseline(dbKey(projectKey));
+      await syncIpc.clearSyncBaseline(dbKey(projectKey));
     } catch {
       putTomb(projectKey);
     }
@@ -243,7 +263,7 @@ export function createSyncStateStore(options: SyncStateStoreOptions): SyncStateS
     if (!isDesktop()) return;
     try {
       // Rust 侧清空整张 KV 表：基线与冲突记录一起作废（换服务端时本就都要清）。
-      await api.clearAllSyncBaselines();
+      await syncIpc.clearAllSyncBaselines();
     } catch {
       // 无法逐个写墓碑（不知道所有项目键）；全局墓碑 + invalidatedAll 兜底，
       // 且记录本身带 cloudProjectId，换服务端后 id 校验是第二道防线。
