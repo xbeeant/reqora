@@ -539,6 +539,16 @@ function postmanAuth(auth: AuthSpec): Json | null {
           { key: "password", value: auth.password, type: "string" },
         ],
       };
+    case "ntlm":
+      return {
+        type: "ntlm",
+        ntlm: [
+          { key: "username", value: auth.username, type: "string" },
+          { key: "password", value: auth.password, type: "string" },
+          { key: "domain", value: auth.domain || "", type: "string" },
+          { key: "workstation", value: auth.workstation || "", type: "string" },
+        ],
+      };
     case "apiKey":
       return {
         type: "apikey",
