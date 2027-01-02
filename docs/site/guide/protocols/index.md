@@ -39,3 +39,9 @@ X-Trace-Id: {{$guid}}
 - GraphQL 没有独立协议通道，复用 HTTP 发送链。
 - 下载响应会跳过历史；大响应按工作区上限落盘。
 - MQTT 支持 TCP/TLS 与 `mqtt` WebSocket 子协议；鉴权边界见仓库 README。
+
+## 代码生成
+
+响应区「代码」标签内置 22 个免费代码生成目标：cURL、cURL (Unix)、cURL (Windows)、JavaScript fetch、TypeScript fetch、axios、jQuery、XMLHttpRequest、Node.js https、Python requests、Python httpx、Go net/http、Go Resty、PHP cURL、PHP Guzzle、Ruby Net::HTTP、C# HttpClient、Java OkHttp、Java HttpClient、Kotlin OkHttp、Swift URLSession、Rust reqwest，并支持自定义模板。
+
+安全约定：OAuth 2.0 / SigV4 / mTLS / Digest / NTLM 等敏感鉴权不会在生成代码中写入真实密钥，只输出占位提示；标记为「私密（secret）」的变量在 GPUI 代码生成中保留 `{{变量名}}` 占位而不展开真实值。

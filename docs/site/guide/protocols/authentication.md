@@ -45,3 +45,8 @@ password: {{password}}
 - Digest 不支持 `auth-int`、`userhash=true` 或未知算法；服务端需要提供标准 Digest 挑战。
 - PKCS#12（.p12 / .pfx）可直接导入，发送时自动解密为 PKCS#8 私钥与 PEM 证书用于 mTLS；GPUI 中支持选文件、输入口令与一键校验。MAC 校验失败或口令错误会给出明确错误，不会泄露口令。
 - Windows 暂无原生钥匙串集成；多用户机器不要保存生产凭据。
+
+### OAuth 2.0 Device Flow 与回调增强
+
+- **设备流（Device Code）**：选择 `deviceCode` 授权模式，填写 `tokenUrl`、设备授权端点（`deviceAuthorizationEndpoint`）和 `clientId`，点击「启动设备流授权」。应用展示 `user_code` 与验证链接（可一键打开浏览器），后台按服务端 `interval` 轮询 token，自动处理 `authorization_pending` 与 `slow_down` 退避，并支持取消、拒绝与过期提示。
+- **浏览器回调增强**：授权码模式可点击「启动本地回调监听」（需 `redirectUri` 为本机回环地址如 `http://127.0.0.1:端口/callback`）自动接收浏览器回调并换 token；也可把完整回调 URL 或 `code=...&state=...` 粘进「授权码」输入框再点「用授权码换令牌」，应用会校验 `state` 防 CSRF，并支持从 `#access_token=...` 片段读取隐式令牌。

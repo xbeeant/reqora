@@ -69,7 +69,7 @@
 | 原始请求/响应 | 可检查报文 | `wire_request` / `wire_response` 重构并展示，非网络抓包但有测试约束 | 已对齐 | — |
 | 保存响应示例 | 保存为 Example 并供文档/Mock 使用 | `ResponseExample`、保存去重、文档/Mock 绑定 | 已对齐 | — |
 | 响应对比 | 两次响应/Baseline 对比 | `diff.rs`、`responseDiff.ts`，文本行 diff + JSON 字段 diff | 已对齐 | — |
-| 代码生成 | Postman 20+ 语言/框架 | Reqora 10 个目标（curl/fetch/axios/node/python/go/php/ruby/csharp/java）+ 自定义模板 | P2（语言广度） | S |
+| 代码生成 | Postman 20+ 语言/框架 | **本轮补齐（P2 批次）**：22 个内置目标（原 10 个 + cURL Unix/Windows、TypeScript fetch、jQuery、XHR、Python httpx、Go Resty、PHP Guzzle、Java HttpClient、Kotlin OkHttp、Swift URLSession、Rust reqwest）+ 自定义模板；TS 与 GPUI Rust 同步实现；扩展鉴权（OAuth2/SigV4/mTLS/Digest/NTLM）只输出占位注释，GPUI 代码页对 `secret: true` 变量保留 `{{变量名}}` 占位不展开真实密钥 | 本轮关闭 P2（语言广度） | —
 | 代码生成密钥安全 | 可生成真实值或变量 | 生成器不写入 OAuth2/SigV4/mTLS/Digest 密钥，只输出占位提示 | 已对齐 | — |
 | 命令面板/全局搜索/快捷键 | Postman 命令面板；Apifox 快捷搜索 | `globalShortcuts.ts`、`searchQuery.ts`、GPUI 全局搜索与快捷键文档 | 已对齐 | — |
 | 历史、过滤和重放 | 请求历史与搜索 | 独立加密 SQLite 执行历史、分页摘要、响应快照与重放 | 已对齐 | — |
@@ -158,6 +158,7 @@
 - **自定义 HTTP 方法（P2）**：RFC 9110 token 校验替代固定 7 方法白名单；GPUI 下拉含常见扩展方法与自定义输入弹窗，导入/快照归一化同步放开。
 - **SOCKS 代理（P2）**：reqwest 开启 socks，支持 socks5://（本地 DNS）与 socks5h://（代理侧 DNS）及 http/https/socks4，GPUI 设置页提示与保存校验、SOCKS 专用错误提示。
 - **OAuth 2.0 Device Flow / 浏览器回调增强（P2）**：RFC 8628 设备码轮询（pending / slow_down / access_denied / expired_token / 取消）、GPUI 验证码与验证链接展示、回环回调自动监听换 token、回调 URL state 校验与 fragment token 解析。
+- **代码生成语言广度（P2）**：从 10 个扩展至 22 个目标，TS 与 GPUI Rust 双端一致；密钥脱敏覆盖扩展鉴权占位与 `secret` 变量不展开。
 
 ### 仍优先建议
 

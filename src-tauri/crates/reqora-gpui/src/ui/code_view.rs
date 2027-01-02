@@ -1,5 +1,5 @@
 //! Response "代码" tab mirroring Web `ResponseViewer` code panel:
-//! 10 built-in language generators + custom templates, manual edit copy with
+//! 22 built-in language generators + custom templates, manual edit copy with
 //! reset, unknown-template-variable warning, copy and template management.
 
 use gpui_kit::prelude::*;
@@ -51,7 +51,7 @@ fn generated(snap: &WorkspaceSnapshot) -> (String, Vec<String>, String, Option<V
     let raw_target = snap.modal_fields.get("response.code.target").cloned().unwrap_or_else(|| "builtin:curl".into());
     let (target, template) = resolve_target(snap, &raw_target);
     let draft = crate::workspace::collection_auth_for_draft(snap, &snap.draft);
-    let variables = crate::workspace::env_variables(snap);
+    let variables = crate::workspace::codegen_variables(snap);
     let resolved_url = snap.response.as_ref()
         .and_then(|response| response.get("resolvedUrl")).and_then(Value::as_str)
         .filter(|url| !url.is_empty());

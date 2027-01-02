@@ -1739,6 +1739,39 @@ pub(crate) fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, Strin
     scoped_variables(state, &state.draft)
 }
 
+/// Variables for code generation: variables marked `secret: true` are omitted
+/// from substitution so `{{name}}` stays as a placeholder instead of leaking
+/// the secret value into copied code snippets.
+pub(crate) fn codegen_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    let mut vars = env_variables(state);
+    let mut sources = Vec::new();
+    sources.push(kv_rows(&state.snapshot, "globals"));
+    let (collection, folder) = request_scope_location(state, &state.draft);
+    if let Some(collection) = collection {
+        let configs = collection.get("folderConfigs").and_then(Value::as_object);
+        for path in folder_chain(&folder) {
+            if let Some(config) = configs.and_then(|map| map.get(&path)) {
+                sources.push(kv_rows(config, "variables"));
+            }
+        }
+        sources.push(kv_rows(collection, "variables"));
+    }
+    if let Some(env) = active_environment(state) {
+        sources.push(kv_rows(env, "variables"));
+    }
+    sources.push(kv_rows(&state.snapshot, "localVariables"));
+    for rows in sources {
+        for row in rows {
+            if row.get("secret").and_then(Value::as_bool) == Some(true) {
+                if let Some(key) = row.get("key").and_then(Value::as_str) {
+                    vars.remove(key);
+                }
+            }
+        }
+    }
+    vars
+}
+
 /// Environment values offered as autocomplete previews. Secret rows keep their
 /// key available for completion but never expose the stored value to the UI.
 #[cfg(test)]
@@ -7332,8 +7365,8 @@ fn apply_oauth_token_json(state: &mut WorkspaceSnapshot, token: &Value) {
 }
 
 enum OAuthBgOp {
-    DeviceFlow { generation: u64, auth: Value },
-    BrowserCallback { generation: u64, auth: Value },
+    DeviceFlow { auth: Value },
+    BrowserCallback { auth: Value },
     DeviceCancel,
     CallbackCancel,
 }
@@ -7343,9 +7376,9 @@ fn oauth_background_op(intent: &Intent) -> Option<OAuthBgOp> {
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let auth = payload.get("auth").cloned().unwrap_or_default();
     match op {
-        "device-start" => Some(OAuthBgOp::DeviceFlow { generation: 0, auth }),
+        "device-start" => Some(OAuthBgOp::DeviceFlow { auth }),
         "device-cancel" => Some(OAuthBgOp::DeviceCancel),
-        "callback-listen" => Some(OAuthBgOp::BrowserCallback { generation: 0, auth }),
+        "callback-listen" => Some(OAuthBgOp::BrowserCallback { auth }),
         "callback-cancel" => Some(OAuthBgOp::CallbackCancel),
         _ => None,
     }
@@ -7372,7 +7405,7 @@ fn spawn_oauth_background(op: OAuthBgOp, _generation: Generation, shared: Arc<(M
     let sender = SenderHandle(shared.clone());
     tokio::spawn(async move {
         let (op_name, result) = match op {
-            OAuthBgOp::DeviceFlow { auth, .. } => {
+            OAuthBgOp::DeviceFlow { auth } => {
                 OAUTH_DEVICE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
                 let cfg = build_oauth2_cfg_from_value(&auth);
                 match reqora_core::service::auth::request_device_authorization(&cfg).await {
@@ -7406,7 +7439,7 @@ fn spawn_oauth_background(op: OAuthBgOp, _generation: Generation, shared: Arc<(M
                     Err(error) => ("device", Err(error.to_string())),
                 }
             }
-            OAuthBgOp::BrowserCallback { auth, .. } => {
+            OAuthBgOp::BrowserCallback { auth } => {
                 OAUTH_CALLBACK_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
                 let cfg = build_oauth2_cfg_from_value(&auth);
                 let redirect = cfg.redirect_uri.clone().unwrap_or_default();
@@ -11425,6 +11458,24 @@ mod tests {
     fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
 
     #[test]
+    fn codegen_variables_keep_secret_values_unsubstituted() {
+        let mut state = base();
+        state.snapshot = json!({
+            "activeEnvironmentId": "env1",
+            "environments": [{ "id": "env1", "variables": [
+                { "key": "apiToken", "value": "super-secret-token", "enabled": true, "secret": true },
+                { "key": "publicUrl", "value": "https://pub.test", "enabled": true, "secret": false }
+            ]}],
+            "globals": [{ "key": "globalSecret", "value": "global-secret-val", "secret": true }],
+            "collections": []
+        });
+        let vars = codegen_variables(&state);
+        assert!(!vars.contains_key("apiToken"));
+        assert!(!vars.contains_key("globalSecret"));
+        assert_eq!(vars.get("publicUrl").map(String::as_str), Some("https://pub.test"));
+    }
+
+    #[test]
     fn settings_proxy_draft_validates_socks_url_and_allows_clearing() {
         let mut state = base();
         state.snapshot = json!({ "settings": { "proxyUrl": "http://global.test:8080" } });
@@ -11438,7 +11489,6 @@ mod tests {
         assert!(merged.get("proxyUrl").is_none());
     }
 
-    #[test]
     #[test]
     fn oauth_device_flow_and_callback_states_update_draft_and_surface_errors() {
         let mut state = base();

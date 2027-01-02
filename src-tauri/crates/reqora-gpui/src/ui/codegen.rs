@@ -1,22 +1,34 @@
 //! Pure request code generation mirroring Web `src/lib/codegen.ts`
-//! (10 built-in languages) plus the minimal custom-template renderer from
+//! (22 built-in languages) plus the minimal custom-template renderer from
 //! `src/lib/codeTemplate.ts` (used by the response "代码" tab).
 
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Exact Web `CODE_LANGUAGES` order/labels.
-pub const CODE_LANGUAGES: [(&str, &str); 10] = [
+/// Exact Web `CODE_LANGUAGES` order/labels (22 targets).
+pub const CODE_LANGUAGES: [(&str, &str); 22] = [
     ("curl", "cURL"),
+    ("curl-unix", "cURL (Unix)"),
+    ("curl-windows", "cURL (Windows)"),
     ("fetch", "JavaScript fetch"),
+    ("ts-fetch", "TypeScript fetch"),
     ("axios", "JavaScript axios"),
+    ("js-jquery", "JavaScript jQuery"),
+    ("js-xhr", "JavaScript XMLHttpRequest"),
     ("node", "Node.js https"),
     ("python", "Python requests"),
+    ("python-httpx", "Python httpx"),
     ("go", "Go net/http"),
+    ("go-resty", "Go Resty"),
     ("php", "PHP cURL"),
+    ("php-guzzle", "PHP Guzzle"),
     ("ruby", "Ruby Net::HTTP"),
     ("csharp", "C# HttpClient"),
     ("java", "Java OkHttp"),
+    ("java-httpclient", "Java HttpClient"),
+    ("kotlin-okhttp", "Kotlin OkHttp"),
+    ("swift-urlsession", "Swift URLSession"),
+    ("rust-reqwest", "Rust reqwest"),
 ];
 
 pub fn is_language(id: &str) -> bool {
@@ -28,6 +40,18 @@ pub fn is_language(id: &str) -> bool {
 /// `shellQuote`: single-quoted POSIX literal.
 pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn cmd_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\\\"").replace('%', "%%"))
+}
+
+fn kt_quote(value: &str) -> String {
+    json_quote(value).replace('$', "\\$")
+}
+
+fn swift_quote(value: &str) -> String {
+    json_quote(value).replace("\\u2028", "\\u{2028}").replace("\\u2029", "\\u{2029}")
 }
 
 /// `JSON.stringify(value)` — a valid double-quoted literal in JS/Go/Python/PHP/Java/C#.
@@ -54,7 +78,7 @@ fn go_raw(value: &str) -> String {
 }
 
 fn comment(language: &str, text: &str) -> String {
-    if language == "python" { format!("# {text}") } else { format!("// {text}") }
+    if matches!(language, "python" | "python-httpx" | "php" | "php-guzzle") { format!("# {text}") } else { format!("// {text}") }
 }
 
 // --------------------------------------------------------------- utilities
@@ -171,6 +195,8 @@ fn auth_fallback_note(auth: &Value) -> String {
             str_of(auth, "service"),
         ),
         "mtls" => "mTLS：--cert <client.pem> --key <client.key>，证书与私钥已省略".into(),
+        "digest" => "Digest：--digest --user <username>:<password>（用户名与密码已省略）".into(),
+        "ntlm" => "NTLM：--ntlm --user <username>:<password>（域名、用户名与密码已省略）".into(),
         _ => String::new(),
     }
 }
@@ -611,6 +637,280 @@ pub fn generate_code(
             if let Some(note) = &req.body_note {
                 lines.insert(0, format!("// {note}"));
             }
+            lines.join("\n")
+        }
+        "curl-unix" => {
+            let mut out = vec![
+                format!("curl --request {}", req.method),
+                format!("  --url {}{}", shell_quote(&req.url), if req.headers.is_empty() && req.body.is_none() { "" } else { " \\" }),
+            ];
+            let total = req.headers.len();
+            for (i, (key, value)) in req.headers.iter().enumerate() {
+                let tail = if i + 1 < total || req.body.is_some() { " \\" } else { "" };
+                out.push(format!("  --header {}{}", shell_quote(&format!("{key}: {value}")), tail));
+            }
+            if let Some(body) = &req.body {
+                out.push(format!("  --data-raw {}", shell_quote(body)));
+            }
+            if let Some(note) = &req.body_note {
+                out.push(format!("# {note}"));
+            }
+            out.join("\n")
+        }
+        "curl-windows" => {
+            let mut out = vec![
+                format!("curl -X {} ^", req.method),
+            ];
+            let url_tail = if req.headers.is_empty() && req.body.is_none() { "" } else { " ^" };
+            out.push(format!("  {}{}", cmd_quote(&req.url), url_tail));
+            let total = req.headers.len();
+            for (i, (key, value)) in req.headers.iter().enumerate() {
+                let tail = if i + 1 < total || req.body.is_some() { " ^" } else { "" };
+                out.push(format!("  -H {}{}", cmd_quote(&format!("{key}: {value}")), tail));
+            }
+            if let Some(body) = &req.body {
+                out.push(format!("  --data-raw {}", cmd_quote(body)));
+            }
+            if let Some(note) = &req.body_note {
+                out.push(format!("REM {note}"));
+            }
+            out.join("\r\n")
+        }
+        "ts-fetch" => {
+            let mut lines = vec![
+                "interface ApiResponse {".to_string(),
+                "  [key: string]: unknown;".into(),
+                "}".into(),
+                String::new(),
+                "const response: Response = await fetch(".into(),
+                format!("  {}", js_quote(&req.url)),
+                "  {".into(),
+                format!("    method: {},", js_quote(&req.method)),
+            ];
+            if !req.headers.is_empty() {
+                lines.push("    headers: {".into());
+                for (key, value) in &req.headers {
+                    lines.push(format!("      {}: {},", js_quote(key), js_quote(value)));
+                }
+                lines.push("    },".into());
+            }
+            if let Some(body) = &req.body {
+                lines.push(format!("    body: {},", js_quote(body)));
+            }
+            lines.push("  },".into());
+            lines.push(");".into());
+            lines.push("const data: ApiResponse = await response.json();".into());
+            lines.push("console.log(data);".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "js-jquery" => {
+            let mut lines = vec![
+                "$.ajax({".to_string(),
+                format!("  url: {},", js_quote(&req.url)),
+                format!("  method: {},", js_quote(&req.method)),
+            ];
+            if !req.headers.is_empty() {
+                lines.push("  headers: {".into());
+                for (key, value) in &req.headers {
+                    lines.push(format!("    {}: {},", js_quote(key), js_quote(value)));
+                }
+                lines.push("  },".into());
+            }
+            if let Some(body) = &req.body {
+                lines.push(format!("  data: {},", js_quote(body)));
+            }
+            lines.push("  processData: false,".into());
+            lines.push("}).done(function (data, textStatus, jqXHR) {".into());
+            lines.push("  console.log(jqXHR.status, data);".into());
+            lines.push("});".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "js-xhr" => {
+            let mut lines = vec![
+                "const xhr = new XMLHttpRequest();".to_string(),
+                format!("xhr.open({}, {}, true);", js_quote(&req.method), js_quote(&req.url)),
+            ];
+            for (key, value) in &req.headers {
+                lines.push(format!("xhr.setRequestHeader({}, {});", js_quote(key), js_quote(value)));
+            }
+            lines.push("xhr.onload = function () { console.log(xhr.status, xhr.responseText); };".into());
+            lines.push(format!("xhr.send({});", req.body.as_ref().map(|b| js_quote(b)).unwrap_or_else(|| "null".into())));
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "python-httpx" => {
+            let mut lines = vec![
+                "import httpx".to_string(),
+                String::new(),
+                "with httpx.Client() as client:".into(),
+                "    resp = client.request(".into(),
+                format!("        {},", json_quote(&req.method)),
+                format!("        {},", json_quote(&req.url)),
+            ];
+            if !req.headers.is_empty() {
+                lines.push("        headers={".into());
+                for (key, value) in &req.headers {
+                    lines.push(format!("            {}: {},", json_quote(key), json_quote(value)));
+                }
+                lines.push("        },".into());
+            }
+            if let Some(body) = &req.body {
+                lines.push(format!("        content={},", json_quote(body)));
+            }
+            lines.push("    )".into());
+            lines.push("print(resp.status_code)".into());
+            lines.push("print(resp.text)".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("# {note}")); }
+            lines.join("\n")
+        }
+        "go-resty" => {
+            let mut lines = vec![
+                "package main".to_string(), String::new(), "import (".into(),
+                "\t\"fmt\"".into(), "\t\"github.com/go-resty/resty/v2\"".into(), ")".into(), String::new(),
+                "func main() {".into(), "\tclient := resty.New()".into(), "\treq := client.R()".into(),
+            ];
+            for (key, value) in &req.headers {
+                lines.push(format!("\treq.SetHeader({}, {})", json_quote(key), json_quote(value)));
+            }
+            if let Some(body) = &req.body {
+                lines.push(format!("\treq.SetBody({})", json_quote(body)));
+            }
+            lines.push(format!("\tresp, err := req.Execute({}, {})", json_quote(&req.method), json_quote(&req.url)));
+            lines.push("\tif err != nil {".into());
+            lines.push("\t\tpanic(err)".into());
+            lines.push("\t}".into());
+            lines.push("\tfmt.Println(resp.Status(), resp.String())".into());
+            lines.push("}".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "php-guzzle" => {
+            let mut lines = vec![
+                "<?php".to_string(),
+                "require 'vendor/autoload.php';".into(),
+                String::new(),
+                "$client = new \\GuzzleHttp\\Client();".into(),
+                format!("$response = $client->request({}, {}, [", json_quote(&req.method), json_quote(&req.url)),
+            ];
+            if !req.headers.is_empty() {
+                lines.push("    'headers' => [".into());
+                for (key, value) in &req.headers {
+                    lines.push(format!("        {} => {},", json_quote(key), json_quote(value)));
+                }
+                lines.push("    ],".into());
+            }
+            if let Some(body) = &req.body {
+                lines.push(format!("    'body' => {},", json_quote(body)));
+            }
+            lines.push("]);".into());
+            lines.push("echo $response->getStatusCode() . PHP_EOL . (string) $response->getBody();".into());
+            if let Some(note) = &req.body_note { lines.insert(1, format!("# {note}")); }
+            lines.join("\n")
+        }
+        "java-httpclient" => {
+            let publisher = req.body.as_ref()
+                .map(|b| format!("HttpRequest.BodyPublishers.ofString({})", json_quote(b)))
+                .unwrap_or_else(|| "HttpRequest.BodyPublishers.noBody()".into());
+            let mut lines = vec![
+                "import java.net.URI;".to_string(),
+                "import java.net.http.HttpClient;".into(),
+                "import java.net.http.HttpRequest;".into(),
+                "import java.net.http.HttpResponse;".into(),
+                String::new(),
+                "HttpClient client = HttpClient.newHttpClient();".into(),
+                format!("HttpRequest.BodyPublisher bodyPublisher = {publisher};"),
+                format!("var builder = HttpRequest.newBuilder().uri(URI.create({})).method({}, bodyPublisher);", json_quote(&req.url), json_quote(&req.method)),
+            ];
+            for (key, value) in &req.headers {
+                lines.push(format!("builder.header({}, {});", json_quote(key), json_quote(value)));
+            }
+            lines.push(String::new());
+            lines.push("HttpResponse<String> response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());".into());
+            lines.push("System.out.println(response.statusCode());".into());
+            lines.push("System.out.println(response.body());".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "kotlin-okhttp" => {
+            let body_expr = req.body.as_ref()
+                .map(|b| format!("{}.toRequestBody(\"application/json\".toMediaType())", kt_quote(b)))
+                .unwrap_or_else(|| "null".into());
+            let mut lines = vec![
+                "import okhttp3.MediaType.Companion.toMediaType".to_string(),
+                "import okhttp3.OkHttpClient".into(),
+                "import okhttp3.Request".into(),
+                "import okhttp3.RequestBody.Companion.toRequestBody".into(),
+                String::new(),
+                "val client = OkHttpClient()".into(),
+                format!("val body = {body_expr}"),
+                format!("val request = Request.Builder().url({}).method({}, body).apply {{", kt_quote(&req.url), kt_quote(&req.method)),
+            ];
+            for (key, value) in &req.headers {
+                lines.push(format!("    addHeader({}, {})", kt_quote(key), kt_quote(value)));
+            }
+            lines.push("}.build()".into());
+            lines.push(String::new());
+            lines.push("client.newCall(request).execute().use { response ->".into());
+            lines.push("    println(response.code)".into());
+            lines.push("    println(response.body?.string())".into());
+            lines.push("}".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "swift-urlsession" => {
+            let mut lines = vec![
+                "import Foundation".to_string(), String::new(),
+                format!("let url = URL(string: {})!", swift_quote(&req.url)),
+                "var request = URLRequest(url: url)".into(),
+                format!("request.httpMethod = {}", swift_quote(&req.method)),
+            ];
+            for (key, value) in &req.headers {
+                lines.push(format!("request.setValue({}, forHTTPHeaderField: {})", swift_quote(value), swift_quote(key)));
+            }
+            if let Some(body) = &req.body {
+                lines.push(format!("request.httpBody = {}.data(using: .utf8)", swift_quote(body)));
+            }
+            lines.push(String::new());
+            lines.push("let task = URLSession.shared.dataTask(with: request) { data, response, error in".into());
+            lines.push("    if let data = data, let text = String(data: data, encoding: .utf8) {".into());
+            lines.push("        print(text)".into());
+            lines.push("    }".into());
+            lines.push("}".into());
+            lines.push("task.resume()".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
+            lines.join("\n")
+        }
+        "rust-reqwest" => {
+            let method_expr = match req.method.as_str() {
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS" => format!("reqwest::Method::{}", req.method),
+                other => format!("reqwest::Method::from_bytes(b{}.as_bytes()).unwrap()", json_quote(other)),
+            };
+            let mut lines = vec![
+                "use reqwest::header::{HeaderMap, HeaderName, HeaderValue};".to_string(),
+                String::new(),
+                "#[tokio::main]".into(),
+                "async fn main() -> Result<(), reqwest::Error> {".into(),
+                "    let client = reqwest::Client::new();".into(),
+                "    let mut headers = HeaderMap::new();".into(),
+            ];
+            for (key, value) in &req.headers {
+                lines.push(format!(
+                    "    headers.insert(HeaderName::from_bytes(b{}.as_bytes()).unwrap(), HeaderValue::from_str({}).unwrap());",
+                    json_quote(key), json_quote(value),
+                ));
+            }
+            lines.push(format!("    let mut builder = client.request({method_expr}, {}).headers(headers);", json_quote(&req.url)));
+            if let Some(body) = &req.body {
+                lines.push(format!("    builder = builder.body({}.to_string());", json_quote(body)));
+            }
+            lines.push("    let response = builder.send().await?;".into());
+            lines.push("    println!(\"{}\", response.status());".into());
+            lines.push("    println!(\"{}\", response.text().await?);".into());
+            lines.push("    Ok(())".into());
+            lines.push("}".into());
+            if let Some(note) = &req.body_note { lines.insert(0, format!("// {note}")); }
             lines.join("\n")
         }
         _ => {
@@ -1077,7 +1377,7 @@ mod tests {
     }
 
     #[test]
-    fn all_ten_languages_generate_non_empty_code() {
+    fn all_22_languages_generate_non_empty_code() {
         let d = draft();
         let variables = vars(&[("host", "api.test"), ("trace", "t1"), ("name", "Ada"), ("token", "secret")]);
         for (id, _) in CODE_LANGUAGES {
@@ -1095,6 +1395,18 @@ mod tests {
         assert!(php.starts_with("<?php"));
         let java = generate_code(&d, "java", &variables, None);
         assert!(java.contains("OkHttpClient"));
+        let rust_req = generate_code(&d, "rust-reqwest", &variables, None);
+        assert!(rust_req.contains("reqwest::Method::POST"));
+        let curl_unix = generate_code(&d, "curl-unix", &variables, None);
+        assert!(curl_unix.contains("curl --request POST\n  --url "));
+        let curl_win = generate_code(&d, "curl-windows", &variables, None);
+        assert!(curl_win.contains("\r\n  \""));
+        let custom_rust = {
+            let mut dd = d.clone();
+            dd["method"] = json!("REPORT");
+            generate_code(&dd, "rust-reqwest", &variables, None)
+        };
+        assert!(custom_rust.contains("reqwest::Method::from_bytes(b\"REPORT\".as_bytes())"));
     }
 
     #[test]
