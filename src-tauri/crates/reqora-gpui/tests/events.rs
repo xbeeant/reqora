@@ -534,9 +534,7 @@ fn folder_and_collection_badges_stay_right_aligned_on_hover(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn selected_tree_row_geometry_and_badges_do_not_shift_between_states(
-    cx: &mut TestAppContext,
-) {
+fn selected_tree_row_geometry_and_badges_do_not_shift_between_states(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let items = serde_json::json!([
         { "id": "req-active", "name": "聊天补全 Chat Completions", "method": "POST", "url": "https://example.test/v1", "folder": "Completions" },
@@ -562,10 +560,21 @@ fn selected_tree_row_geometry_and_badges_do_not_shift_between_states(
             let theme = gpui_kit::component::Theme::global(cx);
             assert_eq!(theme.colors.list_active, p.selection_bg.into());
             assert_eq!(theme.colors.list_hover, p.surface_hover.into());
-            assert_eq!(theme.colors.list_active_border.a, 0., "component list selection never draws a blue outline");
+            assert_eq!(
+                theme.colors.list_active_border.a, 0.,
+                "component list selection never draws a blue outline"
+            );
             assert_eq!(theme.colors.table_active_border.a, 0.);
-            assert_eq!(theme.colors.accent, p.hover.into(), "component menu hover uses faint hover tint");
-            assert_eq!(theme.colors.accent_foreground, p.ink.into(), "menu hover foreground never inverts to white");
+            assert_eq!(
+                theme.colors.accent,
+                p.hover.into(),
+                "component menu hover uses faint hover tint"
+            );
+            assert_eq!(
+                theme.colors.accent_foreground,
+                p.ink.into(),
+                "menu hover foreground never inverts to white"
+            );
         });
 
         let window = cx
@@ -608,7 +617,6 @@ fn selected_tree_row_geometry_and_badges_do_not_shift_between_states(
         .unwrap();
     }
 }
-
 
 struct CodeTabHarness {
     snap: WorkspaceSnapshot,
