@@ -2,7 +2,7 @@
  * HAR 1.2 导入：浏览器 DevTools / 抓包工具导出的通用格式。
  */
 import type { KeyValue, RequestDraft } from "../../types.ts";
-import { HTTP_METHODS } from "../../types.ts";
+import { normalizeHttpMethod } from "../../types.ts";
 import type { ImportResult } from "./shared.ts";
 import {
   asArray,
@@ -55,10 +55,7 @@ export function importHar(json: string): ImportResult {
       skipped += 1;
       continue;
     }
-    const methodRaw = asString(request.method).toUpperCase();
-    const method = (HTTP_METHODS as readonly string[]).includes(methodRaw)
-      ? (methodRaw as RequestDraft["method"])
-      : "GET";
+    const method = normalizeHttpMethod(request.method) ?? "GET";
     const rawUrl = asString(request.url);
     if (rawUrl === "") {
       skipped += 1;

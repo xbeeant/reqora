@@ -17,6 +17,32 @@ import {
 } from "../src/lib/transfer.ts";
 import { parseMinimalYaml } from "../src/lib/transfer/yaml.ts";
 import { normalizeImportedStrings } from "../src/lib/transfer/shared.ts";
+import { normalizeHttpMethod } from "../src/types.ts";
+
+test("自定义 HTTP 方法：合法 RFC token 通过，非法字符/控制字符被拒绝", () => {
+  assert.equal(normalizeHttpMethod("propfind"), "PROPFIND");
+  assert.equal(normalizeHttpMethod(" M-SEARCH "), "M-SEARCH");
+  assert.equal(normalizeHttpMethod("REPORT"), "REPORT");
+  for (const bad of ["", "GET\r\nX-Bad: 1", "FOO BAR", "FOO/BAR", "方法", "X".repeat(33)]) {
+    assert.equal(normalizeHttpMethod(bad), null, bad);
+  }
+
+  const postman = importPostman(JSON.stringify({
+    info: { name: "dav" },
+    item: [
+      { name: "list", request: { method: "propfind", url: "https://example.com/dav" } },
+      { name: "bad", request: { method: "BAD METHOD", url: "https://example.com/dav" } },
+    ],
+  }));
+  assert.equal(postman.collections[0].items[0].method, "PROPFIND");
+  assert.equal(postman.collections[0].items[1].method, "GET");
+  assert.ok(postman.warnings.some((w) => w.includes("BAD METHOD")));
+
+  const curl = importCurl("curl -X PROPFIND https://example.com/dav");
+  assert.equal(curl.collections[0].items[0].method, "PROPFIND");
+  assert.equal(normalizeRequest({ method: "mkcol" }).method, "MKCOL");
+  assert.equal(normalizeRequest({ method: "GET\r\nInjected: 1" }).method, "GET");
+});
 
 function snapshot(collections, environments = []) {
   return {

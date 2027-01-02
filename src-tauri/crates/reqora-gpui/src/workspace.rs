@@ -9170,6 +9170,11 @@ async fn apply_inner(
                     state.modal_fields.insert("export.family".into(), "postman".into());
                     state.modal_fields.insert("export.format".into(), "postman-v21".into());
                 }
+                if name == "custom-method" {
+                    let current = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                    state.modal_fields.insert("customMethod.value".into(), current);
+                    state.modal_fields.remove("method.error");
+                }
                 state.modal = name;
             }
         }
@@ -9254,7 +9259,27 @@ async fn apply_inner(
         }
         Intent::SetFindQuery(query) => { state.find_query = query; }
         Intent::SetMethod(method) => {
-            modify_draft(&mut state, |draft| { draft["method"] = json!(method.to_ascii_uppercase()); });
+            match reqora_core::service::http::parse_method(&method) {
+                Ok(parsed) => {
+                    state.modal_fields.remove("method.error");
+                    modify_draft(&mut state, |draft| { draft["method"] = json!(parsed.as_str()); });
+                }
+                Err(error) => { state.error = Some(error.to_string()); }
+            }
+        }
+        Intent::ApplyCustomMethod(method) => {
+            match reqora_core::service::http::parse_method(&method) {
+                Ok(parsed) => {
+                    state.modal_fields.remove("method.error");
+                    if !active_tab_frozen(&state) {
+                        modify_draft(&mut state, |draft| { draft["method"] = json!(parsed.as_str()); });
+                    }
+                    state.modal.clear();
+                }
+                Err(error) => {
+                    state.modal_fields.insert("method.error".into(), error.to_string());
+                }
+            }
         }
         Intent::SetUrl(url) => {
             modify_draft(&mut state, |draft| { draft["url"] = json!(url); });
@@ -9265,6 +9290,15 @@ async fn apply_inner(
         Intent::SetDraftField(key, value) => {
             if active_tab_frozen(&state) {
                 state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
+            } else if key == "method" {
+                match reqora_core::service::http::parse_method(&value) {
+                    Ok(parsed) => {
+                        let mut draft = state.draft.clone();
+                        draft["method"] = json!(parsed.as_str());
+                        commit_draft(&mut state, draft);
+                    }
+                    Err(error) => { state.error = Some(error.to_string()); }
+                }
             } else {
                 let mut draft = state.draft.clone();
                 set_draft_path(&mut draft, &key, value);
@@ -11153,6 +11187,23 @@ mod tests {
     use crate::state::SideView;
 
     fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
+
+    #[test]
+    fn custom_http_method_modal_validates_and_applies_token() {
+        let mut state = base();
+        state.draft = json!({ "method": "GET", "protocol": "http" });
+        state = smol::block_on(apply(1, state, Intent::OpenModal("custom-method".into())));
+        assert_eq!(state.modal_fields.get("customMethod.value").map(String::as_str), Some("GET"));
+        state = smol::block_on(apply(2, state, Intent::ApplyCustomMethod("propfind".into())));
+        assert_eq!(state.draft["method"], "PROPFIND");
+        assert!(state.modal.is_empty());
+
+        state = smol::block_on(apply(3, state, Intent::OpenModal("custom-method".into())));
+        state = smol::block_on(apply(4, state, Intent::ApplyCustomMethod("BAD METHOD".into())));
+        assert_eq!(state.draft["method"], "PROPFIND");
+        assert_eq!(state.modal, "custom-method");
+        assert!(state.modal_fields.get("method.error").is_some_and(|v| !v.is_empty()));
+    }
 
     #[test]
     fn workspace_queue_serializes_intents_with_monotonic_generation() {

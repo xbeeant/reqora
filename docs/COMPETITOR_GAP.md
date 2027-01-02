@@ -21,7 +21,7 @@
 
 | 能力项 | Postman / Apifox 免费版表现 | Reqora 现状（代码/测试/界面） | 差距等级 | 工作量 |
 | --- | --- | --- | --- | --- |
-| 标准 HTTP 方法编辑 | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，并允许自定义方法 | 支持 7 个标准方法；Rust `parse_method` 明确拒绝其他方法 | P2 | S |
+| 标准 HTTP 方法编辑 | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，并允许自定义方法 | **本轮补齐（P2 批次）**：Rust `http::parse_method` 放开 RFC 9110 token 校验（1–32 位 tchar，自动大写，拒绝控制字符/空格/分隔符），支持 PROPFIND/MKCOL/REPORT/TRACE 等；GPUI 下拉提供标准 + WebDAV 扩展方法及「自定义方法…」输入弹窗（非法 token 留在弹窗内报错）；Postman/cURL/Insomnia/HAR 导入与快照归一化保留自定义方法 | 本轮关闭 P2 | —
 | URL、Query、Header、路径参数 | 统一表格、启停、变量替换 | `RequestSpec`、`editor.rs`、`template.rs` 与 HTTP 集成测试均覆盖 | 已对齐 | — |
 | JSON/Raw/表单/文件/二进制/GraphQL Body | 全部常用 Body 类型 | `BodySpec` 七种形态；多部件文件、GQL variables 有 Rust 集成测试 | 已对齐 | — |
 | 请求级超时、重定向、TLS、Cookie、代理、HTTP 版本 | 请求与全局均可覆盖 | GPUI 请求设置页覆盖；`http.rs` 直连执行并测 HTTP/1.1/2/3 参数 | 已对齐 | — |
@@ -155,6 +155,7 @@
 - **MQTT over WebSocket（P1，第三批）**：支持 `ws(s)` 子协议建连，保留 TCP/TLS 会话行为，并有 mock broker 集成测试。
 - **NTLM/NTLMv2（P1，第三批）**：客户端协商与 401 挑战重试、GPUI 编辑、Postman/OpenAPI 映射，覆盖已知向量与本地 mock HTTP。
 - **PKCS#12 / PFX 客户端证书（P1，第三批）**：PFX 解密与 PEM 转换、mTLS 握手验证、GPUI 文件选择与口令错误提示。
+- **自定义 HTTP 方法（P2）**：RFC 9110 token 校验替代固定 7 方法白名单；GPUI 下拉含常见扩展方法与自定义输入弹窗，导入/快照归一化同步放开。
 
 ### 仍优先建议
 

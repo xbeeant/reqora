@@ -12,7 +12,7 @@ HTTP/HTTPS 是主力调试协议，提供方法、URL、Query、Header、Cookie�
 
 1. 侧栏选中请求。
 2. 详情区进入「编辑」或「调试」。
-3. URL 前选择方法；协议栏保持 `HTTP`。
+3. URL 前选择方法；协议栏保持 `HTTP`。除 7 个标准方法外，下拉还提供 PROPFIND / MKCOL / REPORT / TRACE 等扩展方法，点「自定义方法…」可输入任意合法 RFC 9110 token（1–32 位，仅字母、数字与 token 符号，空格和控制字符会被拒绝）。
 
 ## 怎么用
 

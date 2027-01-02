@@ -19,11 +19,10 @@ import type {
   BodySpec,
   Environment,
   FormPart,
-  HttpMethod,
   KeyValue,
   RequestDraft,
 } from "../../types.ts";
-import { HTTP_METHODS } from "../../types.ts";
+import { normalizeHttpMethod } from "../../types.ts";
 import { setOwn } from "../ownProperties.ts";
 import type { ImportResult } from "./shared.ts";
 import {
@@ -347,10 +346,7 @@ function insomniaRequest(
   if (contentType && !headers.some((item) => item.key.toLowerCase() === "content-type")) {
     headers.unshift(row("Content-Type", contentType));
   }
-  const methodRaw = (asString(rec.method) || "GET").toUpperCase();
-  const method: HttpMethod = (HTTP_METHODS as readonly string[]).includes(methodRaw)
-    ? (methodRaw as HttpMethod)
-    : "GET";
+  const method = normalizeHttpMethod(asString(rec.method) || "GET") ?? "GET";
   return newDraft({
     name: asString(rec.name) || asString(meta?.name) || "未命名请求",
     description: asString(rec.description) || asString(meta?.description) || "",

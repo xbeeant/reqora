@@ -29,7 +29,7 @@ import type {
   WorkspaceSnapshot,
   WorkspaceTombstone,
 } from "../types";
-import { HTTP_METHODS } from "../types.ts";
+import { normalizeHttpMethod } from "../types.ts";
 // Explicit .ts extensions: Node's native type stripping (bun run test) needs real
 // file paths; Vite/tsc bundler resolution accepts them too.
 import { DEFAULT_MERGE_CONFIG } from "./sse.ts";
@@ -93,7 +93,6 @@ export function emptyRequest(): RequestDraft {
 }
 
 const DOC_STATUSES = new Set(["开发中", "联调中", "已完成", "已废弃"]);
-const HTTP_METHOD_SET = new Set<string>(HTTP_METHODS);
 const HTTP_VERSION_SET = new Set(["auto", "http1", "http2", "http3"]);
 const ASSERTION_SOURCES = new Set<AssertionSpec["source"]>([
   "status",
@@ -219,10 +218,7 @@ export function normalizeRequest(
     id: typeof field.id === "string" && field.id !== "" ? field.id : base.id,
     name: typeof field.name === "string" ? field.name : base.name,
     url: typeof field.url === "string" ? field.url : "",
-    method:
-      typeof field.method === "string" && HTTP_METHOD_SET.has(field.method)
-        ? (field.method as RequestDraft["method"])
-        : base.method,
+    method: normalizeHttpMethod(field.method) ?? base.method,
     httpVersion:
       typeof field.httpVersion === "string" && HTTP_VERSION_SET.has(field.httpVersion)
         ? (field.httpVersion as RequestDraft["httpVersion"])

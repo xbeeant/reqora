@@ -300,11 +300,42 @@ async fn rejects_unsupported_scheme_and_method() {
     ));
 
     let mut bad_method = spec("https://example.com".into());
-    bad_method.method = "TRACE".into();
+    bad_method.method = "BAD METHOD".into();
     assert!(matches!(
         service().execute(bad_method, "rid-6").await,
         Err(AppError::InvalidInput(_))
     ));
+}
+
+#[test]
+fn custom_method_tokens_parse_and_reject_invalid_characters() {
+    for raw in ["PROPFIND", "MKCOL", "REPORT", "propfind", " TRACE ", "M-SEARCH", "FOO_BAR", "VERSION-CONTROL"] {
+        assert_eq!(parse_method(raw).unwrap().as_str(), raw.trim().to_ascii_uppercase());
+    }
+    for bad in ["", "   ", "GET / HTTP/1.1", "PROPFIND\r\nX-Injected: 1", "FOO/BAR", "方法", "FOO@BAR"] {
+        assert!(parse_method(bad).is_err(), "must reject {bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn custom_method_is_sent_on_the_wire() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 2048];
+        let n = stream.read(&mut buf).await.unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        stream.write_all(b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
+        head
+    });
+    let mut request = spec(format!("http://{addr}/dav").into());
+    request.method = "propfind".into();
+    let response = service().execute(request, "rid-propfind").await.unwrap();
+    assert_eq!(response.status, 207);
+    let wire_head = server.await.unwrap();
+    assert!(wire_head.starts_with("PROPFIND /dav HTTP/1.1\r\n"), "got: {wire_head}");
 }
 
 #[tokio::test]

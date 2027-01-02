@@ -10,6 +10,15 @@ export const HTTP_METHODS = [
 
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
+/** RFC 9110 token syntax shared with Rust `parse_method` (max 32 chars). */
+export const HTTP_METHOD_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,32}$/;
+
+export function normalizeHttpMethod(value: unknown): HttpMethod | null {
+  if (typeof value !== "string") return null;
+  const canonical = value.trim().toUpperCase();
+  return HTTP_METHOD_TOKEN_RE.test(canonical) ? canonical : null;
+}
+
 /** Request transport protocol. WS requests use ws:// or wss:// URLs. TCP uses host:port. */
 export type RequestProtocol = "http" | "ws" | "tcp" | "mqtt" | "soap";
 

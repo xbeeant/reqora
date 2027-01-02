@@ -335,6 +335,7 @@ pub enum Intent {
     CloseModal,
     SetSearchQuery(String),
     SetMethod(String),
+    ApplyCustomMethod(String),
     SetUrl(String),
     SetDraftName(String),
     SetRowField(String, String, String, String),

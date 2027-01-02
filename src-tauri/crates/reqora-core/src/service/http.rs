@@ -785,6 +785,36 @@ impl HttpService {
     }
 }
 
+/// RFC 9110 token method: standard verbs and extension tokens (PROPFIND,
+/// MKCOL, REPORT, ...). Rejects whitespace, control characters and separators
+/// so an untrusted spec can never inject a request line. Lowercase input is
+/// canonicalized to uppercase like curl / Postman.
+pub fn parse_method(raw: &str) -> Result<Method, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return Err(AppError::InvalidInput(
+            "HTTP 方法长度须为 1–32 个字符".into(),
+        ));
+    }
+    let canonical = trimmed.to_ascii_uppercase();
+    if !canonical.bytes().all(is_tchar) {
+        return Err(AppError::InvalidInput(format!(
+            "HTTP 方法含非法字符（仅允许 RFC token 字符）: {canonical}"
+        )));
+    }
+    Method::from_bytes(canonical.as_bytes())
+        .map_err(|_| AppError::InvalidInput(format!("HTTP 方法不合法: {canonical}")))
+}
+
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.'
+                | b'^' | b'_' | b'`' | b'|' | b'~'
+        )
+}
+
 fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
     // Untrusted metadata crosses the IPC boundary too — bound it as well.
     if spec.id.len() > 128 || spec.name.len() > 200 {
@@ -796,20 +826,7 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
         )));
     }
 
-    let method = match spec.method.trim().to_ascii_uppercase().as_str() {
-        "GET" => Method::GET,
-        "POST" => Method::POST,
-        "PUT" => Method::PUT,
-        "PATCH" => Method::PATCH,
-        "DELETE" => Method::DELETE,
-        "HEAD" => Method::HEAD,
-        "OPTIONS" => Method::OPTIONS,
-        other => {
-            return Err(AppError::InvalidInput(format!(
-                "不支持的 HTTP 方法: {other}"
-            )));
-        }
-    };
+    let method = parse_method(&spec.method)?;
 
     let mut missing = BTreeSet::new();
     let resolved_url = sub(&spec.url, &spec.variables, &mut missing);

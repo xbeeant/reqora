@@ -8,7 +8,7 @@ import type {
   HttpMethod,
   KeyValue,
 } from "../../types.ts";
-import { HTTP_METHODS } from "../../types.ts";
+import { normalizeHttpMethod } from "../../types.ts";
 import type { ImportResult } from "./shared.ts";
 import {
   baseDoc,
@@ -145,11 +145,11 @@ export function importCurl(command: string): ImportResult {
   if (jsonFlag && !headers.some((h) => h.key.toLowerCase() === "content-type")) {
     headers.push(row("Content-Type", "application/json"));
   }
-  if (!(HTTP_METHODS as readonly string[]).includes(method.trim().toUpperCase())) {
+  if (normalizeHttpMethod(method) === null) {
     warnings.push(`不支持的 HTTP 方法 “${method}”，已按 GET 导入`);
     method = "GET";
   }
-  const resolvedMethod = method.trim().toUpperCase() as HttpMethod;
+  const resolvedMethod = (normalizeHttpMethod(method) ?? "GET") as HttpMethod;
 
   // URL 上的 query 拆出来
   let urlPath = url;
