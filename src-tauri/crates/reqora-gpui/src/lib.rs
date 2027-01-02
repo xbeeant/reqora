@@ -15,6 +15,7 @@ pub mod ui;
 pub mod theme;
 pub mod workspace;
 pub mod transfer;
+pub mod backup;
 pub mod zip_package;
 pub mod engine;
 pub mod git_native;

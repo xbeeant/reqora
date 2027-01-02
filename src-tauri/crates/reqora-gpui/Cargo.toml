@@ -25,6 +25,7 @@ tauri = { version = "2", features = [] }
 libc = "0.2"
 flate2 = "1"
 crc32fast = "1"
+rusqlite = { workspace = true, features = ["backup"] }
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3"

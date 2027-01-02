@@ -125,7 +125,7 @@ node --test test/dualImplementation.test.mjs
 
 ## 🧭 桌面 · CLI · MCP
 
-**桌面端（GPUI）** —— 原生 GUI：请求编辑、集合与环境、ZIP / 多 workspace 打包导入导出、用例 / 场景 / 套件、本地 HTML 文档导出、Git 同步与设置中心。数据落在应用数据目录，每项目一个 `workspace.db`。
+**桌面端（GPUI）** —— 原生 GUI：请求编辑、集合与环境、ZIP / 多 workspace 打包导入导出、一键整库加密备份与按份数轮转、用例 / 场景 / 套件、本地 HTML 文档导出、Git 同步与设置中心。数据落在应用数据目录，每项目一个 `workspace.db`。
 
 **命令行（CLI）** —— 把回归搬进终端与 CI：
 

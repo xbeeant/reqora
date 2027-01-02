@@ -6772,6 +6772,18 @@ fn reload_after_data_root(state: &mut WorkspaceSnapshot) -> Result<(), String> {
     Ok(())
 }
 
+fn refresh_backup_list(state: &mut WorkspaceSnapshot) {
+    let list = crate::engine::store_dir().ok()
+        .and_then(|d| crate::backup::list_backups(&d.join("backups")).ok())
+        .unwrap_or_default();
+    let rows: Vec<Value> = list.into_iter().map(|r| json!({
+        "name": r.name,
+        "sizeKb": (r.size / 1024).max(1),
+        "path": r.path.to_string_lossy(),
+    })).collect();
+    state.modal_fields.insert("backup.list".into(), Value::Array(rows).to_string());
+}
+
 async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let lang = crate::i18n::Lang::from_code(&state.lang);
@@ -6856,6 +6868,91 @@ async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 state.settings_tab = "projects".into();
                 state.modal_fields.remove("project.newName");
                 init_settings_draft(state);
+            }
+        }
+        "backup-create" => {
+            let password = state.modal_fields.get("backup.password").cloned().unwrap_or_default();
+            let retention = state.modal_fields.get("backup.retention").and_then(|r| r.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(crate::backup::DEFAULT_RETENTION);
+            let result = crate::engine::store_dir().and_then(|dir| {
+                let backup_dir = dir.join("backups");
+                crate::backup::create_encrypted_backup(&dir.join("workspace.db"), &backup_dir, &password, retention).map_err(|e| e)
+            });
+            match result {
+                Ok((rec, bytes, rotated)) => {
+                    refresh_backup_list(state);
+                    state.modal_fields.remove("backup.password");
+                    let msg = format!("已加密备份 {}（{} KB），按保留数 {} 轮转清理 {} 份旧备份", rec.name, bytes / 1024, retention, rotated);
+                    state.modal_fields.insert("settings.rootNotice".into(), msg.clone());
+                    state.modal_fields.remove("settings.rootError");
+                    toast(state, "ok", msg);
+                }
+                Err(error) => {
+                    state.modal_fields.insert("settings.rootError".into(), error.clone());
+                    state.modal_fields.remove("settings.rootNotice");
+                    state.error = Some(error);
+                }
+            }
+        }
+        "backup-refresh" => {
+            refresh_backup_list(state);
+            state.modal_fields.remove("settings.rootError");
+        }
+        "backup-restore" => {
+            let password = state.modal_fields.get("backup.password").cloned().unwrap_or_default();
+            let picked = if let Some(p) = payload.get("path").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) {
+                std::path::PathBuf::from(p)
+            } else {
+                let mut dialog = rfd::AsyncFileDialog::new().add_filter("Reqora 加密备份 (.rkb)", &["rkb"]);
+                if let Ok(dir) = crate::engine::store_dir() {
+                    dialog = dialog.set_directory(dir.join("backups"));
+                }
+                let Some(handle) = dialog.pick_file().await else { return };
+                handle.path().to_path_buf()
+            };
+            let cur_dir = match crate::engine::store_dir() {
+                Ok(d) => d,
+                Err(error) => {
+                    state.modal_fields.insert("settings.rootError".into(), error);
+                    return;
+                }
+            };
+            let stage_dir = cur_dir.parent().unwrap_or(&cur_dir).join(format!(".reqora-restore-{}", now_ms()));
+            match crate::backup::verify_and_stage_backup(&picked, &password, &stage_dir) {
+                Ok(staged_db) => {
+                    // Keep a safety copy of current DB in memory/backup before replacing.
+                    let safety = crate::engine::backup_workspace("before-restore");
+                    match std::fs::copy(&staged_db, cur_dir.join("workspace.db")) {
+                        Ok(_) => {
+                            let _ = std::fs::remove_file(cur_dir.join("workspace.db-wal"));
+                            let _ = std::fs::remove_file(cur_dir.join("workspace.db-shm"));
+                            let _ = std::fs::remove_dir_all(&stage_dir);
+                            if let Err(error) = crate::engine::switch_store_dir(cur_dir.clone()) {
+                                state.modal_fields.insert("settings.rootError".into(), format!("恢复后重开数据库失败：{error}"));
+                            } else if let Err(error) = reload_after_data_root(state) {
+                                state.modal_fields.insert("settings.rootError".into(), format!("恢复后重新加载工作区失败：{error}"));
+                            } else {
+                                state.modal = "settings".into();
+                                state.settings_tab = "projects".into();
+                                state.modal_fields.remove("backup.password");
+                                refresh_backup_list(state);
+                                let msg = format!("已从加密备份恢复 {}（SQLite 完整性校验通过）", picked.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+                                state.modal_fields.insert("settings.rootNotice".into(), msg.clone());
+                                state.modal_fields.remove("settings.rootError");
+                                toast(state, "ok", msg);
+                            }
+                        }
+                        Err(error) => {
+                            let _ = std::fs::remove_dir_all(&stage_dir);
+                            state.modal_fields.insert("settings.rootError".into(), format!("写入恢复数据库失败（安全备份：{safety:?}）：{error}"));
+                        }
+                    }
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    state.modal_fields.insert("settings.rootError".into(), error.clone());
+                    state.modal_fields.remove("settings.rootNotice");
+                    state.error = Some(error);
+                }
             }
         }
         "pick-data-root" => {
@@ -14548,6 +14645,42 @@ mod modal_p0_remediation_tests {
         assert_eq!(headers[0]["key"], "X-Tenant");
         assert_eq!(headers[0]["value"], "remote");
         assert_eq!(headers[0]["id"], "h1");
+    }
+
+    #[test]
+    fn encrypted_backup_restore_verification_roundtrip_and_rejects_bad_password() {
+        let dir = std::env::temp_dir().join(format!("reqora-gpui-bak-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("workspace.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT); INSERT INTO meta VALUES ('name', 'proj-original');").unwrap();
+        }
+        let bak_dir = dir.join("backups");
+        for i in 0..4 {
+            {
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                conn.execute("UPDATE meta SET v = ?1 WHERE k='name'", rusqlite::params![format!("proj-{i}")]).unwrap();
+            }
+            crate::backup::create_encrypted_backup(&db_path, &bak_dir, "strong-backup-pw", 2).unwrap();
+        }
+        let list = crate::backup::list_backups(&bak_dir).unwrap();
+        assert_eq!(list.len(), 2);
+
+        // Simulate subsequent edits after the latest backup.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("UPDATE meta SET v='after-backup' WHERE k='name'", []).unwrap();
+        }
+        let stage = dir.join("stage");
+        assert!(crate::backup::verify_and_stage_backup(&list[0].path, "wrong-pw", &stage).is_err());
+        crate::backup::verify_and_stage_backup(&list[0].path, "strong-backup-pw", &stage).unwrap();
+        std::fs::copy(stage.join("workspace.db"), &db_path).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let v: String = conn.query_row("SELECT v FROM meta WHERE k='name'", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, "proj-3");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

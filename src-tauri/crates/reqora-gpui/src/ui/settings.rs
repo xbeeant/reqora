@@ -1499,12 +1499,39 @@ fn projects_tab(cx: &Cx<'_>) -> Div {
     );
     let title = t("shell.section.projectList").replace("{count}", &projects.len().to_string());
     let project_list = section(p, title, &t("shell.section.projectListDesc"), list);
+    let retention_value = cx.snap.modal_fields.get("backup.retention").cloned().unwrap_or_else(|| "10".into());
+    let mut backup_card = div().flex().flex_col().gap(px(8.))
+        .child(div().flex().flex_wrap().items_center().gap(px(8.)).py(px(8.))
+            .child(div().w(px(210.)).child(modal_input(cx, "backup.password", "备份/恢复密码（至少 6 位）", false)))
+            .child(div().w(px(100.)).child(modal_input(cx, "backup.retention", "保留份数", true)))
+            .child(mini_primary(cx, "立即加密备份", IconName::Shield, true, || {
+                Intent::SettingsOp(json!({ "op": "backup-create" }))
+            }))
+            .child(mini_button(cx, "恢复备份…", IconName::RotateCcw, true, || {
+                Intent::SettingsOp(json!({ "op": "backup-restore" }))
+            }))
+            .child(mini_button(cx, "刷新列表", IconName::RefreshCw, true, || {
+                Intent::SettingsOp(json!({ "op": "backup-refresh" }))
+            })));
+    let _ = retention_value;
+    backup_card = backup_card.child(raw_text("备份以 PBKDF2-SHA256 + AES-256-GCM 加密当前项目整库 SQLite 数据，默认保留最近 10 份。恢复前会校验密码、GCM 认证标签和 SQLite integrity_check；恢复后请重启确认跨重启加载。".to_string(), 10.5, p.ink_faint, FontWeight::NORMAL));
+    if let Some(raw) = cx.snap.modal_fields.get("backup.list")
+        && let Ok(rows) = serde_json::from_str::<Vec<Value>>(raw)
+    {
+        for row in rows.iter().take(10) {
+            let name = row.get("name").and_then(Value::as_str).unwrap_or("");
+            let size_kb = row.get("sizeKb").and_then(Value::as_u64).unwrap_or(0);
+            backup_card = backup_card.child(raw_text(format!("• {name}（{size_kb} KB）"), 10., p.ink_soft, FontWeight::NORMAL));
+        }
+    }
+    let backup_section = section(p, "整库加密备份与轮转".to_string(), "一键加密备份当前项目全部数据并按保留数自动清理旧备份。", backup_card);
     div()
         .flex()
         .flex_col()
         .gap(px(14.))
         .child(data_root_section)
         .child(project_list)
+        .child(backup_section)
 }
 
 fn runtime_tab(cx: &Cx<'_>) -> Div {
