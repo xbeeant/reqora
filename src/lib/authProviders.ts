@@ -21,6 +21,7 @@ export type AuthType =
   | "bearer"
   | "basic"
   | "digest"
+  | "ntlm"
   | "apiKey"
   | "oauth2"
   | "awsSigV4"
@@ -229,7 +230,7 @@ export async function sha256Hex(data: string | Uint8Array): Promise<string> {
 /* -------------------------------------------------------------------------- */
 
 const AUTH_TYPES: AuthType[] = [
-  "none", "inherit", "bearer", "basic", "digest", "apiKey", "oauth2", "awsSigV4", "mtls",
+  "none", "inherit", "bearer", "basic", "digest", "ntlm", "apiKey", "oauth2", "awsSigV4", "mtls",
 ];
 
 /** 返回该类型的完整默认对象（含所有必填字段）。 */
@@ -243,6 +244,8 @@ export function defaultAuth(type: AuthType): any {
       return { type: "basic", username: "", password: "" };
     case "digest":
       return { type: "digest", username: "", password: "" };
+    case "ntlm":
+      return { type: "ntlm", username: "", password: "", domain: "", workstation: "" };
     case "apiKey":
       return { type: "apiKey", key: "", value: "", location: "header" };
     case "oauth2":
@@ -426,6 +429,7 @@ export function authLabel(auth: any): string {
     case "bearer": return "Bearer Token";
     case "basic": return "Basic 认证";
     case "digest": return "Digest 认证";
+    case "ntlm": return "NTLM 认证";
     case "apiKey": return "API Key";
     case "oauth2": return "OAuth 2.0";
     case "awsSigV4": return "AWS SigV4";
@@ -447,6 +451,8 @@ export function authSummary(auth: any): string {
       return `Basic 认证（用户名：${auth.username || "未设置"}）`;
     case "digest":
       return `Digest 认证（用户名：${auth.username || "未设置"}）`;
+    case "ntlm":
+      return `NTLM 认证（用户名：${auth.username || "未设置"}）`;
     case "apiKey": {
       const loc = String(auth.location ?? auth.in ?? auth.addTo ?? "header").toLowerCase();
       return `API Key 认证（${loc === "query" ? "查询参数" : "请求头"} ${auth.key ?? auth.name ?? ""}）`;

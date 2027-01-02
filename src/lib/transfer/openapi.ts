@@ -491,6 +491,7 @@ function securityToAuth(
         if (s === "basic") return { type: "basic", username: "", password: "" };
         if (s === "bearer") return { type: "bearer", token: "" };
         if (s === "digest") return { type: "digest", username: "", password: "" };
+        if (s === "ntlm") return { type: "ntlm", username: "", password: "" };
         warnings.add(`路径 ${path} 的 HTTP 安全方案 “${s}” 不受支持，已忽略`);
       } else if (type === "apiKey") {
         const loc = asString(scheme.in);
@@ -553,6 +554,10 @@ function authToSecurity(
   if (auth.type === "digest") {
     if (!securitySchemes.digestAuth) securitySchemes.digestAuth = { type: "http", scheme: "digest" };
     return [{ digestAuth: [] }];
+  }
+  if (auth.type === "ntlm") {
+    if (!securitySchemes.ntlmAuth) securitySchemes.ntlmAuth = { type: "http", scheme: "ntlm" };
+    return [{ ntlmAuth: [] }];
   }
   if (auth.type === "apiKey") {
     const id = `apiKey_${(auth.key || "key").replace(/[^A-Za-z0-9_.-]/g, "_")}`;

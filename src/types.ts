@@ -133,6 +133,14 @@ export interface DigestAuth {
   password: string;
 }
 
+export interface NtlmAuth {
+  type: "ntlm";
+  username: string;
+  password: string;
+  domain?: string;
+  workstation?: string;
+}
+
 export type HttpVersion = "auto" | "http1" | "http2" | "http3";
 
 export type AuthSpec =
@@ -140,6 +148,7 @@ export type AuthSpec =
   | AwsSigV4Auth
   | MtlsAuth
   | DigestAuth
+  | NtlmAuth
   | { type: "none" }
   /**
    * Frontend-only marker: use `Collection.auth` for this request. It MUST be

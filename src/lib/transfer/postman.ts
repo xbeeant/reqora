@@ -430,6 +430,14 @@ function parsePostmanAuth(auth: Record<string, unknown> | null, warnings?: strin
     return { type: "basic", username: pick(auth.basic, "username"), password: pick(auth.basic, "password") };
   if (type === "digest")
     return { type: "digest", username: pick(auth.digest, "username"), password: pick(auth.digest, "password") };
+  if (type === "ntlm")
+    return {
+      type: "ntlm",
+      username: pick(auth.ntlm, "username"),
+      password: pick(auth.ntlm, "password"),
+      domain: pick(auth.ntlm, "domain") || undefined,
+      workstation: pick(auth.ntlm, "workstation") || undefined,
+    };
   if (type === "apikey") {
     const loc = pick(auth.apikey, "in");
     return {

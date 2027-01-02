@@ -128,6 +128,17 @@ pub enum AuthSpec {
         #[serde(default)]
         password: String,
     },
+    #[serde(rename = "ntlm")]
+    Ntlm {
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+        #[serde(default)]
+        domain: Option<String>,
+        #[serde(default)]
+        workstation: Option<String>,
+    },
     ApiKey {
         #[serde(default)]
         key: String,
@@ -144,52 +155,87 @@ pub enum AuthSpec {
     /// partial edits keep deserialising.
     #[serde(rename = "oauth2")]
     OAuth2 {
-        #[serde(default)] grant: String,
-        #[serde(default, rename = "authUrl")] auth_url: Option<String>,
-        #[serde(default, rename = "tokenUrl")] token_url: Option<String>,
-        #[serde(default, rename = "clientId")] client_id: Option<String>,
-        #[serde(default, rename = "clientSecret")] client_secret: Option<String>,
-        #[serde(default)] scope: Option<String>,
-        #[serde(default)] audience: Option<String>,
-        #[serde(default, rename = "redirectUri")] redirect_uri: Option<String>,
-        #[serde(default)] state: Option<String>,
-        #[serde(default)] username: Option<String>,
-        #[serde(default)] password: Option<String>,
-        #[serde(default)] pkce: bool,
-        #[serde(default, rename = "codeVerifier")] code_verifier: Option<String>,
-        #[serde(default)] code: Option<String>,
-        #[serde(default, rename = "accessToken")] access_token: Option<String>,
-        #[serde(default, rename = "refreshToken")] refresh_token: Option<String>,
-        #[serde(default, rename = "tokenType")] token_type: Option<String>,
-        #[serde(default, rename = "expiresAt")] expires_at: Option<i64>,
-        #[serde(default, rename = "tokenPrefix")] token_prefix: Option<String>,
-        #[serde(default, rename = "clientAuth")] client_auth: Option<String>,
+        #[serde(default)]
+        grant: String,
+        #[serde(default, rename = "authUrl")]
+        auth_url: Option<String>,
+        #[serde(default, rename = "tokenUrl")]
+        token_url: Option<String>,
+        #[serde(default, rename = "clientId")]
+        client_id: Option<String>,
+        #[serde(default, rename = "clientSecret")]
+        client_secret: Option<String>,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        audience: Option<String>,
+        #[serde(default, rename = "redirectUri")]
+        redirect_uri: Option<String>,
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        username: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        pkce: bool,
+        #[serde(default, rename = "codeVerifier")]
+        code_verifier: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default, rename = "accessToken")]
+        access_token: Option<String>,
+        #[serde(default, rename = "refreshToken")]
+        refresh_token: Option<String>,
+        #[serde(default, rename = "tokenType")]
+        token_type: Option<String>,
+        #[serde(default, rename = "expiresAt")]
+        expires_at: Option<i64>,
+        #[serde(default, rename = "tokenPrefix")]
+        token_prefix: Option<String>,
+        #[serde(default, rename = "clientAuth")]
+        client_auth: Option<String>,
     },
     /// AWS Signature Version 4. The signature is computed over the final
     /// method / URI / query / header set / body hash right before sending.
     #[serde(rename = "awsSigV4")]
     AwsSigV4 {
-        #[serde(default, rename = "accessKeyId")] access_key_id: String,
-        #[serde(default, rename = "secretAccessKey")] secret_access_key: String,
-        #[serde(default, rename = "sessionToken")] session_token: Option<String>,
-        #[serde(default)] region: String,
-        #[serde(default)] service: String,
-        #[serde(default, rename = "signQuery")] sign_query: bool,
-        #[serde(default, rename = "expiresIn")] expires_in: Option<u64>,
-        #[serde(default, rename = "unsignedPayload")] unsigned_payload: bool,
+        #[serde(default, rename = "accessKeyId")]
+        access_key_id: String,
+        #[serde(default, rename = "secretAccessKey")]
+        secret_access_key: String,
+        #[serde(default, rename = "sessionToken")]
+        session_token: Option<String>,
+        #[serde(default)]
+        region: String,
+        #[serde(default)]
+        service: String,
+        #[serde(default, rename = "signQuery")]
+        sign_query: bool,
+        #[serde(default, rename = "expiresIn")]
+        expires_in: Option<u64>,
+        #[serde(default, rename = "unsignedPayload")]
+        unsigned_payload: bool,
     },
     /// Mutual TLS: client certificate + private key (PEM) and optional custom
     /// CA. PKCS#12 blobs are accepted at the wire boundary and rejected with a
     /// clear conversion hint until a pure-Rust PKCS#12 decoder is available.
     #[serde(rename = "mtls")]
     Mtls {
-        #[serde(default, rename = "certPem")] cert_pem: Option<String>,
-        #[serde(default, rename = "keyPem")] key_pem: Option<String>,
-        #[serde(default, rename = "caPem")] ca_pem: Option<String>,
-        #[serde(default, rename = "p12Base64")] p12_base64: Option<String>,
-        #[serde(default)] passphrase: Option<String>,
-        #[serde(default, rename = "minTlsVersion")] min_tls_version: Option<String>,
-        #[serde(default, rename = "serverName")] server_name: Option<String>,
+        #[serde(default, rename = "certPem")]
+        cert_pem: Option<String>,
+        #[serde(default, rename = "keyPem")]
+        key_pem: Option<String>,
+        #[serde(default, rename = "caPem")]
+        ca_pem: Option<String>,
+        #[serde(default, rename = "p12Base64")]
+        p12_base64: Option<String>,
+        #[serde(default)]
+        passphrase: Option<String>,
+        #[serde(default, rename = "minTlsVersion")]
+        min_tls_version: Option<String>,
+        #[serde(default, rename = "serverName")]
+        server_name: Option<String>,
     },
 }
 
@@ -348,7 +394,10 @@ mod tests {
         assert_eq!(spec.headers[0].key, "X-Test");
         assert!(matches!(spec.body, BodySpec::Json { .. }));
         assert!(matches!(spec.auth, AuthSpec::Bearer { .. }));
-        assert_eq!(spec.variables.get("baseUrl").unwrap(), "https://example.com");
+        assert_eq!(
+            spec.variables.get("baseUrl").unwrap(),
+            "https://example.com"
+        );
         assert_eq!(spec.timeout_secs, Some(12));
         assert_eq!(spec.verify_tls, Some(false));
     }
@@ -366,12 +415,14 @@ mod tests {
     /// the container-level `rename_all` only renames variants (serde#1615).
     #[test]
     fn raw_and_binary_variant_fields_use_camel_case_on_the_wire() {
-        let raw: BodySpec = serde_json::from_str(
-            r#"{"type":"raw","content":"<x/>","contentType":"text/xml"}"#,
-        )
-        .unwrap();
+        let raw: BodySpec =
+            serde_json::from_str(r#"{"type":"raw","content":"<x/>","contentType":"text/xml"}"#)
+                .unwrap();
         match &raw {
-            BodySpec::Raw { content, content_type } => {
+            BodySpec::Raw {
+                content,
+                content_type,
+            } => {
                 assert_eq!(content, "<x/>");
                 assert_eq!(content_type, "text/xml");
             }
@@ -383,7 +434,11 @@ mod tests {
         )
         .unwrap();
         match &binary {
-            BodySpec::Binary { file_name, content_type, .. } => {
+            BodySpec::Binary {
+                file_name,
+                content_type,
+                ..
+            } => {
                 assert_eq!(file_name, "a.bin");
                 assert_eq!(content_type, "application/octet-stream");
             }
@@ -397,7 +452,11 @@ mod tests {
         )
         .unwrap();
         match &snake_case_keys {
-            BodySpec::Binary { file_name, content_type, .. } => {
+            BodySpec::Binary {
+                file_name,
+                content_type,
+                ..
+            } => {
                 assert_eq!(file_name, "");
                 assert_eq!(content_type, "");
             }
