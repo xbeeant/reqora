@@ -380,15 +380,15 @@ mod tests {
                 && web_en_by_zh.get(zh.as_str()).is_some_and(|values| values.len() == 1))
             .collect();
         assert!(redundant.is_empty(), "GPUI overrides duplicate unambiguous Web pairs: {redundant:?}");
-        assert_eq!(web.zh.len(), 2297);
+        assert_eq!(web.zh.len(), 2303);
         assert_eq!(web.zh.len(), web.en.len());
     }
 
     #[test]
     fn web_dictionary_is_complete_and_keyed_lookup_follows_use_t() {
         let (zh, en) = key_count();
-        assert_eq!(zh, 2300, "all Web namespace keys plus GPUI-only keys are bundled");
-        assert_eq!(en, 2300);
+        assert_eq!(zh, 2306, "all Web namespace keys plus GPUI-only keys are bundled");
+        assert_eq!(en, 2306);
         assert!(has_key("core.lang.title"));
         assert!(has_key("request.editor.send"));
         assert_eq!(t_for(Lang::Zh, "core.lang.title"), "切换界面语言");

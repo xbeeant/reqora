@@ -300,11 +300,42 @@ async fn rejects_unsupported_scheme_and_method() {
     ));
 
     let mut bad_method = spec("https://example.com".into());
-    bad_method.method = "TRACE".into();
+    bad_method.method = "BAD METHOD".into();
     assert!(matches!(
         service().execute(bad_method, "rid-6").await,
         Err(AppError::InvalidInput(_))
     ));
+}
+
+#[test]
+fn custom_method_tokens_parse_and_reject_invalid_characters() {
+    for raw in ["PROPFIND", "MKCOL", "REPORT", "propfind", " TRACE ", "M-SEARCH", "FOO_BAR", "VERSION-CONTROL"] {
+        assert_eq!(parse_method(raw).unwrap().as_str(), raw.trim().to_ascii_uppercase());
+    }
+    for bad in ["", "   ", "GET / HTTP/1.1", "PROPFIND\r\nX-Injected: 1", "FOO/BAR", "方法", "FOO@BAR"] {
+        assert!(parse_method(bad).is_err(), "must reject {bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn custom_method_is_sent_on_the_wire() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 2048];
+        let n = stream.read(&mut buf).await.unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+        stream.write_all(b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
+        head
+    });
+    let mut request = spec(format!("http://{addr}/dav"));
+    request.method = "propfind".into();
+    let response = service().execute(request, "rid-propfind").await.unwrap();
+    assert_eq!(response.status, 207);
+    let wire_head = server.await.unwrap();
+    assert!(wire_head.starts_with("PROPFIND /dav HTTP/1.1\r\n"), "got: {wire_head}");
 }
 
 #[tokio::test]
@@ -747,4 +778,136 @@ async fn redirect_cookies_are_replayed_within_the_same_chain() {
         seen[1].contains("sid=redirected"),
         "redirect lost Set-Cookie: {seen:?}"
     );
+}
+
+#[test]
+fn proxy_url_accepts_socks5_and_socks5h_and_rejects_bad_schemes() {
+    for url in [
+        "socks5://127.0.0.1:1080",
+        "socks5h://127.0.0.1:1080",
+        "socks5://user:pass@localhost:1080",
+        "http://127.0.0.1:7890",
+        "https://proxy.example:8443",
+    ] {
+        assert!(parse_proxy_url(url).is_ok(), "expected valid proxy {url}");
+    }
+    for bad in ["", "ftp://127.0.0.1:21", "socks5://", "not-a-url", "http://"] {
+        assert!(parse_proxy_url(bad).is_err(), "expected invalid proxy {bad}");
+    }
+}
+
+async fn spawn_socks5_proxy() -> (String, tokio::sync::oneshot::Receiver<String>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut greet = [0u8; 2];
+        sock.read_exact(&mut greet).await.unwrap();
+        let nmethods = greet[1] as usize;
+        let mut methods = vec![0u8; nmethods];
+        sock.read_exact(&mut methods).await.unwrap();
+        sock.write_all(&[0x05, 0x00]).await.unwrap();
+
+        let mut head = [0u8; 4];
+        sock.read_exact(&mut head).await.unwrap();
+        assert_eq!(head[0], 0x05);
+        assert_eq!(head[1], 0x01);
+        let host = match head[3] {
+            0x01 => {
+                let mut ip = [0u8; 4];
+                sock.read_exact(&mut ip).await.unwrap();
+                std::net::Ipv4Addr::from(ip).to_string()
+            }
+            0x03 => {
+                let mut len = [0u8; 1];
+                sock.read_exact(&mut len).await.unwrap();
+                let mut domain = vec![0u8; len[0] as usize];
+                sock.read_exact(&mut domain).await.unwrap();
+                String::from_utf8(domain).unwrap()
+            }
+            other => panic!("unexpected atyp {other}"),
+        };
+        let mut port = [0u8; 2];
+        sock.read_exact(&mut port).await.unwrap();
+        let target_port = u16::from_be_bytes(port);
+        let _ = tx.send(format!("{host}:{target_port}"));
+        let target_addr: std::net::SocketAddr = format!("127.0.0.1:{target_port}").parse().unwrap();
+        let upstream = tokio::net::TcpStream::connect(target_addr).await.unwrap();
+        sock.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 80]).await.unwrap();
+        let (mut s1, mut s2) = tokio::io::split(sock);
+        let (mut u1, mut u2) = tokio::io::split(upstream);
+        let _ = tokio::join!(
+            tokio::io::copy(&mut s1, &mut u2),
+            tokio::io::copy(&mut u1, &mut s2),
+        );
+    });
+    (format!("socks5h://{addr}"), rx)
+}
+
+#[tokio::test]
+async fn socks5h_proxy_tunnels_http_connect_and_resolves_domain_remotely() {
+    let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_port = http_listener.local_addr().unwrap().port();
+    let http_server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = http_listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 2048];
+        let _ = stream.read(&mut buf).await.unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong").await.unwrap();
+    });
+    let (proxy_url, rx) = spawn_socks5_proxy().await;
+    let mut request = spec(format!("http://internal-only.test:{http_port}/via-socks"));
+    request.proxy_url = Some(proxy_url);
+    request.verify_tls = Some(true);
+    let response = service().execute(request, "rid-socks5h").await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "pong");
+    assert_eq!(rx.await.unwrap(), format!("internal-only.test:{http_port}"));
+    http_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn unreachable_socks5_proxy_returns_clear_socks_error() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let mut request = spec("http://example.test/via-socks".into());
+    request.url = "http://example.test/via-socks".into();
+    request.proxy_url = Some(format!("socks5h://127.0.0.1:{port}"));
+    request.timeout_secs = Some(2);
+    let err = service().execute(request, "rid-socks-err").await.unwrap_err();
+    assert!(err.to_string().contains("SOCKS"), "unexpected error: {err}");
+}
+
+#[tokio::test]
+async fn socks5_scheme_connects_via_socks_handshake_when_not_loopback() {
+    // Loopback targets intentionally bypass proxies; use a non-loopback local IP.
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    probe.connect("8.8.8.8:80").unwrap();
+    let local_ip = probe.local_addr().unwrap().ip();
+    if local_ip.is_loopback() || local_ip.is_unspecified() {
+        return;
+    }
+    let http_listener = tokio::net::TcpListener::bind(("0.0.0.0", 0)).await.unwrap();
+    let http_port = http_listener.local_addr().unwrap().port();
+    let http_server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let accept = tokio::time::timeout(Duration::from_secs(5), http_listener.accept()).await;
+        let Ok(Ok((mut stream, _))) = accept else { return };
+        let mut buf = vec![0u8; 2048];
+        let _ = stream.read(&mut buf).await.unwrap();
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
+    });
+    let (proxy_url, rx) = spawn_socks5_proxy().await;
+    let proxy_url = proxy_url.replacen("socks5h://", "socks5://", 1);
+    let mut request = spec(format!("http://{local_ip}:{http_port}/socks5"));
+    request.proxy_url = Some(proxy_url);
+    request.timeout_secs = Some(5);
+    let response = service().execute(request, "rid-socks5").await.unwrap();
+    assert_eq!(response.status, 200);
+    let seen = tokio::time::timeout(Duration::from_secs(5), rx).await.unwrap().unwrap();
+    assert_eq!(seen, format!("{local_ip}:{http_port}"));
+    http_server.await.unwrap();
 }

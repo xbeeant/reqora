@@ -1,6 +1,6 @@
 # Reqora 依赖审计报告
 
-- 生成时间：2027-01-02T12:48:37.603Z
+- 生成时间：2027-01-02T14:50:42.342Z
 - 运行模式：--ci
 - 项目版本：0.0.4
 - SBOM 文件：`sbom/reqora-0.0.4.cdx.json`（CycloneDX 1.6）
@@ -40,19 +40,19 @@
 
 | 工具 | 版本 | 状态 | 退出码 / HTTP 状态 | 耗时(ms) | advisory 数 | CRITICAL | HIGH | MODERATE | LOW | UNKNOWN | 命令 |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| npm audit | 10.9.3 | ok | 0 | 33955 | 0 | 0 | 0 | 0 | 0 | 0 | `npm install --package-lock-only --ignore-scripts --no-audit --registry=https://registry.npmjs.org ; npm audit --json --registry=https://registry.npmjs.org（均在临时目录 reqora-supply-chain-9Gt7gI）` |
-| bun audit | 1.3.6 | unavailable | 1 | 170 | 0 | 0 | 0 | 0 | 0 | 0 | `bun audit --json --omit=dev` |
-| OSV | api.osv.dev/v1 (querybatch + vulns) | ok | HTTP 200 | 36100 | 26 | 0 | 0 | 13 | 0 | 13 | `POST https://api.osv.dev/v1/querybatch ; GET https://api.osv.dev/v1/vulns/*` |
+| npm audit | 10.9.3 | ok | 0 | 38637 | 0 | 0 | 0 | 0 | 0 | 0 | `npm install --package-lock-only --ignore-scripts --no-audit --registry=https://registry.npmjs.org ; npm audit --json --registry=https://registry.npmjs.org（均在临时目录 reqora-supply-chain-eMArh0）` |
+| bun audit | 1.3.6 | unavailable | 1 | 161 | 0 | 0 | 0 | 0 | 0 | 0 | `bun audit --json --omit=dev` |
+| OSV | api.osv.dev/v1 (querybatch + vulns) | ok | HTTP 200 | 30338 | 26 | 0 | 0 | 13 | 0 | 13 | `POST https://api.osv.dev/v1/querybatch ; GET https://api.osv.dev/v1/vulns/*` |
 | cargo audit | 未安装 | skipped | — | 0 | 0 | 0 | 0 | 0 | 0 | 0 | `cargo audit --json（未执行：未安装）` |
 
 状态含义：`ok` = 成功执行并取得可靠结果；`failed` = 执行但结果无效；`unavailable` = 工具/服务不可用；`skipped` = 按约束或 --offline 未执行。**后三者一律不提供「0 漏洞」结论。**
 
 各工具说明：
 
-- **npm audit**（ok，2027-01-02T12:47:27.353Z）：执行成功，未发现 advisory 细节：metadata.vulnerabilities={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
-- **bun audit**（unavailable，2027-01-02T12:48:01.313Z）：工具不可用：exitCode=1；镜像 bulk advisory 端点不支持（404）；未获得任何 advisory，不记为 0 漏洞 细节：error: audit request failed (status 404)
-- **OSV**（ok，2027-01-02T12:48:37.584Z）：全部 13 批查询成功，命中 23 个 advisory id，已取详情 23 个 细节：querybatch 13 批（每批 ≤100）：成功 13，失败 0（HTTP API 无进程退出码，列中记录 HTTP 状态）；命中组件 16 个、去重 id 23 个
-- **cargo audit**（skipped，2027-01-02T12:48:37.585Z）：cargo-audit 未安装；按约束不联网安装，跳过。Rust 侧漏洞改由 OSV（RustSec）覆盖（CI 由 taiki-e/install-action@cargo-audit 预装） 细节：error: no such command: `audit`
+- **npm audit**（ok，2027-01-02T14:49:33.200Z）：执行成功，未发现 advisory 细节：metadata.vulnerabilities={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
+- **bun audit**（unavailable，2027-01-02T14:50:11.838Z）：工具不可用：exitCode=1；镜像 bulk advisory 端点不支持（404）；未获得任何 advisory，不记为 0 漏洞 细节：error: audit request failed (status 404)
+- **OSV**（ok，2027-01-02T14:50:42.337Z）：全部 13 批查询成功，命中 23 个 advisory id，已取详情 23 个 细节：querybatch 13 批（每批 ≤100）：成功 13，失败 0（HTTP API 无进程退出码，列中记录 HTTP 状态）；命中组件 16 个、去重 id 23 个
+- **cargo audit**（skipped，2027-01-02T14:50:42.337Z）：cargo-audit 未安装；按约束不联网安装，跳过。Rust 侧漏洞改由 OSV（RustSec）覆盖（CI 由 taiki-e/install-action@cargo-audit 预装） 细节：error: no such command: `audit`
 
 ### 3.1 工具不可用（如实记录，不计入通过也不计入漏洞）
 

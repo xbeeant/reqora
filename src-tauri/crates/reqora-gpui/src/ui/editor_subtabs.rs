@@ -1170,7 +1170,63 @@ pub fn assertion_editor(cx: &Cx<'_>, results: &[Value]) -> Div {
         cx.t("testing.assert.hint.mid"),
         cx.t("testing.assert.hint.post"),
     );
-    col.child(widgets::hint_card(hint, &p))
+    col = col.child(widgets::hint_card(hint, &p)).child(graphql_subscription_card(cx));
+    col
+}
+
+fn graphql_subscription_card(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let vm = crate::graphql_subscription::subscription_view_model(
+        cx.snap.modal_fields.get("graphql.sub").map(String::as_str),
+    );
+    let running = matches!(vm.status.as_str(), "connecting" | "initializing" | "subscribed");
+    let mut header = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .child(widgets::raw_label("GraphQL Subscription", 11., p.ink))
+        .child(chip_button(cx, Some(IconName::Play), "WS 订阅", 24., !running, || {
+            Intent::ProtocolOp(json!({ "op": "graphql-sub-start", "transport": "ws" }))
+        }))
+        .child(chip_button(cx, Some(IconName::Play), "SSE 订阅", 24., !running, || {
+            Intent::ProtocolOp(json!({ "op": "graphql-sub-start", "transport": "sse" }))
+        }))
+        .child(chip_button(cx, Some(IconName::Square), "停止订阅", 24., running || vm.visible, || {
+            Intent::ProtocolOp(json!({ "op": "graphql-sub-stop" }))
+        }));
+    if vm.visible {
+        header = header.child(widgets::raw_pill(format!("{} · {}", vm.transport.to_uppercase(), vm.status_label), p.brand[6], p.brand[0]));
+    }
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.surface)
+        .p(px(10.))
+        .child(header);
+    if vm.visible {
+        card = card.child(widgets::raw_mono(format!("已合并 {} 条消息", vm.message_count), 10., p.ink_faint));
+        if !vm.error.is_empty() {
+            card = card.child(widgets::raw_label(vm.error.clone(), 10.5, p.danger));
+        }
+        if !vm.merged_pretty.is_empty() {
+            card = card.child(widgets::raw_mono(vm.merged_pretty.clone(), 10.5, p.ink));
+        }
+        for (at, kind, summary) in &vm.timeline {
+            card = card.child(widgets::raw_mono(format!("{at} [{kind}] {summary}"), 10., p.ink_soft));
+        }
+    } else {
+        card = card.child(widgets::raw_label(
+            "将当前 subscription 查询一键通过 WebSocket (graphql-transport-ws) 或 SSE 发起订阅，实时合并增量数据。",
+            10.,
+            p.ink_faint,
+        ));
+    }
+    card
 }
 
 // ---------------------------------------------------------------------------

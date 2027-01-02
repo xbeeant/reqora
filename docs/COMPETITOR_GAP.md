@@ -21,7 +21,7 @@
 
 | 能力项 | Postman / Apifox 免费版表现 | Reqora 现状（代码/测试/界面） | 差距等级 | 工作量 |
 | --- | --- | --- | --- | --- |
-| 标准 HTTP 方法编辑 | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，并允许自定义方法 | 支持 7 个标准方法；Rust `parse_method` 明确拒绝其他方法 | P2 | S |
+| 标准 HTTP 方法编辑 | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，并允许自定义方法 | **本轮补齐（P2 批次）**：Rust `http::parse_method` 放开 RFC 9110 token 校验（1–32 位 tchar，自动大写，拒绝控制字符/空格/分隔符），支持 PROPFIND/MKCOL/REPORT/TRACE 等；GPUI 下拉提供标准 + WebDAV 扩展方法及「自定义方法…」输入弹窗（非法 token 留在弹窗内报错）；Postman/cURL/Insomnia/HAR 导入与快照归一化保留自定义方法 | 本轮关闭 P2 | —
 | URL、Query、Header、路径参数 | 统一表格、启停、变量替换 | `RequestSpec`、`editor.rs`、`template.rs` 与 HTTP 集成测试均覆盖 | 已对齐 | — |
 | JSON/Raw/表单/文件/二进制/GraphQL Body | 全部常用 Body 类型 | `BodySpec` 七种形态；多部件文件、GQL variables 有 Rust 集成测试 | 已对齐 | — |
 | 请求级超时、重定向、TLS、Cookie、代理、HTTP 版本 | 请求与全局均可覆盖 | GPUI 请求设置页覆盖；`http.rs` 直连执行并测 HTTP/1.1/2/3 参数 | 已对齐 | — |
@@ -29,7 +29,7 @@
 | Cookie 管理器手动增删改 | 可视化查看、编辑、删除、清空 | **本轮补齐**：`CookieStore::upsert/remove`、GPUI Cookie 管理器、校验非法名称/路径/控制字符 | 本轮关闭 P1 | — |
 | Cookie 跨重启持久化 | 桌面客户端退出后仍保留 | **本轮补齐**：Cookie 罐序列化后经项目 Vault AES-GCM 加密写入 `workspace.db`；重启恢复、过期清理、手动/捕获/重定向共用同一 store | 本轮关闭 P1 | — |
 | HTTP(S) 代理 | 支持 HTTP/HTTPS 代理；SOCKS 视客户端版本 | `reqwest::Proxy::all` + 全局/请求覆盖；显式拒绝非法 URL | 已对齐 | — |
-| SOCKS 代理 | 免费版可配置 SOCKS5 | Cargo 未启用 reqwest socks；UI 只解释为 HTTP(S) 代理 | P2 | S |
+| SOCKS 代理 | 免费版可配置 SOCKS5 | **本轮补齐（P2 批次）**：workspace reqwest 启用 `socks` feature；`parse_proxy_url` 校验 http/https/socks4/socks4a/socks5/socks5h，非法协议或缺主机给出中文错误；SOCKS 连接失败/超时时按 socks5（本地 DNS）与 socks5h（远端 DNS）给出排查提示；GPUI 全局设置与请求设置页说明 socks5/socks5h 差异并在保存前校验；含本地 SOCKS5 握手隧道与不可达代理测试 | 本轮关闭 P2 | —
 | TLS 验签开关与自签证书调试 | 支持关闭验签 | `verify_tls` 贯穿请求规格、客户端和设置页 | 已对齐 | — |
 | 客户端证书 mTLS（PEM） | 支持证书/私钥/CA | `AuthSpec::Mtls`、请求编辑器、PEM 校验与 PEM 拼接测试 | 已对齐 | — |
 | PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | **本轮补齐（第三批）**：`pkcs12.rs` 纯 Rust 解析 PFX（PBES2 AES-256/3DES、SHA-1 PBE 3DES、legacy RC2/RC4、无加密 keyBag、SHA-1/256/384/512 MAC 校验、`localKeyId` 匹配证书并提取 CA）；解密为 PKCS#8 PEM 送入现有 mTLS/rustls 路径；GPUI 支持 .p12/.pfx 选文件、口令输入、一键校验与非泄密错误提示；5 组 OpenSSL fixture + 本地双向 TLS 握手测试 | 本轮关闭 P1 | — |
@@ -38,7 +38,7 @@
 | NTLM | Postman 免费版支持 NTLM/NTLMv2 | **本轮补齐（第三批）**：`ntlm.rs` 实现 NEGOTIATE/CHALLENGE/AUTHENTICATE、NTLMv2 hash/blob 与 Type 3；HTTP 401 自动挑战重试；GPUI 编辑、Postman/OpenAPI 映射；RFC/已知向量与本地 mock HTTP 集成测试 | 本轮关闭 P1 | — |
 | Hawk / OAuth 1.0 | Postman 提供；使用面较窄 | 未实现 | P2 | M |
 | OAuth 2.0 | 授权码/PKCE、客户端凭证、密码、隐式；可管理 token | Reqora 四种 grant、PKCE S256、token 刷新/持久字段、GPUI 授权操作与 Rust token 请求均有测试 | 已对齐 | — |
-| OAuth 2.0 Device Flow / 浏览器回调增强 | Postman/Apifox 提供常见 IdP 流程 | 当前没有 device code flow；回调 UI 较基础 | P2 | M |
+| OAuth 2.0 Device Flow / 浏览器回调增强 | Postman/Apifox 提供常见 IdP 流程 | **本轮补齐（P2 批次）**：`auth.rs` 新增 `request_device_authorization` / `poll_device_token`（RFC 8628 `urn:ietf:params:oauth:grant-type:device_code`，处理 `authorization_pending`、`slow_down` 退避、`access_denied`、`expired_token`、超时与取消）及 `parse_callback_url`（完整 URL/query/fragment、state CSRF 校验、error 描述）与回环回调监听 `listen_loopback_callback`；GPUI OAuth2 面板新增「设备流」grant、设备验证码/验证链接展示、后台轮询与取消按钮，浏览器回调支持一键启动本地监听自动换 token，也支持粘贴完整回调 URL/fragment 换 token | 本轮关闭 P2 | —
 | AWS SigV4 | Header 签名、查询预签名、session token | `auth.rs` + TS 镜像 + CLI/GPUI 编辑器；RFC/已知向量和双向实现测试 | 已对齐 | — |
 
 ## 二、变量、脚本与测试
@@ -55,7 +55,7 @@
 | 断言模型 | 状态码、JSONPath、Header、耗时等 | 声明式断言与脚本测试并存；响应示例可生成断言 | 已对齐 | — |
 | 集合级脚本/鉴权 | 集合与文件夹均可配置 | **本轮补齐**：集合与文件夹 `auth` / `preScript` / `postScript` 可配置；CLI 按根 → 子文件夹 → 请求合并 pre，反向合并 post | 本轮关闭 P1 | — |
 | 文件夹级脚本/鉴权覆盖 | Postman/Apifox 常用分组能力 | **本轮补齐**：GPUI 文件夹「配置」入口、`set-folder-config`、inherit 覆盖与父子链继承测试 | 本轮关闭 P1 | — |
-| 脚本第三方模块生态 | Postman sandbox 包库较丰富 | 自建白名单 API + Node VM；不兼容全部 Postman `pm.*` / npm 包 | P2 | L |
+| 脚本第三方模块生态 | Postman sandbox 包库较丰富 | **本轮补齐基础层（P2 批次）**：共享 `WORKER_HELPERS_SOURCE`（桌面 Worker 与 CLI `node:vm` 同一份）内置白名单纯函数模块——`lodash`/`_`（get/set/unset/pick/omit/groupBy/keyBy/sortBy/orderBy/uniq/uniqBy/chunk/flatten/compact/difference/intersection/merge/cloneDeep/isEqual/map/filter/find/includes/sumBy/camelCase/escape 等，防 `__proto__` 污染）、`crypto`/`crypto-js`（纯 JS 同步 MD5/SHA1/SHA256 与 HMAC + randomBytes + WebCrypto subtle）、`cheerio` 与 XML 解析器（纯 JS 标签/属性/实体解析，支持标签、`.class`、`#id`、属性值比较、后代与 `>` 子选择器、逗号分组及 `.text()/.html()/.attr()/.each()/.find()/.filter()/.children()`）；支持 `require("lodash"/"cheerio"/"crypto"/"crypto-js"/"xml")` 白名单加载，显式拒绝 `fs`/`child_process`/`path`/任意 npm 包；同时补齐 Postman `pm.*` 核心兼容（`pm.test`、`pm.expect` Chai 风格链式断言、`pm.response.code/reason/responseTime/text()/json()/header()/to.have.status/to.be.ok()`、`pm.environment`/`pm.globals`/`pm.collectionVariables`/`pm.variables`/`pm.iterationData` 及 `pm.request`）；任意第三方 npm 包仍属 L 级超范围，不在本轮落地 | 部分关闭（内置纯函数模块与 `pm.*` 基础层本轮关闭 P2） | — |
 | 用例、场景、套件 | 支持用例/流程回归 | `ApiCase`、`TestScenario`、`TestSuite` 与条件/循环/提取/历史均有实现 | 已对齐 | — |
 | 数据驱动运行（CSV/JSON） | Collection Runner 可加载数据文件迭代 | `scenario.ts`（CSV 解析/序列化）、`scenarioRunner.ts`（多轮 dataset 执行）、`collectionRunner.ts`；dataset 单测与 CLI 报告每行结果 | 已对齐 | — |
 | 批量收集运行 | Postman Collection Runner | 本地集合执行器、CLI run-suite/scenario/case 已覆盖 | 已对齐 | — |
@@ -69,7 +69,7 @@
 | 原始请求/响应 | 可检查报文 | `wire_request` / `wire_response` 重构并展示，非网络抓包但有测试约束 | 已对齐 | — |
 | 保存响应示例 | 保存为 Example 并供文档/Mock 使用 | `ResponseExample`、保存去重、文档/Mock 绑定 | 已对齐 | — |
 | 响应对比 | 两次响应/Baseline 对比 | `diff.rs`、`responseDiff.ts`，文本行 diff + JSON 字段 diff | 已对齐 | — |
-| 代码生成 | Postman 20+ 语言/框架 | Reqora 10 个目标（curl/fetch/axios/node/python/go/php/ruby/csharp/java）+ 自定义模板 | P2（语言广度） | S |
+| 代码生成 | Postman 20+ 语言/框架 | **本轮补齐（P2 批次）**：22 个内置目标（原 10 个 + cURL Unix/Windows、TypeScript fetch、jQuery、XHR、Python httpx、Go Resty、PHP Guzzle、Java HttpClient、Kotlin OkHttp、Swift URLSession、Rust reqwest）+ 自定义模板；TS 与 GPUI Rust 同步实现；扩展鉴权（OAuth2/SigV4/mTLS/Digest/NTLM）只输出占位注释，GPUI 代码页对 `secret: true` 变量保留 `{{变量名}}` 占位不展开真实密钥 | 本轮关闭 P2（语言广度） | —
 | 代码生成密钥安全 | 可生成真实值或变量 | 生成器不写入 OAuth2/SigV4/mTLS/Digest 密钥，只输出占位提示 | 已对齐 | — |
 | 命令面板/全局搜索/快捷键 | Postman 命令面板；Apifox 快捷搜索 | `globalShortcuts.ts`、`searchQuery.ts`、GPUI 全局搜索与快捷键文档 | 已对齐 | — |
 | 历史、过滤和重放 | 请求历史与搜索 | 独立加密 SQLite 执行历史、分页摘要、响应快照与重放 | 已对齐 | — |
@@ -81,7 +81,7 @@
 | --- | --- | --- | --- | --- |
 | HTTP/HTTPS | 核心能力 | `reqora-core/src/service/http.rs`，桌面/CLI/MCP 共用 | 已对齐 | — |
 | GraphQL over HTTP | 查询、变量、schema 辅助 | GraphQL Body、variables 校验、内省/schema 工具与导入导出 | 已对齐 | — |
-| GraphQL Subscription | 通过 WebSocket/SSE 订阅 | 可手建 WS/SSE，但 GraphQL 订阅未做成端到端专用流程 | P2 | M |
+| GraphQL Subscription | 通过 WebSocket/SSE 订阅 | **本轮补齐（P2 批次）**：`graphql_subscription.rs` 实现 `graphql-transport-ws`（connection_init/ack、subscribe、complete、ping/pong、错误帧）与 SSE（`SseParser` 解帧、`complete` 事件停止）双通道；增量 `data` 深度合并与最近 50 条时间线快照；GPUI GraphQL 编辑器底部新增一键「WS 订阅 / SSE 订阅 / 停止订阅」面板，展示连接状态、消息数、合并 JSON 与倒序时间线，后台 tokio 运行支持取消与断开；含本地 mock WS 握手（含子协议校验）与 SSE HTTP 流端到端测试 | 本轮关闭 P2 | — |
 | SSE | 流式帧、事件解析、重连/停止 | `sse.rs`、GPUI SSE 时间线、取消与落盘测试 | 已对齐 | — |
 | WebSocket | 建连、收发、时间线、Header/鉴权 | `service/ws.rs`、GPUI 协议面板、会话与事件测试 | 已对齐 | — |
 | gRPC | Unary/流式、proto/反射、TLS | `service/grpc.rs` 编译/反射/调用/流、GPUI 面板和测试 | 已对齐 | — |
@@ -89,7 +89,7 @@
 | MQTT over WebSocket | Postman/Apifox 可经 WS 连接 broker | **本轮补齐（第三批）**：`mqtt.rs` 支持 `mqtt(s)` 与 `ws(s)` URL/scheme、默认端口与 path；WebSocket 以 `mqtt` 子协议建连并适配为 MQTT 字节流，保留原 TCP/TLS 会话循环；GPUI 面板可填完整 URL 或 WebSocket path；本地 mock broker 验证 CONNECT/SUBSCRIBE/PUBLISH/DISCONNECT 与事件 | 本轮关闭 P1 | — |
 | SOAP | XML envelope、Header、WSDL 辅助 | HTTP 上的 SOAP 投影、SOAPAction、WS-Security 与模板 | 部分对齐（无 WSDL 浏览器） | P2 | M |
 | 原始 TCP | Postman 无内置；Apifox 亦非核心 | `service/tcp.rs` 与 GPUI TCP 调试 | 超出对标 | — |
-| Socket.IO / Kafka | 并非免费核心 HTTP 能力 | 不支持；README 明确记录 | P2 | L |
+| Socket.IO / Kafka | 并非免费核心 HTTP 能力 | 不支持；README 明确记录；本次 P2 批次按任务要求明确保留不做（小众协议、L 级且非核心免费对标），保留后续单独评估 | P2（本次保留不做） | L |
 
 ## 五、集合、Mock、设计、文档和迁移
 
@@ -103,7 +103,7 @@
 | OpenAPI/Swagger 导入/导出 | 3.0/3.1 常用子集、security scheme 往返 | 共享 TS/CLI 主链支持 JSON/YAML、servers/security/schema/example 并含 Digest；GPUI Rust 路径覆盖 paths/schema/example，但导入不映射 security、导出不生成 securitySchemes | P1（GPUI 缺口） | M |
 | cURL / HTTPie / Hurl | 导入、代码生成/运行 | 三种导入器、curl 代码生成、Node/Rust CLI 传输 | 已对齐 | — |
 | HAR / Insomnia / Bruno / HTTP 文件 / YAML | 多格式迁移 | `transfer/{har,insomnia,bruno,httpFile,yaml}.ts`、GPUI 导入；有各自单测 | 已对齐 | — |
-| ZIP / 多 workspace 打包导入 | Postman/Apifox 可导入导出包 | 仅单文件；ZIP 与多 workspace 包明确拒绝 | P2 | M |
+| ZIP / 多 workspace 打包导入 | Postman/Apifox 可导入导出包 | **本轮补齐（P2 批次）**：新增 `zip_package.rs`（纯 Rust store/deflate ZIP 读写，支持 Zip64/多卷/加密/符号链接拒绝）；防 zip-slip（拒绝 `..`、绝对路径、反斜杠逃逸、盘符、NUL）、防解压炸弹（条目数 512、单文件 16MiB、总解压 64MiB、压缩比 200:1 上限、CRC32 校验）；导入 ZIP 或多选文件时按顶层目录识别多 workspace 并保留集合结构新建集合、合并环境；GPUI 导入/导出弹窗新增「ZIP / 多文件 / 多 workspace 导入」与「导出 ZIP 工作区包」入口（导出逐集合 Postman v2.1 + 环境 + `reqora-pack.json` 并脱敏密钥） | 本轮关闭 P2 | — |
 | OpenAPI 规范可视化设计器 | Apifox 核心：接口定义即文档并可整体编辑/校验 | **本轮补齐（第三批）**：GPUI「OpenAPI」设计器提供 info/servers/security/paths/components schemas 文档树与侧栏导航；operation/schema 增删改、info/servers 编辑；`openapi_designer.rs` lint（info/path/server 必填、operationId 重复、无 summary、path 参数 required、缺失 $ref 与 securityScheme 引用）；直接写回现有 `collections[].items` / `dataModels`（不另建请求真相源），`openapiSpec` 元数据持久化到项目 SQLite `meta`；支持 3.0.3/3.1.0 脱敏导出与导入回写 | 本轮关闭 P1 | — |
 | 数据模型 / JSON Schema | Apifox 数据模型 | `DataModel`、引用、请求/响应绑定、Mock 派生与校验测试 | 已对齐 | — |
 | Markdown/HTML 文档站 | 生成、浏览、搜索、代码样例 | `collectionDoc.ts`、`docSitePayload.ts`、本地 HTML/Markdown、章节与错误码 | 已对齐 | — |
@@ -120,7 +120,7 @@
 | 负载/基准测试 | Postman Collection Runner 可迭代；专用压测多在商业/外部工具 | `bench.rs`、`loadtest.mjs`、并发延迟分位/吞吐与 GPUI 面板 | 已对齐 | — |
 | 本地持久化 | 桌面本地数据与导出 | 每项目 SQLite、快照恢复、64 MiB 可配置上限、行级 Git 同步 | 已对齐 | — |
 | 凭据保险库与隐私 | Postman Vault 部分能力属付费；Apifox 本地凭据 | AES-256-GCM、OS Keychain、私密变量、统一脱敏、静态加密测试 | 已对齐 | — |
-| 备份/恢复 | 导出集合/环境 | `export --all`、完整快照恢复/损坏恢复测试；缺一键“整库备份轮转” | P2 | S |
+| 备份/恢复 | 导出集合/环境 | **本轮补齐（P2 批次）**：新增 `backup.rs` 整库加密备份与轮转——PBKDF2-HMAC-SHA256（200k 迭代随机盐）派生密钥 + AES-256-GCM 加密整份 SQLite 一致性快照（在线备份 API 读取），输出 `.rkb` 二进制备份（非明文，口令/篡改无法解密）；按保留份数（默认 10）自动轮转删除最旧备份且不动无关文件；GPUI 设置中心「项目」面板新增「整库加密备份与轮转」卡片（密码/保留数输入、立即加密备份、恢复备份、最近备份列表）；恢复前强制 GCM 认证 + `PRAGMA integrity_check` 并备份当前库后原子替换重载；含错误密码/篡改密文拒绝、轮转保留数与恢复后数据校验测试 | 本轮关闭 P2 | — |
 | AI 自然语言生成请求 | 免费额度、不同厂商 | OpenAI 兼容端点 + 草稿确认流；AI 计划/工具页 | 已对齐 | — |
 | AI 读取/执行/诊断 API | Postman AI Agent 商业功能为主 | 26 个 MCP 工具，读默认、写需显式 allow-write、敏感值脱敏 | 已对齐（本地 MCP） | — |
 | AI 失败修复/自动测试生成 | Postman/Apifox AI 提供生成用例 | Reqora 可生成请求并按示例生成断言，但无多轮失败归因后的自动修复工作流 | P2 | M |
@@ -155,6 +155,16 @@
 - **MQTT over WebSocket（P1，第三批）**：支持 `ws(s)` 子协议建连，保留 TCP/TLS 会话行为，并有 mock broker 集成测试。
 - **NTLM/NTLMv2（P1，第三批）**：客户端协商与 401 挑战重试、GPUI 编辑、Postman/OpenAPI 映射，覆盖已知向量与本地 mock HTTP。
 - **PKCS#12 / PFX 客户端证书（P1，第三批）**：PFX 解密与 PEM 转换、mTLS 握手验证、GPUI 文件选择与口令错误提示。
+- **自定义 HTTP 方法（P2）**：RFC 9110 token 校验替代固定 7 方法白名单；GPUI 下拉含常见扩展方法与自定义输入弹窗，导入/快照归一化同步放开。
+- **SOCKS 代理（P2）**：reqwest 开启 socks，支持 socks5://（本地 DNS）与 socks5h://（代理侧 DNS）及 http/https/socks4，GPUI 设置页提示与保存校验、SOCKS 专用错误提示。
+- **OAuth 2.0 Device Flow / 浏览器回调增强（P2）**：RFC 8628 设备码轮询（pending / slow_down / access_denied / expired_token / 取消）、GPUI 验证码与验证链接展示、回环回调自动监听换 token、回调 URL state 校验与 fragment token 解析。
+- **代码生成语言广度（P2）**：从 10 个扩展至 22 个目标，TS 与 GPUI Rust 双端一致；密钥脱敏覆盖扩展鉴权占位与 `secret` 变量不展开。
+- **GraphQL Subscription（P2）**：一键从 GraphQL 草稿切换至 WS `graphql-transport-ws` 或 SSE 订阅，深度合并增量数据、维护时间线并支持手动停止与服务端 complete。
+- **ZIP / 多 workspace 打包导入导出（P2）**：安全 ZIP 读写与防 zip-slip/解压炸弹；支持 ZIP 包或多选文件导入并按目录保留多 workspace 集合结构，GPUI 可一键导出含多集合/环境的 ZIP 包（脱敏）。
+- **一键整库加密备份与轮转（P2）**：PBKDF2 + AES-256-GCM 加密整库 `.rkb` 备份，按保留数轮转清理旧备份；GPUI 设置页支持备份/恢复入口，恢复前强校验密码、认证标签与 SQLite 完整性。
+- **脚本内置模块与 `pm.*` 兼容基础（P2，部分关闭）**：白名单纯函数 `lodash`/`crypto`/`crypto-js`/`cheerio`/XML 解析与 `pm.*` 核心 API 进入共享 `WORKER_HELPERS_SOURCE`；外部 npm 包与非白名单原生模块明确拒绝。
+
+> 本次明确保留不做：`Socket.IO` / `Kafka`（小众协议 P2 L 级，非核心免费对标）；AI 失败修复 / 自动测试生成（需真实 AI 端点与模型效果评估，无确定性离线验收口径）。
 
 ### 仍优先建议
 

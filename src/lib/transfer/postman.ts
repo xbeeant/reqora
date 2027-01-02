@@ -19,7 +19,7 @@ import type {
   KeyValue,
   RequestDraft,
 } from "../../types.ts";
-import { HTTP_METHODS } from "../../types.ts";
+import { normalizeHttpMethod } from "../../types.ts";
 import type { ImportResult } from "./shared.ts";
 import {
   asArray,
@@ -207,9 +207,8 @@ function parsePostmanRequest(
   const requestUrl =
     requestRec !== null ? requestRec.url : typeof item.request === "string" ? item.request : "";
   const method = requestRec ? asString(requestRec.method) : "GET";
-  let resolvedMethod = method.trim().toUpperCase();
-  if (resolvedMethod === "") resolvedMethod = "GET";
-  if (!(HTTP_METHODS as readonly string[]).includes(resolvedMethod)) {
+  let resolvedMethod = normalizeHttpMethod(method) ?? (method.trim() === "" ? "GET" : null);
+  if (resolvedMethod === null) {
     warnings.push(`不支持的 HTTP 方法 “${method}”，已按 GET 导入（请求：${asString(item.name)}）`);
     resolvedMethod = "GET";
   }

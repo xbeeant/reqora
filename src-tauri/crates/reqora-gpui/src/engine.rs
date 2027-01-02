@@ -158,6 +158,20 @@ pub fn load_workspace() -> Result<Value, String> {
     store.load().map_err(|error| error.to_string())
 }
 
+/// Directory of the active project's SQLite database (`workspace.db`).
+pub fn store_dir() -> Result<std::path::PathBuf, String> {
+    let rt = runtime()?;
+    let store = rt.store.read().map_err(|_| "工作区存储锁不可用".to_string())?;
+    Ok(store.dir())
+}
+
+/// Switch the live store to a restored project directory after verification.
+pub fn switch_store_dir(dir: std::path::PathBuf) -> Result<(), String> {
+    let rt = runtime()?;
+    let store = rt.store.write().map_err(|_| "工作区存储锁不可用".to_string())?;
+    store.set_dir(dir).map_err(|error| error.to_string())
+}
+
 pub fn save_workspace(snapshot: &Value) -> Result<(), String> {
     let rt = runtime()?;
     let store = rt.store.read().map_err(|_| "工作区存储锁不可用".to_string())?;

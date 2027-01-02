@@ -1,11 +1,11 @@
 # SBOM 摘要
 
-- 生成时间：2027-01-02T12:48:37.605Z
+- 生成时间：2027-01-02T14:50:42.342Z
 - 文件：`sbom/reqora-0.0.4.cdx.json`
 - 项目：reqora@0.0.4
 - 格式：CycloneDX 1.6
-- serialNumber：`urn:uuid:ac54ccc2-f53c-4ded-9dad-bf310eaf1d47`
-- metadata.timestamp：2027-01-02T12:47:27.348Z
+- serialNumber：`urn:uuid:3b0fcde2-7cd2-424b-b47c-851da8eddf32`
+- metadata.timestamp：2027-01-02T14:49:33.198Z
 - 运行模式：--ci
 
 ## 组件统计

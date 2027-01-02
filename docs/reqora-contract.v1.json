@@ -296,6 +296,9 @@
             "tokenUrl": {
               "type": "string"
             },
+            "deviceAuthorizationEndpoint": {
+              "type": "string"
+            },
             "clientId": {
               "type": "string"
             },

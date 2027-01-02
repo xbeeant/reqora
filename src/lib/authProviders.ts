@@ -252,7 +252,7 @@ export function defaultAuth(type: AuthType): any {
       return {
         type: "oauth2",
         grant: "authorizationCode",
-        authUrl: "", tokenUrl: "", clientId: "", clientSecret: "",
+        authUrl: "", tokenUrl: "", deviceAuthorizationEndpoint: "", clientId: "", clientSecret: "",
         scope: "", audience: "", redirectUri: "", state: "",
         username: "", password: "", pkce: false, codeVerifier: "",
         code: "", accessToken: "", refreshToken: "", tokenType: "Bearer",
@@ -298,7 +298,7 @@ export function normalizeAuth(raw: unknown): any {
   }
   merged.type = type;
   if (type === "oauth2") {
-    if (!["authorizationCode", "clientCredentials", "password", "implicit"].includes(merged.grant)) {
+    if (!["authorizationCode", "clientCredentials", "password", "implicit", "deviceCode"].includes(merged.grant)) {
       merged.grant = "authorizationCode";
     }
     if (!["body", "basic"].includes(merged.clientAuth)) merged.clientAuth = "body";
@@ -349,9 +349,12 @@ export function validateAuth(auth: any): string[] {
     }
     case "oauth2": {
       const grant = auth.grant;
-      if (!["authorizationCode", "clientCredentials", "password", "implicit"].includes(grant)) {
+      if (!["authorizationCode", "clientCredentials", "password", "implicit", "deviceCode"].includes(grant)) {
         errors.push("OAuth 2.0 授权模式无效");
         break;
+      }
+      if (grant === "deviceCode" && !isHttpUrl(auth.deviceAuthorizationEndpoint)) {
+        errors.push("设备授权端点 deviceAuthorizationEndpoint 必须是有效的 http(s) URL");
       }
       if (grant !== "implicit" && !isHttpUrl(auth.tokenUrl)) {
         errors.push("令牌端点 tokenUrl 必须是有效的 http(s) URL");
@@ -359,7 +362,7 @@ export function validateAuth(auth: any): string[] {
       if ((grant === "authorizationCode" || grant === "implicit") && !isHttpUrl(auth.authUrl)) {
         errors.push("授权端点 authUrl 必须是有效的 http(s) URL");
       }
-      if (grant === "authorizationCode" || grant === "clientCredentials" || grant === "implicit") {
+      if (grant === "authorizationCode" || grant === "clientCredentials" || grant === "implicit" || grant === "deviceCode") {
         required(errors, auth.clientId, "客户端 ID（clientId）");
       }
       if (grant === "authorizationCode" && auth.redirectUri && !isValidUrl(auth.redirectUri)) {
@@ -463,6 +466,7 @@ export function authSummary(auth: any): string {
         clientCredentials: "客户端凭证模式",
         password: "密码模式",
         implicit: "隐式模式",
+        deviceCode: "设备流（Device Code）模式",
       };
       const tokenState = auth.accessToken ? "已获取访问令牌" : "未获取访问令牌";
       const grantLabel = Object.prototype.hasOwnProperty.call(map, auth.grant)

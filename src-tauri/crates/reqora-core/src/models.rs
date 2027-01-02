@@ -161,6 +161,8 @@ pub enum AuthSpec {
         auth_url: Option<String>,
         #[serde(default, rename = "tokenUrl")]
         token_url: Option<String>,
+        #[serde(default, rename = "deviceAuthorizationEndpoint")]
+        device_authorization_endpoint: Option<String>,
         #[serde(default, rename = "clientId")]
         client_id: Option<String>,
         #[serde(default, rename = "clientSecret")]

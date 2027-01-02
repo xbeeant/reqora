@@ -1129,6 +1129,8 @@ pub struct ImportPreview {
     pub variable_names: Vec<String>,
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_files: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2110,7 +2112,7 @@ pub fn preview_import(content: &str) -> ImportPreview {
     let input_error = if trimmed.len() > 20 * 1024 * 1024 {
         Some("导入内容超过 20MB，请拆分后再试".to_string())
     } else if trimmed.starts_with("PK\u{3}") || trimmed.starts_with("PK\u{4}") {
-        Some("暂不支持 ZIP / OpenAPI 打包文件，请先解压后再导入".to_string())
+        Some("ZIP 压缩包请使用「选择文件」按钮导入（粘贴预览仅支持文本格式）".to_string())
     } else if trimmed.is_empty() {
         Some("导入内容不能为空".to_string())
     } else {
@@ -2775,7 +2777,7 @@ fn postman_tree(requests: &[&Value]) -> Vec<Value> {
     build(requests, 0)
 }
 
-fn render_postman(snapshot: &Value, version: &str) -> String {
+pub(crate) fn render_postman(snapshot: &Value, version: &str) -> String {
     let requests = all_requests(snapshot);
     let refs: Vec<&Value> = requests.iter().map(|item| &item.request).collect();
     let collections = arr(snapshot, "collections");
@@ -2810,7 +2812,7 @@ fn render_postman(snapshot: &Value, version: &str) -> String {
     render_json(&doc)
 }
 
-fn render_postman_environment(snapshot: &Value) -> String {
+pub(crate) fn render_postman_environment(snapshot: &Value) -> String {
     let active_id = s(snapshot, "activeEnvironmentId");
     let environments = arr(snapshot, "environments");
     let active = environments.iter()

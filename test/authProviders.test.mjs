@@ -528,3 +528,22 @@ test("authSummary renders unknown OAuth grant aliases literally", () => {
   assert.ok(summary.includes("未知模式"), summary);
   assert.ok(!summary.includes("native code"), summary);
 });
+
+test("OAuth2 Device Code grant：默认归一化、端点与 clientId 校验", async () => {
+  const { normalizeAuth, validateAuth, authSummary } = await import("../src/lib/authProviders.ts");
+  const auth = normalizeAuth({
+    type: "oauth2",
+    grant: "deviceCode",
+    clientId: "tv-app",
+    tokenUrl: "https://idp.example.com/oauth/token",
+    deviceAuthorizationEndpoint: "https://idp.example.com/oauth/device/code",
+  });
+  assert.equal(auth.grant, "deviceCode");
+  assert.deepEqual(validateAuth(auth), []);
+  assert.ok(authSummary(auth).includes("设备流"));
+
+  const bad = normalizeAuth({ type: "oauth2", grant: "deviceCode", clientId: "", tokenUrl: "https://idp/token", deviceAuthorizationEndpoint: "ftp://bad" });
+  const errors = validateAuth(bad);
+  assert.ok(errors.some((e) => e.includes("deviceAuthorizationEndpoint")));
+  assert.ok(errors.some((e) => e.includes("clientId")));
+});

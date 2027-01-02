@@ -227,6 +227,29 @@ fn collection_rename_body(cx: &Cx<'_>) -> Div {
         }))))
 }
 
+fn custom_method_body(cx: &Cx<'_>) -> Div {
+    let current = m(cx, "customMethod.value");
+    let error = m(cx, "method.error");
+    let presets = div().flex().items_center().flex_wrap().gap(px(4.)).children(
+        ["PROPFIND", "MKCOL", "REPORT", "TRACE", "PURGE"].into_iter().map(|preset| {
+            let value = preset.to_string();
+            button(cx, format!("preset-method-{preset}"), preset, move || {
+                Intent::SetModalField("customMethod.value".into(), value.clone())
+            })
+        })
+    );
+    let mut col = div().flex().flex_col().gap(px(8.))
+        .child(label("输入 RFC 9110 合法方法 token（1–32 位字母/数字及 !#$%&'*+-.^_`|~ 符号），例如 PROPFIND、MKCOL、REPORT。", 10.5, palette(cx.mode).ink_faint))
+        .child(field(cx, "modal:customMethod.value", "例如 PROPFIND"))
+        .child(presets);
+    if !error.is_empty() {
+        col = col.child(label(error, 11., palette(cx.mode).warn));
+    }
+    col.child(row_actions(cx, div().child(primary_button(cx, "custom-method-submit", "应用方法", move || {
+        Intent::ApplyCustomMethod(current.clone())
+    }))))
+}
+
 fn confirm_delete_collection_body(cx: &Cx<'_>) -> Div {
     let id = m(cx, "collection.delete.id");
     let name = m(cx, "collection.delete.name");
@@ -1538,6 +1561,7 @@ fn modal_overlay_inner(
         "confirm-danger-purge-trash" => ("危险操作", "永久清空回收站", 520., confirm_danger_body(cx, "purge-trash")),
         "collection-create" => ("新建集合", "集合用于组织接口与集合级鉴权", 520., collection_create_body(cx)),
         "collection-rename" => ("重命名集合", "修改集合显示名称", 520., collection_rename_body(cx)),
+        "custom-method" => ("自定义 HTTP 方法", "支持 PROPFIND / MKCOL / REPORT 等合法方法扩展 token", 520., custom_method_body(cx)),
         "collection-folder-create" => ("新建子文件夹", "在集合内按路径创建文件夹", 520., collection_folder_body(cx)),
         "folder-rename" => ("重命名文件夹", "只修改末级文件夹名称", 520., folder_rename_body(cx)),
         "confirm-delete-folder" => ("删除文件夹", "其中接口上移到上一级文件夹", 520., confirm_delete_folder_body(cx)),

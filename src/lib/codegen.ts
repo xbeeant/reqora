@@ -4,19 +4,34 @@ import { substitute } from "./template.ts";
 /** 支持的代码生成目标语言。 */
 export type CodeLanguage =
   | "curl" | "fetch" | "python" | "go"
-  | "axios" | "node" | "php" | "ruby" | "csharp" | "java";
+  | "axios" | "node" | "php" | "ruby" | "csharp" | "java"
+  | "curl-unix" | "curl-windows" | "ts-fetch" | "js-jquery" | "js-xhr"
+  | "python-httpx" | "go-resty" | "java-httpclient" | "kotlin-okhttp"
+  | "swift-urlsession" | "rust-reqwest" | "php-guzzle";
 
 export const CODE_LANGUAGES: { id: CodeLanguage; label: string }[] = [
   { id: "curl", label: "cURL" },
+  { id: "curl-unix", label: "cURL (Unix)" },
+  { id: "curl-windows", label: "cURL (Windows)" },
   { id: "fetch", label: "JavaScript fetch" },
+  { id: "ts-fetch", label: "TypeScript fetch" },
   { id: "axios", label: "JavaScript axios" },
+  { id: "js-jquery", label: "JavaScript jQuery" },
+  { id: "js-xhr", label: "JavaScript XMLHttpRequest" },
   { id: "node", label: "Node.js https" },
   { id: "python", label: "Python requests" },
+  { id: "python-httpx", label: "Python httpx" },
   { id: "go", label: "Go net/http" },
+  { id: "go-resty", label: "Go Resty" },
   { id: "php", label: "PHP cURL" },
+  { id: "php-guzzle", label: "PHP Guzzle" },
   { id: "ruby", label: "Ruby Net::HTTP" },
   { id: "csharp", label: "C# HttpClient" },
   { id: "java", label: "Java OkHttp" },
+  { id: "java-httpclient", label: "Java HttpClient" },
+  { id: "kotlin-okhttp", label: "Kotlin OkHttp" },
+  { id: "swift-urlsession", label: "Swift URLSession" },
+  { id: "rust-reqwest", label: "Rust reqwest" },
 ];
 
 export function shellQuote(value: string): string {
@@ -44,6 +59,14 @@ function jsQuote(value: string): string {
 const phpQuote = JSON.stringify;
 const javaQuote = JSON.stringify;
 const csQuote = JSON.stringify;
+
+function swiftQuote(value: string): string {
+  return JSON.stringify(value).replace(/\\u2028/g, "\\u{2028}").replace(/\\u2029/g, "\\u{2029}");
+}
+
+function cmdQuote(value: string): string {
+  return `"${value.replace(/"/g, '\\\"').replace(/%/g, "%%")}"`;
+}
 
 /** Ruby double-quoted string: escape backslash, quote and interpolation marker. */
 function rbQuote(value: string): string {
@@ -174,13 +197,16 @@ function authFallbackNote(auth: RequestDraft["auth"]): string {
       return "mTLS：--cert <client.pem> --key <client.key>，证书与私钥已省略";
     case "digest":
       return "Digest：--digest --user <username>:<password>（用户名与密码已省略）";
+    case "ntlm":
+      return "NTLM：--ntlm --user <username>:<password>（域名、用户名与密码已省略）";
     default:
       return "";
   }
 }
 
 function comment(language: CodeLanguage, text: string): string {
-  if (language === "python") return `# ${text}`;
+  if (language === "python" || language === "python-httpx") return `# ${text}`;
+  if (language === "php" || language === "php-guzzle") return `# ${text}`;
   if (language === "go") return `// ${text}`;
   return `// ${text}`;
 }
@@ -338,6 +364,172 @@ export function generateCode(
     ];
     for (const [key, value] of request_.headers) lines.push(`request = request.newBuilder().header(${javaQuote(key)}, ${javaQuote(value)}).build();`);
     lines.push("", "try (Response response = client.newCall(request).execute()) {", "  System.out.println(response.code());", "  System.out.println(response.body().string());", "}");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "curl-unix") {
+    const out = [`curl --request ${request_.method}`];
+    out.push(`  --url ${shellQuote(request_.url)}${request_.headers.length || request_.body !== null ? " \\" : ""}`);
+    request_.headers.forEach(([k, v], i) => {
+      const tail = i < request_.headers.length - 1 || request_.body !== null ? " \\" : "";
+      out.push(`  --header ${shellQuote(`${k}: ${v}`)}${tail}`);
+    });
+    if (request_.body !== null) out.push(`  --data-raw ${shellQuote(request_.body)}`);
+    if (request_.bodyNote) out.push(`# ${request_.bodyNote}`);
+    return out.join("\n");
+  }
+
+  if (language === "curl-windows") {
+    const out = [`curl -X ${request_.method} ^`, `  ${cmdQuote(request_.url)} ^`];
+    request_.headers.forEach(([k, v], i) => {
+      const tail = i < request_.headers.length - 1 || request_.body !== null ? " ^" : "";
+      out.push(`  -H ${cmdQuote(`${k}: ${v}`)}${tail}`);
+    });
+    if (request_.body !== null) out.push(`  --data-raw ${cmdQuote(request_.body)}`);
+    else {
+      // remove trailing ^ from url line
+      out[1] = out[1].replace(/ \^$/, "");
+    }
+    if (request_.bodyNote) out.push(`REM ${request_.bodyNote}`);
+    return out.join("\r\n");
+  }
+
+  if (language === "ts-fetch") {
+    const lines: string[] = ["interface ApiResponse {", "  [key: string]: unknown;", "}", "", `const response: Response = await fetch(`, `  ${jsQuote(request_.url)}`, "  {"];
+    lines.push(`    method: ${jsQuote(request_.method)},`);
+    if (request_.headers.length > 0) {
+      lines.push("    headers: {");
+      for (const [key, value] of request_.headers) lines.push(`      ${jsQuote(key)}: ${jsQuote(value)},`);
+      lines.push("    },");
+    }
+    if (request_.body !== null) lines.push(`    body: ${jsQuote(request_.body)},`);
+    lines.push("  },", ");", "const data: ApiResponse = await response.json();", "console.log(data);");
+    if (request_.bodyNote) lines.unshift(comment("ts-fetch", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "js-jquery") {
+    const lines = ["$.ajax({", `  url: ${jsQuote(request_.url)},`, `  method: ${jsQuote(request_.method)},`];
+    if (request_.headers.length > 0) {
+      lines.push("  headers: {");
+      for (const [key, value] of request_.headers) lines.push(`    ${jsQuote(key)}: ${jsQuote(value)},`);
+      lines.push("  },");
+    }
+    if (request_.body !== null) lines.push(`  data: ${jsQuote(request_.body)},`);
+    lines.push("  processData: false,", "}).done(function (data, textStatus, jqXHR) {", "  console.log(jqXHR.status, data);", "});");
+    if (request_.bodyNote) lines.unshift(comment("js-jquery", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "js-xhr") {
+    const lines = ["const xhr = new XMLHttpRequest();", `xhr.open(${jsQuote(request_.method)}, ${jsQuote(request_.url)}, true);`];
+    for (const [key, value] of request_.headers) lines.push(`xhr.setRequestHeader(${jsQuote(key)}, ${jsQuote(value)});`);
+    lines.push("xhr.onload = function () { console.log(xhr.status, xhr.responseText); };");
+    lines.push(`xhr.send(${request_.body !== null ? jsQuote(request_.body) : "null"});`);
+    if (request_.bodyNote) lines.unshift(comment("js-xhr", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "python-httpx") {
+    const lines = ["import httpx", "", "with httpx.Client() as client:", `    resp = client.request(`];
+    lines.push(`        ${pyQuote(request_.method)},`, `        ${pyQuote(request_.url)},`);
+    if (request_.headers.length > 0) {
+      lines.push("        headers={");
+      for (const [key, value] of request_.headers) lines.push(`            ${pyQuote(key)}: ${pyQuote(value)},`);
+      lines.push("        },");
+    }
+    if (request_.body !== null) lines.push(`        content=${pyQuote(request_.body)},`);
+    lines.push("    )", "print(resp.status_code)", "print(resp.text)");
+    if (request_.bodyNote) lines.unshift(comment("python-httpx", request_.bodyNote));
+    return lines.join("\n");
+  }
+
+  if (language === "go-resty") {
+    const lines = [
+      "package main", "", "import (", '\t"fmt"', '\t"github.com/go-resty/resty/v2"', ")", "",
+      "func main() {", "\tclient := resty.New()", "\treq := client.R()",
+    ];
+    for (const [key, value] of request_.headers) lines.push(`\treq.SetHeader(${goQuote(key)}, ${goQuote(value)})`);
+    if (request_.body !== null) lines.push(`\treq.SetBody(${goQuote(request_.body)})`);
+    lines.push(`\tresp, err := req.Execute(${goQuote(request_.method)}, ${goQuote(request_.url)})`, "\tif err != nil {", "\t\tpanic(err)", "\t}", "\tfmt.Println(resp.Status(), resp.String())", "}");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "php-guzzle") {
+    const lines = ["<?php", "require 'vendor/autoload.php';", "", "$client = new \\GuzzleHttp\\Client();"];
+    lines.push(`$response = $client->request(${phpQuote(request_.method)}, ${phpQuote(request_.url)}, [`);
+    if (request_.headers.length > 0) {
+      lines.push("    'headers' => [");
+      for (const [key, value] of request_.headers) lines.push(`        ${phpQuote(key)} => ${phpQuote(value)},`);
+      lines.push("    ],");
+    }
+    if (request_.body !== null) lines.push(`    'body' => ${phpQuote(request_.body)},`);
+    lines.push("]);", "echo $response->getStatusCode() . PHP_EOL . (string) $response->getBody();");
+    if (request_.bodyNote) lines.splice(1, 0, `# ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "java-httpclient") {
+    const lines = [
+      "import java.net.URI;",
+      "import java.net.http.HttpClient;",
+      "import java.net.http.HttpRequest;",
+      "import java.net.http.HttpResponse;",
+      "",
+      "HttpClient client = HttpClient.newHttpClient();",
+      `HttpRequest.BodyPublisher bodyPublisher = ${request_.body !== null ? `HttpRequest.BodyPublishers.ofString(${javaQuote(request_.body)})` : "HttpRequest.BodyPublishers.noBody()"};`,
+      `var builder = HttpRequest.newBuilder().uri(URI.create(${javaQuote(request_.url)})).method(${javaQuote(request_.method)}, bodyPublisher);`,
+    ];
+    for (const [key, value] of request_.headers) lines.push(`builder.header(${javaQuote(key)}, ${javaQuote(value)});`);
+    lines.push("", "HttpResponse<String> response = client.send(builder.build(), HttpResponse.BodyHandlers.ofString());", "System.out.println(response.statusCode());", "System.out.println(response.body());");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "kotlin-okhttp") {
+    const ktQuote = (v: string) => JSON.stringify(v).replace(/\$/g, "\\$");
+    const lines = [
+      "import okhttp3.MediaType.Companion.toMediaType",
+      "import okhttp3.OkHttpClient",
+      "import okhttp3.Request",
+      "import okhttp3.RequestBody.Companion.toRequestBody",
+      "",
+      "val client = OkHttpClient()",
+      `val body = ${request_.body !== null ? `${ktQuote(request_.body)}.toRequestBody("application/json".toMediaType())` : "null"}`,
+      `val request = Request.Builder().url(${ktQuote(request_.url)}).method(${ktQuote(request_.method)}, body).apply {`,
+    ];
+    for (const [key, value] of request_.headers) lines.push(`    addHeader(${ktQuote(key)}, ${ktQuote(value)})`);
+    lines.push("}.build()", "", "client.newCall(request).execute().use { response ->", "    println(response.code)", "    println(response.body?.string())", "}");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "swift-urlsession") {
+    const lines = ["import Foundation", "", `let url = URL(string: ${swiftQuote(request_.url)})!`, "var request = URLRequest(url: url)", `request.httpMethod = ${swiftQuote(request_.method)}`];
+    for (const [key, value] of request_.headers) lines.push(`request.setValue(${swiftQuote(value)}, forHTTPHeaderField: ${swiftQuote(key)})`);
+    if (request_.body !== null) lines.push(`request.httpBody = ${swiftQuote(request_.body)}.data(using: .utf8)`);
+    lines.push("", "let task = URLSession.shared.dataTask(with: request) { data, response, error in", "    if let data = data, let text = String(data: data, encoding: .utf8) {", "        print(text)", "    }", "}", "task.resume()");
+    if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
+    return lines.join("\n");
+  }
+
+  if (language === "rust-reqwest") {
+    const methodIdent = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].includes(request_.method)
+      ? `reqwest::Method::${request_.method}` : `reqwest::Method::from_bytes(b${javaQuote(request_.method)}.as_bytes()).unwrap()`;
+    const lines = [
+      "use reqwest::header::{HeaderMap, HeaderName, HeaderValue};",
+      "",
+      "#[tokio::main]",
+      "async fn main() -> Result<(), reqwest::Error> {",
+      "    let client = reqwest::Client::new();",
+      "    let mut headers = HeaderMap::new();",
+    ];
+    for (const [key, value] of request_.headers) lines.push(`    headers.insert(HeaderName::from_bytes(b${javaQuote(key)}.as_bytes()).unwrap(), HeaderValue::from_str(${javaQuote(value)}).unwrap());`);
+    lines.push(`    let mut builder = client.request(${methodIdent}, ${javaQuote(request_.url)}).headers(headers);`);
+    if (request_.body !== null) lines.push(`    builder = builder.body(${javaQuote(request_.body)}.to_string());`);
+    lines.push("    let response = builder.send().await?;", "    println!(\"{}\", response.status());", "    println!(\"{}\", response.text().await?);", "    Ok(())", "}");
     if (request_.bodyNote) lines.unshift(`// ${request_.bodyNote}`);
     return lines.join("\n");
   }

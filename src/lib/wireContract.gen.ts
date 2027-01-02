@@ -49,7 +49,7 @@ export type AuthSpec =
   | { type: "digest"; username?: string; password?: string; }
   | { type: "ntlm"; username?: string; password?: string; domain?: string; workstation?: string; }
   | { type: "apiKey"; key?: string; value?: string; location?: ApiKeyLocation; }
-  | { type: "oauth2"; grant?: string; authUrl?: string; tokenUrl?: string; clientId?: string; clientSecret?: string; scope?: string; audience?: string; redirectUri?: string; state?: string; username?: string; password?: string; pkce?: boolean; codeVerifier?: string; code?: string; accessToken?: string; refreshToken?: string; tokenType?: string; expiresAt?: number; tokenPrefix?: string; clientAuth?: string; }
+  | { type: "oauth2"; grant?: string; authUrl?: string; tokenUrl?: string; deviceAuthorizationEndpoint?: string; clientId?: string; clientSecret?: string; scope?: string; audience?: string; redirectUri?: string; state?: string; username?: string; password?: string; pkce?: boolean; codeVerifier?: string; code?: string; accessToken?: string; refreshToken?: string; tokenType?: string; expiresAt?: number; tokenPrefix?: string; clientAuth?: string; }
   | { type: "awsSigV4"; accessKeyId?: string; secretAccessKey?: string; sessionToken?: string; region?: string; service?: string; signQuery?: boolean; expiresIn?: number; unsignedPayload?: boolean; }
   | { type: "mtls"; certPem?: string; keyPem?: string; caPem?: string; p12Base64?: string; passphrase?: string; minTlsVersion?: string; serverName?: string; }
   ;

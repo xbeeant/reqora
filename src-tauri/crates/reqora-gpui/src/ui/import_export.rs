@@ -28,7 +28,7 @@ use super::widgets::{
 };
 
 const ACCEPT_LIST: &[&str] = &[
-    "json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru",
+    "json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru", "zip",
 ];
 
 fn mf(cx: &Cx<'_>, key: &str) -> String {
@@ -73,6 +73,7 @@ fn format_label_key(format: &str) -> &'static str {
         "httpie" => "modals.importExport.format.httpie",
         "bruno" => "modals.importExport.format.bruno",
         "test-assets" => "modals.importExport.format.testAssets",
+        "reqora-zip" => "modals.importExport.format.zipPack",
         _ => "modals.importExport.format.unknown",
     }
 }
@@ -261,7 +262,9 @@ fn preview_card(cx: &Cx<'_>, preview: &ImportPreview, target_id: &str, folder_ch
             col = col.child(label(cx.t("modals.importExport.variablesList").replace("{names}", &preview.variable_names.join("、")), 10., p.ink_soft));
         }
         let env_only = preview.format == "postman-env";
-        let destination_text = if env_only {
+        let destination_text = if preview.format == "reqora-zip" {
+            "ZIP / 多 workspace 包将按原包内集合名称分别新建集合并合并环境（保留包内文件夹结构）".to_string()
+        } else if env_only {
             cx.t("modals.importExport.envOnlyHint")
         } else {
             cx.t("modals.importExport.importDestination").replace("{target}", destination)
@@ -281,7 +284,7 @@ fn preview_card(cx: &Cx<'_>, preview: &ImportPreview, target_id: &str, folder_ch
             }
             col = col.child(warnings);
         }
-        if target_id != NEW_COLLECTION && folder_choice == NEW_FOLDER && new_folder.trim().is_empty() {
+        if preview.format != "reqora-zip" && target_id != NEW_COLLECTION && folder_choice == NEW_FOLDER && new_folder.trim().is_empty() {
             confirm_disabled = true;
             col = col.child(div().rounded(px(6.)).bg(p.warn_soft).px(px(8.)).py(px(5.))
                 .child(label(cx.t("modals.importExport.folderMissing"), 10., p.warn)));
@@ -377,9 +380,12 @@ fn import_view(cx: &Cx<'_>) -> Div {
 
     let paste_text = mf(cx, "import.text");
     let mut col = div().flex().flex_col().gap(px(8.)).min_h(px(0.));
-    col = col.child(div().flex().items_center().gap(px(8.))
+    col = col.child(div().flex().items_center().gap(px(8.)).flex_wrap()
         .child(button(cx, "ie-choose-file", if pending_preview(cx).is_some() { cx.t("modals.importExport.rechooseFile") } else { cx.t("modals.importExport.chooseFile") }, || {
             Intent::TransferOp(serde_json::json!({ "op": "pick-import-file" }))
+        }))
+        .child(button(cx, "ie-choose-zip-multi", "ZIP / 多文件 / 多 workspace 导入", || {
+            Intent::TransferOp(serde_json::json!({ "op": "pick-import-file", "multi": true }))
         }))
         .child(label(format!("accept: {}", ACCEPT_LIST.iter().map(|ext| format!(".{ext}")).collect::<Vec<_>>().join(" ")), 9.5, p.ink_faint)));
     col = col.child(import_format_cards(cx));
@@ -500,6 +506,13 @@ fn export_view(cx: &Cx<'_>) -> Div {
         .child(label(versions, 10., p.ink_faint)));
     col = col.child(cards);
     col = col.child(hint_card(cx.t("modals.importExport.exportHint"), &p));
+    col = col.child(div().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface_muted).p(px(10.))
+        .flex().flex_col().gap(px(6.))
+        .child(label("ZIP / 多 workspace 打包导出", 11., p.ink).font_weight(FontWeight::SEMIBOLD))
+        .child(label("将全部集合按各自 Postman v2.1 文件、环境文件及 reqora-pack.json 清单打包为单个 ZIP，自动脱敏密钥，导入时按目录结构还原。", 10., p.ink_faint))
+        .child(button(cx, "ie-export-zip-pack", "导出 ZIP 工作区包 (.zip)", || {
+            Intent::TransferOp(serde_json::json!({ "op": "export-zip-pack", "includeEnvironments": true }))
+        })));
     col = col.child(hint_card(cx.t("modals.importExport.exportScopeHint"), &p));
     col = col.child(div().rounded(px(8.)).border_1().border_color(p.border).bg(p.surface_muted).p(px(10.))
         .flex().flex_col().gap(px(6.))
@@ -599,8 +612,8 @@ mod tests {
 
     #[test]
     fn format_label_keys_exist_in_dictionary() {
-        for key in ["postman", "postman-env", "openapi", "insomnia", "har", "curl", "http", "hurl", "httpie", "bruno", "test-assets", "unknown"] {
-            let i18n_key = format!("modals.importExport.format.{}", key.replace("postman-env", "postmanEnv").replace("test-assets", "testAssets"));
+        for key in ["postman", "postman-env", "openapi", "insomnia", "har", "curl", "http", "hurl", "httpie", "bruno", "test-assets", "zip-pack", "unknown"] {
+            let i18n_key = format!("modals.importExport.format.{}", key.replace("postman-env", "postmanEnv").replace("test-assets", "testAssets").replace("zip-pack", "zipPack"));
             assert!(crate::i18n::has_key(&i18n_key), "{i18n_key}");
             assert!(crate::i18n::has_key(format_label_key(key)), "{key}");
         }

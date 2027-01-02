@@ -33,11 +33,13 @@
 ## ✨ 核心特性
 
 - **统一请求模型**：环境变量、集合鉴权、前置 / 后置脚本、断言、响应提取，一套语义贯穿所有协议。
+- **灵活代理**：支持 HTTP(S) 与 SOCKS5 / SOCKS5H（`socks5://` 本地解析域名、`socks5h://` 远端解析域名），请求级可覆盖全局代理。
 - **用例与场景**：为请求挂测试用例（正向 / 负向），用条件、循环、等待、变量提取编排多步链路，再打包成套件批量回归。
 - **可复现证据**：每次运行产出确定性、可 diff 的 `reqora.run.v1` 证据，可导出 JUnit XML 与 JSON 报告，接入 CI 门禁。
 - **同一发送链**：GPUI 桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与共享纯逻辑；模板解析等少数纯计算在 TS 与 Rust 各有一份镜像实现，由共享 golden vectors 双向约束（见 `test/dualImplementation.test.mjs` 与 `docs/ARCHITECTURE.md`），不得各自漂移。
 - **AI 原生**：26 个 MCP 工具覆盖检索、编写、执行与诊断；读取默认可用，写入需显式 `--allow-write`。
 - **同步与协作**：Automerge CRDT 变更日志 + Git 双向同步通道，配合可选的自托管 Spring Boot 协作后端。
+- **OAuth 2.0**：支持授权码 + PKCE S256、客户端凭证、密码、隐式与设备流（RFC 8628 Device Code，含轮询退避/超时/拒绝处理），支持本地回环回调自动换 token 或粘贴回调 URL。
 - **隐私设计**：外发物统一脱敏；标记为「私密」的变量永不出本机；日志只记录元信息，不落 URL、请求体与 token。
 - **保险库**：凭据字段级 AES-256-GCM 加密，主密钥优先托管给 OS 钥匙串（macOS Keychain / Linux Secret Service）。
 
@@ -45,7 +47,7 @@
 
 | 协议 | 说明 |
 | --- | --- |
-| HTTP / HTTPS | 主力协议，含环境变量、鉴权、Cookie、重定向、分段计时与流式响应；GraphQL 请求走此通道 |
+| HTTP / HTTPS | 主力协议，含自定义 HTTP 方法（PROPFIND/MKCOL/REPORT 等合法 token）、22 种代码生成目标、环境变量、鉴权、Cookie、重定向、分段计时与流式响应；GraphQL 请求走此通道，GraphQL Subscription 可一键切到 WS (`graphql-transport-ws`) 或 SSE 订阅并实时合并数据 |
 | gRPC | gRPC 调用面板 |
 | WebSocket | 连接、收发消息时间线 |
 | SSE | 流式事件读取 |
@@ -123,7 +125,7 @@ node --test test/dualImplementation.test.mjs
 
 ## 🧭 桌面 · CLI · MCP
 
-**桌面端（GPUI）** —— 原生 GUI：请求编辑、集合与环境、用例 / 场景 / 套件、本地 HTML 文档导出、Git 同步与设置中心。数据落在应用数据目录，每项目一个 `workspace.db`。
+**桌面端（GPUI）** —— 原生 GUI：请求编辑、集合与环境、ZIP / 多 workspace 打包导入导出、一键整库加密备份与按份数轮转、用例 / 场景 / 套件、本地 HTML 文档导出、Git 同步与设置中心。数据落在应用数据目录，每项目一个 `workspace.db`。
 
 **命令行（CLI）** —— 把回归搬进终端与 CI：
 
@@ -137,7 +139,7 @@ reqora export --all --out ./reqora-export    # 导出全部格式 + 测试资产
 reqora --help
 ```
 
-工作区优先级为 `--workspace` → `$REQORA_WORKSPACE` → 桌面端当前项目；脚本与桌面端共用同一份 helper 源码，在 `node:vm` 中执行；导出包默认确定性输出，在没有安装 Reqora 的机器上也能阅读。
+工作区优先级为 `--workspace` → `$REQORA_WORKSPACE` → 桌面端当前项目；脚本与桌面端共用同一份 helper 源码（内置白名单 `lodash`/`crypto`/`crypto-js`/`cheerio`/XML 模块与 `pm.*` 核心兼容 API），在 `node:vm` 中执行；导出包默认确定性输出，在没有安装 Reqora 的机器上也能阅读。
 
 **MCP 服务** —— 让 AI 直接操作本机工作台：
 

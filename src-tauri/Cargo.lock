@@ -7975,6 +7975,8 @@ name = "reqora-gpui"
 version = "0.0.4"
 dependencies = [
  "base64 0.22.1",
+ "crc32fast",
+ "flate2",
  "futures-util",
  "gpui-kit",
  "libc",
@@ -7985,6 +7987,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rfd",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "smol",

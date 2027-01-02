@@ -44,7 +44,7 @@ pub enum ContextMenuTarget {
     EnvPicker { width: f32, estimated_height: f32 },
     /// Web `ProjectSwitcher` topbar dropdown.
     ProjectPicker { width: f32 },
-    /// Web `RequestEditor` HTTP method `<select>` (7 fixed methods).
+    /// HTTP method dropdown: standard verbs, common extension verbs and custom entry.
     MethodPicker { current: String },
     /// Web `Sidebar` history kind `<select>`.
     HistoryKindPicker { current: String },
@@ -85,7 +85,7 @@ impl ContextMenu {
             ContextMenuTarget::Tab { .. } => (190., 190.),
             ContextMenuTarget::EnvPicker { width, estimated_height, .. } => (*width, *estimated_height),
             ContextMenuTarget::ProjectPicker { width, .. } => (*width, 320.),
-            ContextMenuTarget::MethodPicker { .. } => (112., 224.),
+            ContextMenuTarget::MethodPicker { .. } => (150., 360.),
             ContextMenuTarget::HistoryKindPicker { .. } => (140., 200.),
             ContextMenuTarget::DraftSelect { options, .. }
             | ContextMenuTarget::ModalSelect { options, .. }
@@ -479,17 +479,27 @@ fn project_picker_items(cx: &Cx<'_>, _target: &ContextMenuTarget, highlight: Opt
     rows
 }
 
-/// Web `RequestEditor.tsx:354` HTTP method `<select>` — 7 fixed methods.
+/// Standard methods first (preserving the Web order), then common extension methods.
 const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const EXTRA_HTTP_METHODS: [&str; 6] = ["PROPFIND", "MKCOL", "REPORT", "TRACE", "CONNECT", "MERGE"];
 
 fn method_picker_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight: Option<usize>) -> Vec<Div> {
     let ContextMenuTarget::MethodPicker { current } = target else {
         return Vec::new();
     };
-    HTTP_METHODS.iter().enumerate().map(|(index, method)| {
+    let custom_index = HTTP_METHODS.len() + EXTRA_HTTP_METHODS.len();
+    let mut rows: Vec<Div> = HTTP_METHODS.iter().chain(EXTRA_HTTP_METHODS.iter()).enumerate().map(|(index, method)| {
         picker_item(cx, (*method).to_string(), None, method == current, highlight == Some(index),
             vec![Intent::SetDraftField("method".into(), (*method).to_string())])
-    }).collect()
+    }).collect();
+    let custom_label = if !HTTP_METHODS.contains(&current.as_str()) && !EXTRA_HTTP_METHODS.contains(&current.as_str()) && !current.is_empty() {
+        format!("自定义：{current}")
+    } else {
+        "自定义方法…".to_string()
+    };
+    rows.push(picker_item(cx, custom_label, None, false, highlight == Some(custom_index),
+        vec![Intent::OpenModal("custom-method".into())]));
+    rows
 }
 
 /// Web `Sidebar.tsx:1102-1114` history kind `<select>` — 5 options.
@@ -618,7 +628,7 @@ pub fn picker_action_count(snap: &crate::workspace::WorkspaceSnapshot, target: &
             1 + envs + 2
         }
         ContextMenuTarget::ProjectPicker { .. } => snap.projects.len() + 2,
-        ContextMenuTarget::MethodPicker { .. } => HTTP_METHODS.len(),
+        ContextMenuTarget::MethodPicker { .. } => HTTP_METHODS.len() + EXTRA_HTTP_METHODS.len() + 1,
         ContextMenuTarget::HistoryKindPicker { .. } => HISTORY_KINDS.len(),
         ContextMenuTarget::DraftSelect { options, .. }
         | ContextMenuTarget::ModalSelect { options, .. }
@@ -665,7 +675,8 @@ pub fn initial_highlight(
                 .min(count - 1))
         }
         ContextMenuTarget::MethodPicker { current } => Some(
-            HTTP_METHODS.iter().position(|method| method == current).unwrap_or(0)
+            HTTP_METHODS.iter().chain(EXTRA_HTTP_METHODS.iter()).position(|method| method == current)
+                .unwrap_or(HTTP_METHODS.len() + EXTRA_HTTP_METHODS.len())
         ),
         ContextMenuTarget::HistoryKindPicker { current } => Some(
             HISTORY_KINDS.iter().position(|(kind, _)| kind == current).unwrap_or(0)
@@ -716,9 +727,15 @@ pub fn picker_intents(snap: &crate::workspace::WorkspaceSnapshot, target: &Conte
                 vec![]
             }
         }
-        ContextMenuTarget::MethodPicker { .. } => HTTP_METHODS.get(index)
-            .map(|method| vec![Intent::SetDraftField("method".into(), (*method).to_string())])
-            .unwrap_or_default(),
+        ContextMenuTarget::MethodPicker { .. } => {
+            if let Some(method) = HTTP_METHODS.iter().chain(EXTRA_HTTP_METHODS.iter()).nth(index) {
+                vec![Intent::SetDraftField("method".into(), (*method).to_string())]
+            } else if index == HTTP_METHODS.len() + EXTRA_HTTP_METHODS.len() {
+                vec![Intent::OpenModal("custom-method".into())]
+            } else {
+                vec![]
+            }
+        },
         ContextMenuTarget::HistoryKindPicker { .. } => HISTORY_KINDS.get(index)
             .map(|(kind, _)| vec![Intent::SetHistoryKind((*kind).to_string())])
             .unwrap_or_default(),
@@ -787,7 +804,7 @@ pub fn overlay(
     let width = match &menu.target {
         ContextMenuTarget::Tab { .. } => 190.,
         ContextMenuTarget::EnvPicker { width, .. } | ContextMenuTarget::ProjectPicker { width, .. } => *width,
-        ContextMenuTarget::MethodPicker { .. } => 112.,
+        ContextMenuTarget::MethodPicker { .. } => 150.,
         ContextMenuTarget::HistoryKindPicker { .. } => 140.,
         ContextMenuTarget::DraftSelect { .. }
         | ContextMenuTarget::ModalSelect { .. }
@@ -994,13 +1011,13 @@ mod tests {
     }
 
     #[test]
-    fn method_picker_exposes_all_seven_http_methods_in_web_order() {
+    fn method_picker_exposes_standard_extension_and_custom_methods() {
         let snap = crate::workspace::WorkspaceSnapshot {
             draft: json!({ "method": "GET", "protocol": "http" }),
             ..Default::default()
         };
         let target = ContextMenuTarget::MethodPicker { current: "GET".into() };
-        assert_eq!(picker_action_count(&snap, &target), 7);
+        assert_eq!(picker_action_count(&snap, &target), HTTP_METHODS.len() + EXTRA_HTTP_METHODS.len() + 1);
         for (index, method) in HTTP_METHODS.iter().enumerate() {
             let intents = picker_intents(&snap, &target, index);
             assert!(
@@ -1011,6 +1028,8 @@ mod tests {
             assert!(matches!(click.as_slice(), [Intent::CloseContextMenu, Intent::SetDraftField(..)]));
         }
         assert_eq!(HTTP_METHODS, ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+        let last = picker_intents(&snap, &target, picker_action_count(&snap, &target) - 1);
+        assert!(matches!(last.as_slice(), [Intent::OpenModal(name)] if name == "custom-method"));
     }
 
     #[test]

@@ -733,6 +733,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                         ("clientCredentials".to_string(), t("request.editor.oauth.grant.clientCredentials")),
                         ("password".to_string(), t("request.editor.oauth.grant.password")),
                         ("implicit".to_string(), t("request.editor.oauth.grant.implicit")),
+                        ("deviceCode".to_string(), t("request.editor.oauth.grant.deviceCode")),
                     ];
                     let client_auth_options = vec![
                         ("body".to_string(), t("request.editor.oauth.clientAuth.body")),
@@ -744,11 +745,12 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                     let is_password = grant == "password";
                     let mut grid = div().flex().flex_wrap().gap(px(10.))
                         .child(auth_select_box(cx, &t("request.editor.oauth.label.grant"), grant_label, "auth.grant",
-                            t("request.editor.oauth.label.grant"), grant_options, grant.clone(), 360., 270.))
+                            t("request.editor.oauth.label.grant"), grant_options, grant.clone(), 360., 300.))
                         .child(auth_select_box(cx, &t("request.editor.oauth.label.clientAuth"), client_auth_label, "auth.clientAuth",
                             t("request.editor.oauth.label.clientAuth"), client_auth_options, client_auth, 470., 270.))
                         .child(auth_field(cx, &t("request.editor.oauth.label.authUrl"), "auth.authUrl", "https://idp.example.com/oauth2/authorize"))
                         .child(auth_field(cx, &t("request.editor.oauth.label.tokenUrl"), "auth.tokenUrl", "https://idp.example.com/oauth2/token"))
+                        .child(auth_field(cx, &t("request.editor.oauth.label.deviceEndpoint"), "auth.deviceAuthorizationEndpoint", "https://idp.example.com/oauth2/device/code"))
                         .child(auth_field(cx, "Client ID", "auth.clientId", "client-id"))
                         .child(auth_field(cx, "Client Secret", "auth.clientSecret", "{{clientSecret}}"))
                         .child(auth_field(cx, &t("request.editor.oauth.label.scope"), "auth.scope", "openid profile"))
@@ -781,6 +783,29 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                             if auth_str("refreshToken").is_empty() { String::new() } else { t("request.editor.oauth.hasRefresh") },
                             t("request.editor.oauth.tokenLocalOnly")), &p));
                     }
+                    if grant == "deviceCode" {
+                        col = col.child(div().flex().items_center().gap(px(8.))
+                            .child(wb_button(cx, "oauth-device-start", BtnKind::Primary, None, t("request.editor.oauth.startDevice"), || {
+                                Intent::OAuth2Op(serde_json::json!({ "op": "device-start" }))
+                            }))
+                            .child(button(cx, "oauth-device-cancel", t("request.editor.oauth.cancelDevice"), || {
+                                Intent::OAuth2Op(serde_json::json!({ "op": "device-cancel" }))
+                            })));
+                        if let Some(status) = cx.snap.modal_fields.get("oauth.deviceStatus").filter(|s| !s.is_empty()) {
+                            col = col.child(hint_card(status.clone(), &p));
+                        }
+                        if let Some(code) = cx.snap.modal_fields.get("oauth.deviceUserCode").filter(|s| !s.is_empty()) {
+                            col = col.child(raw_label(format!("用户验证码 User Code: {code}"), 15., p.brand[6]));
+                        }
+                        if let Some(url) = cx.snap.modal_fields.get("oauth.deviceVerifyUrl").filter(|s| !s.is_empty()) {
+                            col = col.child(div().flex().items_center().gap(px(8.))
+                                .child(raw_mono(url.clone(), 10.5, p.ink))
+                                .child(button(cx, "oauth-device-open", "在浏览器打开", {
+                                    let url = url.clone();
+                                    move || Intent::OpenExternalUrl(url.clone())
+                                })));
+                        }
+                    }
                     let get_token_intent = if is_auth_code || grant == "implicit" {
                         Intent::OAuth2Op(serde_json::json!({ "op": "authorize" }))
                     } else {
@@ -792,8 +817,11 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                         actions = actions.child(button(cx, "oauth-exchange", t("request.editor.oauth.exchange"), || {
                             Intent::OAuth2Op(serde_json::json!({ "op": "exchange" }))
                         }));
+                        actions = actions.child(button(cx, "oauth-callback-listen", t("request.editor.oauth.listenCallback"), || {
+                            Intent::OAuth2Op(serde_json::json!({ "op": "callback-listen" }))
+                        }));
                     }
-                    col = col.child(actions);
+                    if grant != "deviceCode" { col = col.child(actions); }
                     if is_auth_code {
                         col = col.child(auth_field(cx, &t("request.editor.oauth.label.code"), "auth.code", &t("request.editor.oauth.placeholder.code")));
                     }
@@ -920,7 +948,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 .child(toggle_row(cx, "使用 Cookie 罐", "由 reqora-core CookieStore 管理，请求间共享", "useCookies", cookies))
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().w(px(112.)).child(label("代理 URL", 11., p.ink)))
-                    .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "draft.proxyUrl", "代理地址（留空不使用代理）", 30.))))
+                    .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "draft.proxyUrl", "http:// 或 socks5:// / socks5h:// 代理地址（留空用全局）", 30.))))
                 .child(div().flex().items_center().gap(px(6.)).pt(px(6.))
                     .child(button(cx, "req-settings-global", "打开全局设置中心", || Intent::OpenModal("settings".into())))
                     .child(button(cx, "req-settings-ai", "AI 生成请求", || Intent::OpenModal("ai-generate".into()))))

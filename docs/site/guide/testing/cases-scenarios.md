@@ -43,3 +43,16 @@ title: 用例与场景
 - 数据库步骤只能在桌面端执行。
 - 前置脚本报错会阻断发送；`test()` 结果计入断言和 JUnit。
 - 外部引擎与桌面引擎的能力差异会在运行证据中如实标注。
+
+### 脚本内置白名单模块与 Postman `pm.*` 兼容
+
+前置/后置脚本与 CLI `run` 共用同一份 `WORKER_HELPERS_SOURCE` 运行时，无需安装 npm 包即可使用以下内置模块：
+
+| 模块 | 引入方式 | 说明 |
+| --- | --- | --- |
+| `lodash` 子集 | 直接使用 `_` / `lodash`，或 `const _ = require('lodash')` | `_.get` / `_.set` / `_.pick` / `_.omit` / `_.groupBy` / `_.sortBy` / `_.uniqBy` / `_.chunk` / `_.merge` / `_.cloneDeep` / `_.isEqual` 等纯函数，自动过滤 `__proto__` 污染键 |
+| 哈希与 HMAC | `require('crypto')` 或全局 `crypto` / `CryptoJS` | 同步纯 JS MD5、SHA1、SHA256 与 HMAC；`crypto.createHash('sha256').update(s).digest('hex')`；另有异步 `await sha256(text)`、`await hmac(alg, key, text)` |
+| `cheerio` / XML | `cheerio.load(html)` 或 `const $ = require('cheerio').load(html)` / `require('xml').parse(xml)` | 纯 JS HTML/XML 解析，支持标签、`.class`、`#id`、属性选择器、`>` 子选择器与 `.text()` / `.html()` / `.attr()` / `.each()` / `.find()` |
+| Postman `pm.*` | 直接调用 `pm.*` | `pm.test`、`pm.expect(v).to.eql/equal/include/above/lengthOf...`、`pm.response.json()` / `pm.response.text()` / `pm.response.to.have.status(200)`、`pm.environment` / `pm.globals` / `pm.variables` |
+
+安全边界：`require` 仅接受上述白名单模块；`fs`、`child_process`、`path` 或任意第三方 npm 包会被明确拒绝并抛出中文错误。

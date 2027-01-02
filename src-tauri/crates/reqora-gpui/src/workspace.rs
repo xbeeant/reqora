@@ -24,6 +24,9 @@ tokio::task_local! {
 
 /// Maximum open centre tabs before the oldest editable tab is frozen.
 const MAX_OPEN_TABS: usize = 12;
+static OAUTH_DEVICE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OAUTH_CALLBACK_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GQL_SUB_CANCEL: std::sync::LazyLock<std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 /// Maximum captured log lines kept in memory for the console / error view.
 /// Web keeps 500 (`src/store/workspace/slices/core.ts`).
 const MAX_LOGS: usize = 500;
@@ -542,6 +545,14 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             Some((task, base, spawn_heavy))
         }).await;
         let Some((task, base, heavy)) = queued else { continue };
+        if handle_graphql_subscription_intent(&task.intent, &shared) {
+            continue;
+        }
+        if let Some(oauth_op) = oauth_background_op(&task.intent) {
+            let shared_bg = shared.clone();
+            spawn_oauth_background(oauth_op, task.generation, shared_bg);
+            continue;
+        }
         if heavy && is_heavy(&task.intent) {
             // Long-running send/protocol/run work leaves the state worker: it
             // runs on the shared runtime against a private snapshot clone and
@@ -1732,6 +1743,39 @@ pub(crate) fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, Strin
     scoped_variables(state, &state.draft)
 }
 
+/// Variables for code generation: variables marked `secret: true` are omitted
+/// from substitution so `{{name}}` stays as a placeholder instead of leaking
+/// the secret value into copied code snippets.
+pub(crate) fn codegen_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    let mut vars = env_variables(state);
+    let mut sources = Vec::new();
+    sources.push(kv_rows(&state.snapshot, "globals"));
+    let (collection, folder) = request_scope_location(state, &state.draft);
+    if let Some(collection) = collection {
+        let configs = collection.get("folderConfigs").and_then(Value::as_object);
+        for path in folder_chain(&folder) {
+            if let Some(config) = configs.and_then(|map| map.get(&path)) {
+                sources.push(kv_rows(config, "variables"));
+            }
+        }
+        sources.push(kv_rows(collection, "variables"));
+    }
+    if let Some(env) = active_environment(state) {
+        sources.push(kv_rows(env, "variables"));
+    }
+    sources.push(kv_rows(&state.snapshot, "localVariables"));
+    for rows in sources {
+        for row in rows {
+            if row.get("secret").and_then(Value::as_bool) == Some(true)
+                && let Some(key) = row.get("key").and_then(Value::as_str)
+            {
+                vars.remove(key);
+            }
+        }
+    }
+    vars
+}
+
 /// Environment values offered as autocomplete previews. Secret rows keep their
 /// key available for completion but never expose the stored value to the UI.
 #[cfg(test)]
@@ -2683,6 +2727,8 @@ fn request_settings(draft: &Value, settings: &Value) -> Value {
         }
         if let Some(proxy) = draft.get("proxyUrl").and_then(Value::as_str).map(str::trim).filter(|proxy| !proxy.is_empty()) {
             obj.insert("proxyUrl".into(), json!(proxy));
+        } else if draft.get("proxyUrl").and_then(Value::as_str).is_some_and(|v| v.trim().is_empty()) {
+            obj.remove("proxyUrl");
         }
         if let Some(value) = draft.get("useCookies").and_then(Value::as_bool) {
             obj.insert("manageCookies".into(), json!(value));
@@ -2735,6 +2781,11 @@ async fn send_http_draft_inner(
     let effective = collection_auth_for_draft(state, &draft);
     let effective = apply_global_headers_to_draft(state, &effective);
     let settings = request_settings(&effective, &base_settings);
+    if let Some(proxy) = settings.get("proxyUrl").and_then(Value::as_str).filter(|p| !p.trim().is_empty())
+        && let Err(error) = reqora_core::service::http::parse_proxy_url(proxy)
+    {
+        return json!({ "ok": false, "status": 0, "error": error.to_string() });
+    }
     let live_stream = allow_live_stream
         && crate::engine::should_use_stream(&effective)
         && STREAM_PROGRESS_TX.try_with(Clone::clone).ok().zip(STREAM_PROGRESS_GEN.try_with(|g| *g).ok()).is_some();
@@ -6629,6 +6680,11 @@ fn validate_settings_draft(state: &WorkspaceSnapshot) -> Result<(), String> {
             _ => {}
         }
     }
+    if let Some(raw) = state.modal_fields.get("settingDraft.proxyUrl").map(String::as_str)
+        && !raw.trim().is_empty()
+    {
+        reqora_core::service::http::parse_proxy_url(raw).map_err(|e| e.to_string())?;
+    }
     for (mib_key, bytes_key, _) in LIMIT_MIB_DRAFT {
         let Some(raw) = state
             .modal_fields
@@ -6716,6 +6772,18 @@ fn reload_after_data_root(state: &mut WorkspaceSnapshot) -> Result<(), String> {
     Ok(())
 }
 
+fn refresh_backup_list(state: &mut WorkspaceSnapshot) {
+    let list = crate::engine::store_dir().ok()
+        .and_then(|d| crate::backup::list_backups(&d.join("backups")).ok())
+        .unwrap_or_default();
+    let rows: Vec<Value> = list.into_iter().map(|r| json!({
+        "name": r.name,
+        "sizeKb": (r.size / 1024).max(1),
+        "path": r.path.to_string_lossy(),
+    })).collect();
+    state.modal_fields.insert("backup.list".into(), Value::Array(rows).to_string());
+}
+
 async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
     let lang = crate::i18n::Lang::from_code(&state.lang);
@@ -6800,6 +6868,91 @@ async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 state.settings_tab = "projects".into();
                 state.modal_fields.remove("project.newName");
                 init_settings_draft(state);
+            }
+        }
+        "backup-create" => {
+            let password = state.modal_fields.get("backup.password").cloned().unwrap_or_default();
+            let retention = state.modal_fields.get("backup.retention").and_then(|r| r.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(crate::backup::DEFAULT_RETENTION);
+            let result = crate::engine::store_dir().and_then(|dir| {
+                let backup_dir = dir.join("backups");
+                crate::backup::create_encrypted_backup(&dir.join("workspace.db"), &backup_dir, &password, retention)
+            });
+            match result {
+                Ok((rec, bytes, rotated)) => {
+                    refresh_backup_list(state);
+                    state.modal_fields.remove("backup.password");
+                    let msg = format!("已加密备份 {}（{} KB），按保留数 {} 轮转清理 {} 份旧备份", rec.name, bytes / 1024, retention, rotated);
+                    state.modal_fields.insert("settings.rootNotice".into(), msg.clone());
+                    state.modal_fields.remove("settings.rootError");
+                    toast(state, "ok", msg);
+                }
+                Err(error) => {
+                    state.modal_fields.insert("settings.rootError".into(), error.clone());
+                    state.modal_fields.remove("settings.rootNotice");
+                    state.error = Some(error);
+                }
+            }
+        }
+        "backup-refresh" => {
+            refresh_backup_list(state);
+            state.modal_fields.remove("settings.rootError");
+        }
+        "backup-restore" => {
+            let password = state.modal_fields.get("backup.password").cloned().unwrap_or_default();
+            let picked = if let Some(p) = payload.get("path").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) {
+                std::path::PathBuf::from(p)
+            } else {
+                let mut dialog = rfd::AsyncFileDialog::new().add_filter("Reqora 加密备份 (.rkb)", &["rkb"]);
+                if let Ok(dir) = crate::engine::store_dir() {
+                    dialog = dialog.set_directory(dir.join("backups"));
+                }
+                let Some(handle) = dialog.pick_file().await else { return };
+                handle.path().to_path_buf()
+            };
+            let cur_dir = match crate::engine::store_dir() {
+                Ok(d) => d,
+                Err(error) => {
+                    state.modal_fields.insert("settings.rootError".into(), error);
+                    return;
+                }
+            };
+            let stage_dir = cur_dir.parent().unwrap_or(&cur_dir).join(format!(".reqora-restore-{}", now_ms()));
+            match crate::backup::verify_and_stage_backup(&picked, &password, &stage_dir) {
+                Ok(staged_db) => {
+                    // Keep a safety copy of current DB in memory/backup before replacing.
+                    let safety = crate::engine::backup_workspace("before-restore");
+                    match std::fs::copy(&staged_db, cur_dir.join("workspace.db")) {
+                        Ok(_) => {
+                            let _ = std::fs::remove_file(cur_dir.join("workspace.db-wal"));
+                            let _ = std::fs::remove_file(cur_dir.join("workspace.db-shm"));
+                            let _ = std::fs::remove_dir_all(&stage_dir);
+                            if let Err(error) = crate::engine::switch_store_dir(cur_dir.clone()) {
+                                state.modal_fields.insert("settings.rootError".into(), format!("恢复后重开数据库失败：{error}"));
+                            } else if let Err(error) = reload_after_data_root(state) {
+                                state.modal_fields.insert("settings.rootError".into(), format!("恢复后重新加载工作区失败：{error}"));
+                            } else {
+                                state.modal = "settings".into();
+                                state.settings_tab = "projects".into();
+                                state.modal_fields.remove("backup.password");
+                                refresh_backup_list(state);
+                                let msg = format!("已从加密备份恢复 {}（SQLite 完整性校验通过）", picked.file_name().and_then(|n| n.to_str()).unwrap_or(""));
+                                state.modal_fields.insert("settings.rootNotice".into(), msg.clone());
+                                state.modal_fields.remove("settings.rootError");
+                                toast(state, "ok", msg);
+                            }
+                        }
+                        Err(error) => {
+                            let _ = std::fs::remove_dir_all(&stage_dir);
+                            state.modal_fields.insert("settings.rootError".into(), format!("写入恢复数据库失败（安全备份：{safety:?}）：{error}"));
+                        }
+                    }
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    state.modal_fields.insert("settings.rootError".into(), error.clone());
+                    state.modal_fields.remove("settings.rootNotice");
+                    state.error = Some(error);
+                }
             }
         }
         "pick-data-root" => {
@@ -7254,6 +7407,284 @@ fn store_oauth2_token(state: &mut WorkspaceSnapshot, token: reqora_core::service
     state.modal_fields.insert("oauth.hint".into(), crate::i18n::t_for(lang, "request.editor.oauth.hint.authorized"));
 }
 
+
+
+fn build_oauth2_cfg_from_value(auth: &Value) -> reqora_core::service::auth::OAuth2Config {
+    let field = |key: &str| auth.get(key).and_then(Value::as_str).map(str::to_string);
+    reqora_core::service::auth::OAuth2Config {
+        grant: field("grant").unwrap_or_else(|| "authorizationCode".into()),
+        token_url: field("tokenUrl"),
+        auth_url: field("authUrl"),
+        device_authorization_endpoint: field("deviceAuthorizationEndpoint"),
+        client_id: field("clientId"),
+        client_secret: field("clientSecret"),
+        scope: field("scope"),
+        audience: field("audience"),
+        redirect_uri: field("redirectUri"),
+        username: field("username"),
+        password: field("password"),
+        code: field("code"),
+        code_verifier: field("codeVerifier"),
+        access_token: field("accessToken"),
+        refresh_token: field("refreshToken"),
+        token_type: field("tokenType"),
+        expires_at: auth.get("expiresAt").and_then(Value::as_i64),
+        token_prefix: field("tokenPrefix"),
+        client_auth: field("clientAuth"),
+    }
+}
+
+fn oauth2_token_value(token: &reqora_core::service::auth::OAuth2TokenState) -> Value {
+    json!({
+        "accessToken": token.access_token,
+        "refreshToken": token.refresh_token,
+        "tokenType": token.token_type,
+        "expiresAt": token.expires_at,
+    })
+}
+
+fn apply_oauth_token_json(state: &mut WorkspaceSnapshot, token: &Value) {
+    let Some(access) = token.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let access = access.to_string();
+    let token_type = token.get("tokenType").and_then(Value::as_str).unwrap_or("Bearer").to_string();
+    let refresh = token.get("refreshToken").cloned().unwrap_or(Value::Null);
+    let expires = token.get("expiresAt").cloned().unwrap_or(Value::Null);
+    modify_draft(state, |draft| {
+        if let Some(obj) = draft_auth_object(draft) {
+            obj.insert("accessToken".into(), json!(access));
+            obj.insert("tokenType".into(), json!(token_type));
+            if !refresh.is_null() { obj.insert("refreshToken".into(), refresh); }
+            if !expires.is_null() { obj.insert("expiresAt".into(), expires); }
+            obj.remove("code");
+        }
+    });
+    state.modal_fields.remove("oauth.error");
+    state.modal_fields.remove("oauth.deviceStatus");
+    state.modal_fields.insert("oauth.hint".into(), "已获取 OAuth2 令牌并写入当前请求鉴权（仅保存在本机）。".into());
+}
+
+
+fn handle_graphql_subscription_intent(intent: &Intent, shared: &Arc<(Mutex<Shared>, Condvar)>) -> bool {
+    let Intent::ProtocolOp(payload) = intent else { return false };
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or("");
+    if !matches!(op, "graphql-sub-start" | "graphql-sub-stop") {
+        return false;
+    }
+    if op == "graphql-sub-stop" {
+        if let Ok(guard) = GQL_SUB_CANCEL.lock()
+            && let Some(token) = guard.as_ref()
+        {
+            token.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let cur = {
+            let (lock, _) = &**shared;
+            let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.snapshot.modal_fields.get("graphql.sub").cloned()
+        };
+        if let Some(cur) = cur
+            && let Ok(mut val) = serde_json::from_str::<Value>(&cur)
+            && !matches!(val.get("status").and_then(Value::as_str), Some("stopped" | "error"))
+        {
+            val["status"] = json!("stopped");
+            let sender = SenderHandle(shared.clone());
+            let _ = sender.send(Intent::SetModalField("graphql.sub".into(), val.to_string()));
+        }
+        return true;
+    }
+    let (draft, vars, base_settings) = {
+        let (lock, _) = &**shared;
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        (state.snapshot.draft.clone(), env_variables(&state.snapshot), state.snapshot.snapshot.get("settings").cloned().unwrap_or_else(|| json!({})))
+    };
+    if let Ok(mut guard) = GQL_SUB_CANCEL.lock()
+        && let Some(prev) = guard.take()
+    {
+        prev.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(mut guard) = GQL_SUB_CANCEL.lock() {
+        *guard = Some(cancel.clone());
+    }
+    let sender = SenderHandle(shared.clone());
+    let transport = payload.get("transport").and_then(Value::as_str).unwrap_or("ws").to_string();
+    let shared_err = shared.clone();
+    tokio::spawn(async move {
+        if let Err(err) = run_graphql_subscription_session(draft, vars, base_settings, transport, cancel, sender).await {
+            let sender2 = SenderHandle(shared_err.clone());
+            let cur = {
+                let (lock, _) = &*shared_err;
+                let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                st.snapshot.modal_fields.get("graphql.sub").cloned()
+            };
+            let mut val = cur.and_then(|c| serde_json::from_str::<Value>(&c).ok()).unwrap_or_else(|| json!({}));
+            val["status"] = json!("error");
+            val["error"] = json!(err);
+            let _ = sender2.send(Intent::SetModalField("graphql.sub".into(), val.to_string()));
+        }
+    });
+    true
+}
+
+async fn run_graphql_subscription_session(
+    draft: Value,
+    vars: std::collections::BTreeMap<String, String>,
+    settings: Value,
+    transport: String,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sender: SenderHandle,
+) -> Result<(), String> {
+    use crate::graphql_subscription as gs;
+    let (raw_url, query, variables) = gs::subscription_inputs(&draft, &vars)?;
+    let transport_kind = if transport == "sse" { gs::Transport::Sse } else { gs::Transport::Ws };
+    let sub_url = match transport_kind {
+        gs::Transport::Ws => gs::http_to_ws_url(&raw_url),
+        gs::Transport::Sse => gs::ws_to_http_url(&raw_url),
+    };
+    let verify_tls = draft.get("verifyTls").and_then(Value::as_bool)
+        .or_else(|| settings.get("verifyTls").and_then(Value::as_bool)).unwrap_or(true);
+    let initial = serde_json::json!({
+        "transport": transport_kind.as_str(),
+        "status": "connecting",
+        "url": sub_url,
+        "messageCount": 0,
+        "merged": Value::Null,
+        "timeline": [],
+        "error": Value::Null,
+    });
+    let _ = sender.send(Intent::SetModalField("graphql.sub".into(), initial.to_string()));
+
+    let last_progress = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_millis(500)));
+    let sender_cb = sender.clone();
+    let progress_url = sub_url.clone();
+    let on_progress: std::sync::Arc<gs::ProgressFn> = std::sync::Arc::new(move |mut snap: Value| {
+        if let Ok(mut last) = last_progress.lock() {
+            let now = std::time::Instant::now();
+            let finished = matches!(snap.get("status").and_then(Value::as_str), Some("stopped" | "error"));
+            if !finished && now.duration_since(*last).as_millis() < 120 {
+                return;
+            }
+            *last = now;
+        }
+        snap["url"] = json!(progress_url);
+        let _ = sender_cb.send(Intent::SetModalField("graphql.sub".into(), snap.to_string()));
+    });
+
+    if transport_kind == gs::Transport::Sse {
+        gs::run_sse_subscription(sub_url, query, variables, verify_tls, cancel, on_progress).await
+    } else {
+        let mut headers = gs::headers_array_to_pairs(draft.get("headers").unwrap_or(&Value::Null));
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Sec-WebSocket-Protocol")) {
+            headers.push(("Sec-WebSocket-Protocol".into(), gs::WS_SUBPROTOCOL.into()));
+        }
+        gs::run_ws_subscription(sub_url, headers, query, variables, cancel, on_progress).await
+    }
+}
+
+enum OAuthBgOp {
+    DeviceFlow { auth: Value },
+    BrowserCallback { auth: Value },
+    DeviceCancel,
+    CallbackCancel,
+}
+
+fn oauth_background_op(intent: &Intent) -> Option<OAuthBgOp> {
+    let Intent::OAuth2Op(payload) = intent else { return None };
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let auth = payload.get("auth").cloned().unwrap_or_default();
+    match op {
+        "device-start" => Some(OAuthBgOp::DeviceFlow { auth }),
+        "device-cancel" => Some(OAuthBgOp::DeviceCancel),
+        "callback-listen" => Some(OAuthBgOp::BrowserCallback { auth }),
+        "callback-cancel" => Some(OAuthBgOp::CallbackCancel),
+        _ => None,
+    }
+}
+
+fn spawn_oauth_background(op: OAuthBgOp, _generation: Generation, shared: Arc<(Mutex<Shared>, Condvar)>) {
+    match op {
+        OAuthBgOp::DeviceCancel => {
+            OAUTH_DEVICE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (lock, condvar) = &*shared;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut next = (*state.snapshot).clone();
+            next.modal_fields.insert("oauth.deviceStatus".into(), "设备流授权已取消".into());
+            state.snapshot = Arc::new(next);
+            condvar.notify_all();
+            return;
+        }
+        OAuthBgOp::CallbackCancel => {
+            OAUTH_CALLBACK_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        OAuthBgOp::DeviceFlow { .. } | OAuthBgOp::BrowserCallback { .. } => {}
+    }
+    let sender = SenderHandle(shared.clone());
+    tokio::spawn(async move {
+        let (op_name, result) = match op {
+            OAuthBgOp::DeviceFlow { auth } => {
+                OAUTH_DEVICE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                let cfg = build_oauth2_cfg_from_value(&auth);
+                match reqora_core::service::auth::request_device_authorization(&cfg).await {
+                    Ok(device) => {
+                        let summary = format!("{}|{}|{}", device.user_code, device.verification_uri, device.verification_uri_complete.clone().unwrap_or_default());
+                        // Surface user_code immediately via a WorkerDone-free lightweight intent
+                        let (lock, condvar) = &*shared;
+                        {
+                            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if !state.closed {
+                                let mut next = (*state.snapshot).clone();
+                                next.modal_fields.insert("oauth.deviceUserCode".into(), device.user_code.clone());
+                                next.modal_fields.insert("oauth.deviceVerifyUri".into(), device.verification_uri.clone());
+                                if let Some(full) = device.verification_uri_complete.clone().or(Some(format!("{}?user_code={}", device.verification_uri, device.user_code))) {
+                                    next.modal_fields.insert("oauth.deviceVerifyUrl".into(), full);
+                                }
+                                next.modal_fields.insert("oauth.deviceExpiresIn".into(), format!("{}", device.expires_in));
+                                next.modal_fields.insert("oauth.deviceStatus".into(), format!("等待浏览器授权中（每 {}s 轮询）…", device.interval));
+                                state.snapshot = Arc::new(next);
+                                let published = state.snapshot.clone();
+                                state.subscribers.retain(|tx| tx.send(published.clone()).is_ok());
+                            }
+                            let _ = summary;
+                        }
+                        condvar.notify_all();
+                        let cancel = OAUTH_DEVICE_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
+                        let _ = cancel;
+                        let outcome = reqora_core::service::auth::poll_device_token(&cfg, &device, &OAUTH_DEVICE_CANCEL).await;
+                        ("device", outcome.map(|t| oauth2_token_value(&t)).map_err(|e| e.to_string()))
+                    }
+                    Err(error) => ("device", Err(error.to_string())),
+                }
+            }
+            OAuthBgOp::BrowserCallback { auth } => {
+                OAUTH_CALLBACK_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                let cfg = build_oauth2_cfg_from_value(&auth);
+                let redirect = cfg.redirect_uri.clone().unwrap_or_default();
+                let state_id = auth.get("state").and_then(Value::as_str).unwrap_or("");
+                let res = reqora_core::service::auth::listen_loopback_callback(&redirect, state_id, 300, &OAUTH_CALLBACK_CANCEL).await;
+                match res {
+                    Ok(cb) => {
+                        if let Some(token) = cb.access_token {
+                            let expires = cb.expires_in.map(|s| now_ms() as i64 + s * 1000);
+                            ("callback", Ok(json!({ "accessToken": token, "tokenType": cb.token_type.unwrap_or_else(|| "Bearer".into()), "expiresAt": expires })))
+                        } else if let Some(code) = cb.code {
+                            let verifier = cfg.code_verifier.clone();
+                            ("callback", reqora_core::service::auth::exchange_code(&cfg, &code, verifier.as_deref()).await
+                                .map(|t| oauth2_token_value(&t)).map_err(|e| e.to_string()))
+                        } else {
+                            ("callback", Err("回调参数中没有 code 或 access_token".into()))
+                        }
+                    }
+                    Err(e) => ("callback", Err(e.to_string())),
+                }
+            }
+            _ => ("unknown", Err("未知 OAuth 后台任务".into())),
+        };
+        let _ = sender.send(Intent::OAuthBackgroundResult { op: op_name.to_string(), result });
+    });
+}
+
 async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     use reqora_core::service::auth::{OAuth2Config, authorize_url, exchange_code, oauth2_outcome, pkce_pair};
     if active_tab_frozen(state) {
@@ -7266,6 +7697,7 @@ async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         grant: field("grant").unwrap_or_else(|| "authorizationCode".into()),
         token_url: field("tokenUrl"),
         auth_url: field("authUrl"),
+        device_authorization_endpoint: field("deviceAuthorizationEndpoint"),
         client_id: field("clientId"),
         client_secret: field("clientSecret"),
         scope: field("scope"),
@@ -7305,13 +7737,36 @@ async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
         }
         "exchange" => {
-            let code = cfg.code.clone().unwrap_or_default();
-            if code.trim().is_empty() {
+            let raw_code = cfg.code.clone().unwrap_or_default();
+            if raw_code.trim().is_empty() {
                 state.modal_fields.insert("oauth.error".into(), crate::i18n::t_for(lang, "request.editor.oauth.error.authorize"));
                 return;
             }
+            let expected_state = draft_auth.get("state").and_then(Value::as_str);
+            let trimmed = raw_code.trim();
+            let looks_like_callback = trimmed.contains("code=") || trimmed.starts_with("http") || trimmed.starts_with('#') || trimmed.starts_with("error=");
+            let (code, parsed_token) = if looks_like_callback {
+                match reqora_core::service::auth::parse_callback_url(trimmed, expected_state.filter(|s| !s.is_empty())) {
+                    Ok(cb) => (cb.code.unwrap_or_default(), cb.access_token.map(|at| (at, cb.token_type, cb.expires_in))),
+                    Err(error) => {
+                        state.modal_fields.insert("oauth.error".into(), error.to_string());
+                        return;
+                    }
+                }
+            } else {
+                (trimmed.to_string(), None)
+            };
+            if let Some((at, tt, exp)) = parsed_token {
+                store_oauth2_token(state, reqora_core::service::auth::OAuth2TokenState {
+                    access_token: at,
+                    refresh_token: None,
+                    token_type: tt.unwrap_or_else(|| "Bearer".into()),
+                    expires_at: exp.map(|s| now_ms() as i64 + s * 1000),
+                });
+                return;
+            }
             let verifier = cfg.code_verifier.clone();
-            match exchange_code(&cfg, code.trim(), verifier.as_deref()).await {
+            match exchange_code(&cfg, &code, verifier.as_deref()).await {
                 Ok(token) => store_oauth2_token(state, token),
                 Err(error) => { state.modal_fields.insert("oauth.error".into(), error.to_string()); }
             }
@@ -8432,7 +8887,7 @@ fn build_import_preview(content: &str, format_hint: &str) -> crate::transfer::Im
     let input_error = if trimmed.len() > 20 * 1024 * 1024 {
         Some("导入内容超过 20MB，请拆分后再试".to_string())
     } else if trimmed.starts_with("PK\u{3}") || trimmed.starts_with("PK\u{4}") {
-        Some("暂不支持 ZIP / OpenAPI 打包文件，请先解压后再导入".to_string())
+        Some("ZIP 压缩包请使用「选择文件」按钮导入".to_string())
     } else if trimmed.is_empty() {
         Some("导入内容不能为空".to_string())
     } else {
@@ -8486,15 +8941,72 @@ fn set_import_message(state: &mut WorkspaceSnapshot, kind: &str, message: String
     state.modal_fields.insert("import.messageKind".into(), kind.into());
 }
 
+fn stage_zip_preview(state: &mut WorkspaceSnapshot, files: Vec<(String, Vec<u8>)>, name: String) {
+    let encoded: Vec<(String, String)> = files.iter().map(|(n, b)| {
+        (n.clone(), base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b))
+    }).collect();
+    let parsed = crate::zip_package::parse_multi_files(files);
+    match parsed {
+        Ok(parsed) => {
+            let preview = crate::zip_package::preview_from_result("reqora-zip", encoded.len(), &parsed);
+            state.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap_or_default());
+            state.modal_fields.insert("import.pendingContent".into(), String::new());
+            state.modal_fields.insert("import.pendingName".into(), name);
+            state.modal_fields.insert("import.pendingZipFiles".into(), serde_json::to_string(&encoded).unwrap_or_default());
+            state.modal_fields.remove("import.message");
+            state.modal_fields.remove("import.messageKind");
+        }
+        Err(error) => {
+            let preview = crate::transfer::ImportPreview {
+                format: "reqora-zip".into(),
+                error: Some(error),
+                ..Default::default()
+            };
+            state.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap_or_default());
+            state.modal_fields.insert("import.pendingContent".into(), String::new());
+            state.modal_fields.remove("import.pendingZipFiles");
+        }
+    }
+}
+
 async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     use crate::transfer::{ImportPreview, ImportTarget, NEW_COLLECTION, NEW_FOLDER};
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
     match op.as_str() {
         "pick-import-file" => {
             let hint = payload.get("format").and_then(Value::as_str).unwrap_or_default().to_string();
+            let multi = payload.get("multi").and_then(Value::as_bool).unwrap_or(false);
             let dialog = rfd::AsyncFileDialog::new()
-                .add_filter("支持的导入格式", &["json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru"]);
-            let Some(handle) = dialog.pick_file().await else { return; };
+                .add_filter("支持的导入格式（含 ZIP 压缩包）", &["json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru", "zip"]);
+            let handles = if multi {
+                dialog.pick_files().await.unwrap_or_default()
+            } else {
+                dialog.pick_file().await.into_iter().collect()
+            };
+            if handles.len() > 1 || handles.iter().any(|h| crate::zip_package::is_zip_bytes(&std::fs::read(h.path()).unwrap_or_default())) {
+                let mut files = Vec::new();
+                let mut total = 0u64;
+                for h in &handles {
+                    if let Ok(meta) = std::fs::metadata(h.path()) {
+                        total += meta.len();
+                    }
+                    if total > crate::zip_package::MAX_ZIP_BYTES as u64 * handles.len().min(4) as u64 {
+                        set_import_message(state, "error", "所选文件总大小超过上限，请分批导入".into());
+                        return;
+                    }
+                    if let Ok(bytes) = std::fs::read(h.path()) {
+                        files.push((h.file_name(), bytes));
+                    }
+                }
+                let label = if handles.len() > 1 {
+                    format!("{} 等 {} 个文件", handles.first().map(|h| h.file_name()).unwrap_or_default(), handles.len())
+                } else {
+                    handles.first().map(|h| h.file_name()).unwrap_or_default()
+                };
+                stage_zip_preview(state, files, label);
+                return;
+            }
+            let Some(handle) = handles.into_iter().next() else { return; };
             let name = handle.file_name();
             let path = handle.path().to_path_buf();
             if let Ok(meta) = std::fs::metadata(&path)
@@ -8539,6 +9051,7 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         }
         "cancel-import" => {
             state.modal_fields.remove("import.preview");
+            state.modal_fields.remove("import.pendingZipFiles");
             state.modal_fields.remove("import.pendingContent");
             state.modal_fields.remove("import.pendingName");
             state.modal_fields.remove("import.message");
@@ -8558,6 +9071,34 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 let message = tr_state(state, "modals.importExport.parseError").replace("{error}", &error);
                 set_import_message(state, "error", message.clone());
                 state.error = Some(message);
+                return;
+            }
+            if let Some(raw_zip) = state.modal_fields.get("import.pendingZipFiles").cloned() {
+                let decoded: Vec<(String, String)> = serde_json::from_str(&raw_zip).unwrap_or_default();
+                let files: Vec<(String, Vec<u8>)> = decoded.into_iter().map(|(n, b)| {
+                    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).unwrap_or_default();
+                    (n, bytes)
+                }).collect();
+                match crate::zip_package::parse_multi_files(files) {
+                    Ok(parsed) => {
+                        let (next_snapshot, summary) = crate::zip_package::apply_package_import(&state.snapshot, &parsed);
+                        state.snapshot = next_snapshot;
+                        ensure_arrays(&mut state.snapshot);
+                        recompute_preview(state);
+                        state.modal_fields.remove("import.preview");
+                        state.modal_fields.remove("import.pendingContent");
+                        state.modal_fields.remove("import.pendingName");
+                        state.modal_fields.remove("import.pendingZipFiles");
+                        let message = format!("已导入 ZIP / 多文件包：{} 个集合、{} 个环境、{} 个新请求", parsed.collections.len(), parsed.environments.len(), summary.added_requests);
+                        set_import_message(state, "ok", message.clone());
+                        state.error = None;
+                        toast(state, "ok", message);
+                    }
+                    Err(error) => {
+                        set_import_message(state, "error", error.clone());
+                        state.error = Some(error);
+                    }
+                }
                 return;
             }
             let target_choice = state.modal_fields.get("import.targetCollection").cloned().unwrap_or_default();
@@ -8669,6 +9210,36 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             set_import_message(state, "ok", message.clone());
             state.error = None;
             toast(state, "ok", message);
+        }
+        "export-zip-pack" => {
+            let include_env = payload.get("includeEnvironments").and_then(Value::as_bool).unwrap_or(true);
+            match crate::zip_package::build_workspace_zip(&state.snapshot, include_env) {
+                Ok(zip_bytes) => {
+                    let dialog = rfd::AsyncFileDialog::new()
+                        .add_filter("Reqora 工作区 ZIP 包", &["zip"])
+                        .set_file_name("reqora-workspace-pack.zip")
+                        .save_file().await;
+                    if let Some(handle) = dialog {
+                        match std::fs::write(handle.path(), &zip_bytes) {
+                            Ok(()) => {
+                                let message = format!("已导出 ZIP 包 {}（{} 字节，密钥已脱敏）", handle.file_name(), zip_bytes.len());
+                                set_import_message(state, "ok", message.clone());
+                                state.error = None;
+                                state_toast_and_log(state, "ok", message);
+                            }
+                            Err(error) => {
+                                let message = format!("ZIP 包写入失败：{error}");
+                                state.modal_fields.insert("export.error".into(), message.clone());
+                                state.error = Some(message);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    state.modal_fields.insert("export.error".into(), error.clone());
+                    state.error = Some(error);
+                }
+            }
         }
         "export-run" => {
             let current_format = state.modal_fields.get("export.format").cloned().unwrap_or_default();
@@ -9170,6 +9741,11 @@ async fn apply_inner(
                     state.modal_fields.insert("export.family".into(), "postman".into());
                     state.modal_fields.insert("export.format".into(), "postman-v21".into());
                 }
+                if name == "custom-method" {
+                    let current = state.draft.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
+                    state.modal_fields.insert("customMethod.value".into(), current);
+                    state.modal_fields.remove("method.error");
+                }
                 state.modal = name;
             }
         }
@@ -9254,7 +9830,32 @@ async fn apply_inner(
         }
         Intent::SetFindQuery(query) => { state.find_query = query; }
         Intent::SetMethod(method) => {
-            modify_draft(&mut state, |draft| { draft["method"] = json!(method.to_ascii_uppercase()); });
+            match reqora_core::service::http::parse_method(&method) {
+                Ok(parsed) => {
+                    state.modal_fields.remove("method.error");
+                    modify_draft(&mut state, |draft| { draft["method"] = json!(parsed.as_str()); });
+                }
+                Err(error) => { state.error = Some(error.to_string()); }
+            }
+        }
+        Intent::ApplyCustomMethod(method) => {
+            match reqora_core::service::http::parse_method(&method) {
+                Ok(parsed) => {
+                    state.modal_fields.remove("method.error");
+                    if !active_tab_frozen(&state) {
+                        modify_draft(&mut state, |draft| { draft["method"] = json!(parsed.as_str()); });
+                    }
+                    state.modal.clear();
+                }
+                Err(error) => {
+                    state.modal_fields.insert("method.error".into(), error.to_string());
+                }
+            }
+        }
+        Intent::OpenExternalUrl(url) => {
+            if let Err(err) = crate::engine::open_url(&url) {
+                state.error = Some(err);
+            }
         }
         Intent::SetUrl(url) => {
             modify_draft(&mut state, |draft| { draft["url"] = json!(url); });
@@ -9265,6 +9866,15 @@ async fn apply_inner(
         Intent::SetDraftField(key, value) => {
             if active_tab_frozen(&state) {
                 state.error = Some("当前标签页为只读冻结状态，请新建请求后编辑".into());
+            } else if key == "method" {
+                match reqora_core::service::http::parse_method(&value) {
+                    Ok(parsed) => {
+                        let mut draft = state.draft.clone();
+                        draft["method"] = json!(parsed.as_str());
+                        commit_draft(&mut state, draft);
+                    }
+                    Err(error) => { state.error = Some(error.to_string()); }
+                }
             } else {
                 let mut draft = state.draft.clone();
                 set_draft_path(&mut draft, &key, value);
@@ -9976,7 +10586,34 @@ async fn apply_inner(
                 state.selected_requests.retain(|x| x != &id);
             }
         }
-        Intent::OAuth2Op(payload) => { apply_oauth2_op(&mut state, &payload).await; }
+        Intent::OAuth2Op(payload) => {
+            let op = payload.get("op").and_then(Value::as_str).unwrap_or("").to_string();
+            if op == "device-start" {
+                OAUTH_DEVICE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                state.modal_fields.remove("oauth.error");
+                state.modal_fields.remove("oauth.deviceUserCode");
+                state.modal_fields.remove("oauth.deviceVerifyUrl");
+                state.modal_fields.insert("oauth.deviceStatus".into(), "正在请求设备授权码…".into());
+            } else if op == "device-cancel" {
+                state.modal_fields.insert("oauth.deviceStatus".into(), "正在取消设备流授权…".into());
+            } else if op == "callback-listen" {
+                OAUTH_CALLBACK_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                state.modal_fields.remove("oauth.error");
+                state.modal_fields.insert("oauth.hint".into(), "本地回调监听已启动（最长 5 分钟），请在浏览器中完成登录…".into());
+            } else if op != "device-cancel" && op != "callback-cancel" {
+                apply_oauth2_op(&mut state, &payload).await;
+            }
+        }
+        Intent::OAuthBackgroundResult { op, result } => {
+            match (op.as_str(), result) {
+                ("device", Ok(token)) | ("callback", Ok(token)) => apply_oauth_token_json(&mut state, &token),
+                (_, Err(error)) => {
+                    state.modal_fields.insert("oauth.error".into(), error);
+                    state.modal_fields.insert("oauth.deviceStatus".into(), "授权未完成".into());
+                }
+                _ => {}
+            }
+        }
         Intent::SettingsOp(payload) => { apply_settings_op(&mut state, &payload).await; }
         Intent::CloudOp(payload) => { apply_cloud_op(&mut state, &payload).await; }
         Intent::EditorOp(payload) => { apply_editor_op(&mut state, generation, &payload).await; }
@@ -11153,6 +11790,96 @@ mod tests {
     use crate::state::SideView;
 
     fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
+
+    #[test]
+    fn codegen_variables_keep_secret_values_unsubstituted() {
+        let mut state = base();
+        state.snapshot = json!({
+            "activeEnvironmentId": "env1",
+            "environments": [{ "id": "env1", "variables": [
+                { "key": "apiToken", "value": "super-secret-token", "enabled": true, "secret": true },
+                { "key": "publicUrl", "value": "https://pub.test", "enabled": true, "secret": false }
+            ]}],
+            "globals": [{ "key": "globalSecret", "value": "global-secret-val", "secret": true }],
+            "collections": []
+        });
+        let vars = codegen_variables(&state);
+        assert!(!vars.contains_key("apiToken"));
+        assert!(!vars.contains_key("globalSecret"));
+        assert_eq!(vars.get("publicUrl").map(String::as_str), Some("https://pub.test"));
+    }
+
+    #[test]
+    fn settings_proxy_draft_validates_socks_url_and_allows_clearing() {
+        let mut state = base();
+        state.snapshot = json!({ "settings": { "proxyUrl": "http://global.test:8080" } });
+        init_settings_draft(&mut state);
+        state.modal_fields.insert("settingDraft.proxyUrl".into(), "socks5h://127.0.0.1:1080".into());
+        assert!(commit_settings_draft(&mut state).is_ok());
+        assert_eq!(state.snapshot["settings"]["proxyUrl"], "socks5h://127.0.0.1:1080");
+        state.modal_fields.insert("settingDraft.proxyUrl".into(), "ftp://bad".into());
+        assert!(commit_settings_draft(&mut state).is_err());
+        let merged = request_settings(&json!({ "proxyUrl": "  " }), &state.snapshot["settings"]);
+        assert!(merged.get("proxyUrl").is_none());
+    }
+
+    #[test]
+    fn oauth_device_flow_and_callback_states_update_draft_and_surface_errors() {
+        let mut state = base();
+        state.draft = json!({
+            "method": "GET", "protocol": "http",
+            "auth": {
+                "type": "oauth2", "grant": "deviceCode", "clientId": "cid",
+                "tokenUrl": "https://idp.test/token",
+                "deviceAuthorizationEndpoint": "https://idp.test/device"
+            }
+        });
+        state = smol::block_on(apply(1, state, Intent::OAuth2Op(json!({ "op": "device-start" }))));
+        assert_eq!(state.modal_fields.get("oauth.deviceStatus").map(String::as_str), Some("正在请求设备授权码…"));
+        state = smol::block_on(apply(2, state, Intent::OAuthBackgroundResult {
+            op: "device".into(),
+            result: Ok(json!({ "accessToken": "dev-at", "refreshToken": "dev-rt", "tokenType": "Bearer", "expiresAt": 9999999999999_i64 })),
+        }));
+        assert_eq!(state.draft["auth"]["accessToken"], "dev-at");
+        assert_eq!(state.draft["auth"]["refreshToken"], "dev-rt");
+        assert!(!state.modal_fields.contains_key("oauth.deviceStatus"));
+
+        // Error result surfaces message without overwriting existing token.
+        state = smol::block_on(apply(3, state, Intent::OAuthBackgroundResult {
+            op: "device".into(),
+            result: Err("OAuth2 设备授权已被用户拒绝（access_denied）".into()),
+        }));
+        assert_eq!(state.draft["auth"]["accessToken"], "dev-at");
+        assert!(state.modal_fields.get("oauth.error").is_some_and(|v| v.contains("拒绝")));
+
+        // Exchange accepts pasted full callback URL and validates state.
+        state.draft["auth"]["grant"] = json!("authorizationCode");
+        state.draft["auth"]["state"] = json!("expected-st");
+        state.draft["auth"]["code"] = json!("http://127.0.0.1/cb?code=abc&state=wrong");
+        state = smol::block_on(apply(4, state, Intent::OAuth2Op(json!({ "op": "exchange" }))));
+        assert!(state.modal_fields.get("oauth.error").is_some_and(|v| v.contains("state")));
+
+        state.draft["auth"]["code"] = json!("https://app.example/cb#access_token=frag-tok&token_type=Bearer&state=expected-st");
+        state = smol::block_on(apply(5, state, Intent::OAuth2Op(json!({ "op": "exchange" }))));
+        assert_eq!(state.draft["auth"]["accessToken"], "frag-tok");
+    }
+
+    #[test]
+    fn custom_http_method_modal_validates_and_applies_token() {
+        let mut state = base();
+        state.draft = json!({ "method": "GET", "protocol": "http" });
+        state = smol::block_on(apply(1, state, Intent::OpenModal("custom-method".into())));
+        assert_eq!(state.modal_fields.get("customMethod.value").map(String::as_str), Some("GET"));
+        state = smol::block_on(apply(2, state, Intent::ApplyCustomMethod("propfind".into())));
+        assert_eq!(state.draft["method"], "PROPFIND");
+        assert!(state.modal.is_empty());
+
+        state = smol::block_on(apply(3, state, Intent::OpenModal("custom-method".into())));
+        state = smol::block_on(apply(4, state, Intent::ApplyCustomMethod("BAD METHOD".into())));
+        assert_eq!(state.draft["method"], "PROPFIND");
+        assert_eq!(state.modal, "custom-method");
+        assert!(state.modal_fields.get("method.error").is_some_and(|v| !v.is_empty()));
+    }
 
     #[test]
     fn workspace_queue_serializes_intents_with_monotonic_generation() {
@@ -13918,6 +14645,70 @@ mod modal_p0_remediation_tests {
         assert_eq!(headers[0]["key"], "X-Tenant");
         assert_eq!(headers[0]["value"], "remote");
         assert_eq!(headers[0]["id"], "h1");
+    }
+
+    #[test]
+    fn encrypted_backup_restore_verification_roundtrip_and_rejects_bad_password() {
+        let dir = std::env::temp_dir().join(format!("reqora-gpui-bak-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("workspace.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT); INSERT INTO meta VALUES ('name', 'proj-original');").unwrap();
+        }
+        let bak_dir = dir.join("backups");
+        for i in 0..4 {
+            {
+                let conn = rusqlite::Connection::open(&db_path).unwrap();
+                conn.execute("UPDATE meta SET v = ?1 WHERE k='name'", rusqlite::params![format!("proj-{i}")]).unwrap();
+            }
+            crate::backup::create_encrypted_backup(&db_path, &bak_dir, "strong-backup-pw", 2).unwrap();
+        }
+        let list = crate::backup::list_backups(&bak_dir).unwrap();
+        assert_eq!(list.len(), 2);
+
+        // Simulate subsequent edits after the latest backup.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute("UPDATE meta SET v='after-backup' WHERE k='name'", []).unwrap();
+        }
+        let stage = dir.join("stage");
+        assert!(crate::backup::verify_and_stage_backup(&list[0].path, "wrong-pw", &stage).is_err());
+        crate::backup::verify_and_stage_backup(&list[0].path, "strong-backup-pw", &stage).unwrap();
+        std::fs::copy(stage.join("workspace.db"), &db_path).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let v: String = conn.query_row("SELECT v FROM meta WHERE k='name'", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, "proj-3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zip_multi_workspace_package_stages_and_imports_via_transfer_op() {
+        let mut state = env_state();
+        state.snapshot["collections"] = json!([{ "id": "orig", "name": "原有", "items": [] }]);
+        state.snapshot["environments"] = json!([]);
+        let snapshot_in = json!({
+            "collections": [
+                { "id": "a", "name": "A集合", "items": [{ "name": "r1", "method": "GET", "url": "https://a.test/1" }] },
+                { "id": "b", "name": "B集合", "items": [{ "name": "r2", "method": "GET", "url": "https://b.test/2" }] }
+            ],
+            "environments": [{ "id": "e1", "name": "dev", "variables": [{ "key": "BASE", "value": "https://a.test" }] }]
+        });
+        let zip_bytes = crate::zip_package::build_workspace_zip(&snapshot_in, true).unwrap();
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &zip_bytes);
+        let encoded_files = serde_json::to_string(&vec![("pack.zip", b64)]).unwrap();
+        let files: Vec<(String, Vec<u8>)> = vec![("pack.zip".into(), zip_bytes)];
+        stage_zip_preview(&mut state, files, "pack.zip".into());
+        assert_eq!(state.modal_fields.get("import.pendingZipFiles").cloned().unwrap(), encoded_files);
+        let preview: crate::transfer::ImportPreview = serde_json::from_str(&state.modal_fields["import.preview"]).unwrap();
+        assert!(preview.error.is_none());
+        assert_eq!(preview.collection_names.len(), 2);
+
+        state = smol::block_on(apply(1, state, Intent::TransferOp(json!({ "op": "confirm-import" }))));
+        let names: Vec<&str> = state.snapshot["collections"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"原有") && names.contains(&"A集合") && names.contains(&"B集合"), "{names:?}");
+        assert!(!state.modal_fields.contains_key("import.pendingZipFiles"));
     }
 
     #[test]
