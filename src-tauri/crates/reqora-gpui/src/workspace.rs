@@ -9775,6 +9775,7 @@ async fn apply_inner(
             } else {
                 state.modal_fields.insert(key.clone(), value.clone());
                 match key.as_str() {
+                    "response.view" => state.response_line_offset = 0,
                     "search.input" => state.search_query = value,
                     "import.text" => state.export_text.clear(),
                     "import.targetCollection" => {
@@ -15235,6 +15236,20 @@ mod p1_p2_regression_tests {
         let s5 = smol::block_on(apply(5, s4, Intent::ScrollResponseLines(-9999, 3000)));
         assert_eq!(s5.response_line_offset, 0);
         assert_eq!(crate::ui::response::response_line_window(0, 3000), (0, 200));
+    }
+
+    #[test]
+    fn response_view_switching_preserves_raw_body_and_resets_line_window() {
+        let raw = "{\"context_length\":32768,\"data\":[{\"text\":\"hello\\nworld\"}]}";
+        let mut state = WorkspaceSnapshot { response: Some(json!({ "body": raw, "bodyKind": "json" })), ..Default::default() };
+        for mode in ["raw", "pretty", "tree", "raw"] {
+            state = smol::block_on(apply(1, state, Intent::ScrollResponseLines(400, 1000)));
+            assert!(state.response_line_offset > 0);
+            state = smol::block_on(apply(2, state, Intent::SetModalField("response.view".into(), mode.into())));
+            assert_eq!(state.response_line_offset, 0);
+            assert_eq!(state.response.as_ref().and_then(|r| r.get("body")).and_then(Value::as_str), Some(raw));
+            assert_eq!(state.modal_fields.get("response.view").map(String::as_str), Some(mode));
+        }
     }
 
     #[test]

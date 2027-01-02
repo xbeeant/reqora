@@ -200,7 +200,12 @@ fn body_toolbar(cx: &Cx<'_>, text: &str, file: &str) -> Div {
     let p = palette(cx.mode);
     let mode = view_mode(cx);
     let target = if body_kind(cx) == "json" { format!("response.{file}.json") } else { format!("response.{file}.txt") };
-    let total_lines = text.lines().count();
+    let line_count_text = if mode == "pretty" && body_kind(cx) == "json" {
+        body_display_text(text, "json", "pretty")
+    } else {
+        text.to_string()
+    };
+    let total_lines = line_count_text.lines().count();
     let copy_btn = copy_clickable(text.to_string(),
         div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(p.border).bg(p.surface)
             .child(label("复制", 9.5, p.ink_soft)), &p, "复制");
@@ -272,13 +277,20 @@ fn body_tab(cx: &Cx<'_>, resp: &Value) -> Div {
             Err(_) => scroll_pane(highlighted_lines(&text, &cx.snap.find_query, &p, cx.snap.response_line_offset), &p, cx),
         }
     } else {
-        let pretty = match serde_json::from_str::<Value>(&text) {
-            Ok(parsed) => serde_json::to_string_pretty(&parsed).unwrap_or(text.clone()),
-            Err(_) => text.clone(),
-        };
+        let pretty = body_display_text(&text, "json", "pretty");
         scroll_pane(highlighted_lines(&pretty, &cx.snap.find_query, &p, cx.snap.response_line_offset), &p, cx)
     };
     col.child(pane)
+}
+
+fn body_display_text(text: &str, body_kind: &str, mode: &str) -> String {
+    if mode == "raw" || body_kind != "json" || mode != "pretty" {
+        return text.to_string();
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(parsed) => serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| text.to_string()),
+        Err(_) => text.to_string(),
+    }
 }
 
 /// Number of body lines mounted at once. Long responses (thousands of lines)
@@ -293,7 +305,8 @@ pub fn response_line_window(offset: usize, total: usize) -> (usize, usize) {
 
 fn scroll_pane(content: Div, p: &Palette, cx: &Cx<'_>) -> gpui_kit::AnyElement {
     let dispatch = cx.dispatch.clone();
-    let total_lines = body_text(cx).lines().count();
+    let body = body_text(cx);
+    let total_lines = body_display_text(&body, &body_kind(cx), &view_mode(cx)).lines().count();
     div().flex_1().min_h(px(0.)).overflow_hidden()
         .on_scroll(move |event, _, _| {
             let delta_lines = match event.delta {
@@ -378,36 +391,54 @@ fn highlight_segments(text: &str, query_lower: &str) -> Vec<(String, bool)> {
     segments
 }
 
-fn line_spans(line: &str, query_lower: &str, base_color: gpui_kit::Rgba, match_bg: gpui_kit::Rgba) -> Div {
-    let mut row = div().flex_1().min_w(px(0.)).flex().flex_wrap().items_start();
-    for (segment, matched) in highlight_segments(line, query_lower) {
-        let text = raw_label(segment, 11., base_color);
-        row = if matched { row.child(div().bg(match_bg).child(text)) } else { row.child(text) };
-    }
-    row
+#[derive(Debug, Clone, PartialEq)]
+struct JsonLineSegment {
+    text: String,
+    color: gpui_kit::Rgba,
+    highlighted: bool,
 }
 
-fn json_highlight_line(line: &str, p: &Palette, query_lower: &str, _line_no: u32) -> Div {
+fn json_highlight_segments(line: &str, query_lower: &str, p: &Palette) -> Vec<JsonLineSegment> {
     let trimmed = line.trim_start();
-    let indent = line.len() - trimmed.len();
-    let pad = " ".repeat(indent.min(40));
-    let mut row = div().flex().items_start().flex_wrap().min_w(px(0.));
-    if !pad.is_empty() {
-        row = row.child(raw_mono(pad, 11., p.code_ink).flex_shrink_0());
+    let indent_len = line.len() - trimmed.len();
+    let mut segments = Vec::with_capacity(4);
+    if indent_len > 0 {
+        segments.push(JsonLineSegment { text: line[..indent_len].to_string(), color: p.code_ink, highlighted: false });
     }
     if let Some((key, rest_colon_and_value)) = trimmed.split_once(':') {
-        let key_clean = key.trim().trim_matches('"');
-        let looks_like_key = key.trim_start().starts_with('"') && key.trim_end().ends_with('"');
+        let key_trimmed = key.trim();
+        let looks_like_key = key_trimmed.starts_with('"') && key_trimmed.ends_with('"') && key_trimmed.len() >= 2;
         if looks_like_key {
-            row = row.child(raw_mono(format!("\"{key_clean}\""), 11., p.json_key).flex_shrink_0());
-            row = row.child(raw_mono(":", 11., p.code_ink).flex_shrink_0());
-            let value = rest_colon_and_value.trim_end().trim_end_matches(',');
-            row = row.child(line_spans(&format!(" {}", rest_colon_and_value.trim_start()), query_lower, value_color(value, p), p.brand[1]));
-            return row;
+            let value_body = rest_colon_and_value.trim();
+            segments.push(JsonLineSegment { text: key_trimmed.to_string(), color: p.json_key, highlighted: false });
+            segments.push(JsonLineSegment { text: ":".into(), color: p.code_ink, highlighted: false });
+            let value_color = value_color(value_body, p);
+            let rest_trimmed_end = rest_colon_and_value.trim_end();
+            for (part, matched) in highlight_segments(rest_trimmed_end, query_lower) {
+                segments.push(JsonLineSegment { text: part, color: value_color, highlighted: matched });
+            }
+            return segments;
         }
     }
     let color = value_color(trimmed, p);
-    div().w_full().min_w(px(0.)).whitespace_normal().child(line_spans(trimmed, query_lower, color, p.brand[1]))
+    for (part, matched) in highlight_segments(trimmed, query_lower) {
+        segments.push(JsonLineSegment { text: part, color, highlighted: matched });
+    }
+    segments
+}
+
+fn json_highlight_line(line: &str, p: &Palette, query_lower: &str, _line_no: u32) -> Div {
+    let segments = json_highlight_segments(line, query_lower, p);
+    let mut row = div().w_full().min_w(px(0.)).flex().items_start().flex_wrap().whitespace_normal();
+    for segment in segments {
+        let text = raw_mono(segment.text, 11., segment.color);
+        if segment.highlighted {
+            row = row.child(div().bg(p.brand[1]).child(text));
+        } else {
+            row = row.child(text);
+        }
+    }
+    row
 }
 
 fn value_color(value: &str, p: &Palette) -> gpui_kit::Rgba {
@@ -903,6 +934,53 @@ fn curl_tab(cx: &Cx<'_>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::ThemeMode;
+
+    const REAL_RESPONSE_JSON: &str = r#"{"context_length":32768,"context_window":131072,"data":[{"context_length":8192,"text":"hello\n\"world\"","image":{"url":"https://example.test/a.png","meta":{"empty_obj":{},"empty_arr":[]}},"tags":["a","b",[1,2]],"esc":"tab\tback\\slash\"quote"}],"items":["text","image",[],{}],"nested":{"deep":{"level3":{"values":[10,20,{"k":"v"}]}}},"emptyObj":{},"emptyArr":[]}"#;
+
+    #[test]
+    fn pretty_response_preserves_indentation_through_highlight_spans() {
+        let parsed: Value = serde_json::from_str(REAL_RESPONSE_JSON).unwrap();
+        let pretty = serde_json::to_string_pretty(&parsed).unwrap();
+        assert!(pretty.starts_with("{\n  \"context_length\": 32768,"));
+        assert!(pretty.contains("\n  \"data\": [\n    {\n      \"context_length\": 8192,\n      \"text\": \"hello\\n\\\"world\\\"\","));
+        assert!(pretty.contains("\n  ],\n  \"items\": [\n    \"text\",\n    \"image\",\n    [],\n    {}\n  ],"));
+        assert!(pretty.ends_with("\n  \"emptyArr\": []\n}"));
+
+        let p = palette(ThemeMode::Dark);
+        for query in ["", "context", "image", "text"] {
+            for (index, expected_line) in pretty.lines().enumerate() {
+                let segments = json_highlight_segments(expected_line, query, &p);
+                let span_text: String = segments.iter().map(|s| s.text.as_str()).collect();
+                assert_eq!(
+                    span_text, expected_line,
+                    "query={query:?} line {} spans lost or altered leading whitespace: {segments:?}",
+                    index + 1
+                );
+                if !query.is_empty() {
+                    let _ = json_highlight_line(expected_line, &p, query, index as u32 + 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raw_and_pretty_view_modes_keep_response_body_untouched() {
+        let raw_text = REAL_RESPONSE_JSON;
+        let pretty_text = serde_json::to_string_pretty(&serde_json::from_str::<Value>(raw_text).unwrap()).unwrap();
+        assert_ne!(raw_text, pretty_text);
+        for mode in ["pretty", "tree", "raw", "pretty", "raw"] {
+            let displayed = body_display_text(raw_text, "json", mode);
+            if mode == "pretty" {
+                assert_eq!(displayed, pretty_text);
+            } else if mode == "raw" {
+                assert_eq!(displayed, raw_text);
+            }
+            assert_eq!(raw_text, REAL_RESPONSE_JSON, "view mode {mode} must never mutate source body");
+        }
+        assert_eq!(body_display_text("not json", "json", "pretty"), "not json");
+        assert_eq!(body_display_text(raw_text, "text", "pretty"), raw_text);
+    }
 
     #[test]
     fn unicode_search_highlight_never_slices_invalid_boundaries() {
