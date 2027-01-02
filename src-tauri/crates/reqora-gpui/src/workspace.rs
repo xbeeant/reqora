@@ -10512,6 +10512,51 @@ fn localized_error(state: &WorkspaceSnapshot, key: &str) -> String {
     crate::i18n::t_for(lang, key)
 }
 
+fn apply_p12_bytes_to_state(state: &mut WorkspaceSnapshot, bytes: &[u8]) {
+    use base64::Engine as _;
+    let passphrase = state
+        .draft
+        .get("auth")
+        .and_then(|a| a.get("passphrase"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    match reqora_core::service::pkcs12::decode_pkcs12_der(bytes, &passphrase) {
+        Ok(_) => {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let mut draft = state.draft.clone();
+            set_draft_path(&mut draft, "auth.p12Base64", b64);
+            commit_draft(state, draft);
+            state.error = None;
+            let loaded = localized_error(state, "request.editor.mtls.p12Loaded");
+            state.modal_fields.insert("mtls.p12.status".into(), loaded);
+        }
+        Err(err) => {
+            let msg = localized_error(state, "request.editor.mtls.p12Failed")
+                .replace("{error}", &err);
+            state.error = Some(msg.clone());
+            state.modal_fields.insert("mtls.p12.status".into(), msg);
+        }
+    }
+}
+
+fn validate_mtls_p12_draft(state: &WorkspaceSnapshot) -> Result<(), String> {
+    let auth = state.draft.get("auth");
+    let p12 = auth
+        .and_then(|a| a.get("p12Base64"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if p12.is_empty() {
+        return Err(localized_error(state, "request.editor.mtls.noP12"));
+    }
+    let passphrase = auth
+        .and_then(|a| a.get("passphrase"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    reqora_core::service::pkcs12::decode_pkcs12_base64(p12, passphrase).map(|_| ())
+}
+
 /// Editor-area declarative ops (body switch, format, assertions, scripts,
 /// bulk edit modal, file pickers, GraphQL introspection).
 async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, payload: &Value) {
@@ -10998,6 +11043,38 @@ async fn apply_editor_op(state: &mut WorkspaceSnapshot, generation: Generation, 
                     let mut draft = state.draft.clone();
                     set_draft_path(&mut draft, field, text);
                     commit_draft(state, draft);
+                }
+            }
+        }
+        "pick-mtls-p12" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            match pick_file_bytes().await {
+                PickOutcome::Cancelled => {}
+                PickOutcome::Failed(message) => {
+                    state.error = Some(format!("读取文件失败：{message}"));
+                }
+                PickOutcome::Picked(_, bytes) => {
+                    apply_p12_bytes_to_state(state, &bytes);
+                }
+            }
+        }
+        "validate-mtls-p12" => {
+            if active_tab_frozen(state) {
+                return;
+            }
+            match validate_mtls_p12_draft(state) {
+                Ok(()) => {
+                    state.error = None;
+                    let loaded = localized_error(state, "request.editor.mtls.p12Loaded");
+                    state.modal_fields.insert("mtls.p12.status".into(), loaded);
+                }
+                Err(detail) => {
+                    let msg = localized_error(state, "request.editor.mtls.p12Failed")
+                        .replace("{error}", &detail);
+                    state.error = Some(msg.clone());
+                    state.modal_fields.insert("mtls.p12.status".into(), msg);
                 }
             }
         }
@@ -14710,5 +14787,60 @@ mod folder_scope_tests {
         assert_eq!(host.source, VariableSource::Environment);
         assert_eq!(host.value, "env");
         assert!(previews.iter().any(|preview| preview.key == "localOnly" && preview.source == VariableSource::Local));
+    }
+}
+
+#[cfg(test)]
+mod mtls_p12_tests {
+    use super::*;
+
+    fn p12_state(bytes: &[u8], pass: &str) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            draft: json!({
+                "auth": {
+                    "type": "mtls",
+                    "passphrase": pass,
+                    "p12Base64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+                }
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn p12_pick_and_validate_helpers_enforce_passphrase_and_surface_errors() {
+        let der: &[u8] = include_bytes!("../../reqora-core/src/service/testdata/mtls_pbes2_aes256.p12");
+
+        let mut ok = WorkspaceSnapshot {
+            draft: p12_state(der, "secret123").draft,
+            ..Default::default()
+        };
+        assert!(validate_mtls_p12_draft(&ok).is_ok());
+        apply_p12_bytes_to_state(&mut ok, der);
+        assert!(ok.error.is_none(), "valid P12 should clear errors");
+        assert!(
+            ok.modal_fields["mtls.p12.status"].contains("成功")
+                || ok.modal_fields["mtls.p12.status"].contains("decoded")
+        );
+
+        let mut wrong = p12_state(der, "bad-password");
+        assert!(validate_mtls_will_fail(&mut wrong));
+
+        let mut corrupt = p12_state(b"not a p12 der file", "");
+        apply_p12_bytes_to_state(&mut corrupt, b"not a p12 der file");
+        assert!(corrupt.error.as_deref().unwrap_or("").contains("PKCS#12"));
+        assert!(!corrupt.error.as_deref().unwrap_or("").contains("private key"));
+    }
+
+    fn validate_mtls_will_fail(s: &mut WorkspaceSnapshot) -> bool {
+        match validate_mtls_p12_draft(s) {
+            Ok(()) => false,
+            Err(detail) => {
+                s.error = Some(
+                    localized_error(s, "request.editor.mtls.p12Failed").replace("{error}", &detail),
+                );
+                s.error.as_deref().unwrap_or("").contains("口令") || s.error.as_deref().unwrap_or("").contains("password")
+            }
+        }
     }
 }

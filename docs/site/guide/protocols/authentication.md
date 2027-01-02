@@ -25,7 +25,7 @@ title: 鉴权
 | API Key | key、value、location | 可放入 Header 或 Query |
 | OAuth 2.0 | 客户端、令牌地址、作用域等 | 获取并注入访问令牌 |
 | AWS SigV4 | 访问键、密钥、区域、服务 | 发送前计算签名 |
-| mTLS | 客户端证书与私钥 | 证书需使用 PEM |
+| mTLS | 客户端证书与私钥，或 .p12/.pfx | 支持 PEM 证书/私钥/CA，也支持直接导入 PKCS#12（p12Base64 + passphrase） |
 
 ## 推荐用法
 
@@ -43,5 +43,5 @@ password: {{password}}
 
 - 当前不支持 Hawk 和 OAuth 1.0；NTLM/NTLMv2 会在首个 401 响应后自动发送 Type 3 认证。
 - Digest 不支持 `auth-int`、`userhash=true` 或未知算法；服务端需要提供标准 Digest 挑战。
-- PKCS#12 证书要先转换为 PEM。
+- PKCS#12（.p12 / .pfx）可直接导入，发送时自动解密为 PKCS#8 私钥与 PEM 证书用于 mTLS；GPUI 中支持选文件、输入口令与一键校验。MAC 校验失败或口令错误会给出明确错误，不会泄露口令。
 - Windows 暂无原生钥匙串集成；多用户机器不要保存生产凭据。

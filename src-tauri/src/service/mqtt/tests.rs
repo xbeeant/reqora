@@ -393,6 +393,7 @@ fn packet_id_wraps() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::result_large_err)]
 async fn mqtt_over_websocket_round_trip() {
     use futures_util::{SinkExt, StreamExt};
     use std::sync::atomic::{AtomicBool, Ordering};

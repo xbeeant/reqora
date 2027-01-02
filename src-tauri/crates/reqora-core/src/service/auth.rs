@@ -9,8 +9,8 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use hmac::{Hmac, Mac};
-use http::{HeaderMap, HeaderName, HeaderValue};
 use http::header::AUTHORIZATION;
+use http::{HeaderMap, HeaderName, HeaderValue};
 use md5::{Digest as Md5Digest, Md5};
 use reqwest::Url;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -270,13 +270,7 @@ pub fn digest_authorization(
     let mut random = [0u8; 16];
     rng.fill(&mut random)
         .map_err(|_| AppError::Internal("生成 Digest cnonce 失败".into()))?;
-    digest_authorization_with_cnonce(
-        cfg,
-        method,
-        uri,
-        www_authenticate,
-        &hex::encode(random),
-    )
+    digest_authorization_with_cnonce(cfg, method, uri, www_authenticate, &hex::encode(random))
 }
 
 fn digest_authorization_with_cnonce(
@@ -305,10 +299,7 @@ fn digest_authorization_with_cnonce(
     let uri = if uri.is_empty() { "/" } else { uri };
     let is_sess = challenge.algorithm.ends_with("-SESS");
 
-    let plain_ha1 = format!(
-        "{}:{}:{}",
-        cfg.username, challenge.realm, cfg.password
-    );
+    let plain_ha1 = format!("{}:{}:{}", cfg.username, challenge.realm, cfg.password);
     let ha1 = digest_hash(&challenge.algorithm, plain_ha1.as_bytes())?;
     let ha1 = if is_sess {
         digest_hash(
@@ -318,15 +309,9 @@ fn digest_authorization_with_cnonce(
     } else {
         ha1
     };
-    let ha2 = digest_hash(
-        &challenge.algorithm,
-        format!("{method}:{uri}").as_bytes(),
-    )?;
+    let ha2 = digest_hash(&challenge.algorithm, format!("{method}:{uri}").as_bytes())?;
     let response_source = match &challenge.qop {
-        Some(qop) => format!(
-            "{ha1}:{}:{nc}:{cnonce}:{qop}:{ha2}",
-            challenge.nonce
-        ),
+        Some(qop) => format!("{ha1}:{}:{nc}:{cnonce}:{qop}:{ha2}", challenge.nonce),
         None => format!("{ha1}:{}:{ha2}", challenge.nonce),
     };
     let response = digest_hash(&challenge.algorithm, response_source.as_bytes())?;
@@ -463,7 +448,12 @@ fn canonical_uri(url: &Url) -> String {
 fn canonical_query(url: &Url) -> String {
     let mut pairs: Vec<(String, String)> = url
         .query_pairs()
-        .map(|(k, v)| (uri_encode_component(k.as_ref()), uri_encode_component(v.as_ref())))
+        .map(|(k, v)| {
+            (
+                uri_encode_component(k.as_ref()),
+                uri_encode_component(v.as_ref()),
+            )
+        })
         .collect();
     pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     pairs
@@ -563,15 +553,13 @@ pub fn canonical_request(
         payload_hash
     };
 
-    let canonical_request = format!(
-        "{method}\n{uri}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload}"
-    );
+    let canonical_request =
+        format!("{method}\n{uri}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload}");
     (canonical_request, signed_headers)
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .expect("HMAC-SHA256 支持任意长度密钥");
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC-SHA256 支持任意长度密钥");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
@@ -798,8 +786,9 @@ async fn fetch_token(cfg: &OAuth2Config, now_ms: i64) -> Result<OAuth2TokenState
             }
             "authorizationcode" => {
                 form.push(("grant_type".into(), "authorization_code".into()));
-                let code = non_empty(cfg.code.as_deref())
-                    .ok_or_else(|| AppError::InvalidInput("authorizationCode 模式缺少 code".into()))?;
+                let code = non_empty(cfg.code.as_deref()).ok_or_else(|| {
+                    AppError::InvalidInput("authorizationCode 模式缺少 code".into())
+                })?;
                 form.push(("code".into(), code.to_string()));
                 if let Some(v) = non_empty(cfg.code_verifier.as_deref()) {
                     form.push(("code_verifier".into(), v.to_string()));
@@ -943,7 +932,9 @@ pub fn sigv4_outcome(
         return Err(AppError::InvalidInput("SigV4 缺少 access_key_id".into()));
     }
     if cfg.secret_access_key.is_empty() {
-        return Err(AppError::InvalidInput("SigV4 缺少 secret_access_key".into()));
+        return Err(AppError::InvalidInput(
+            "SigV4 缺少 secret_access_key".into(),
+        ));
     }
     if cfg.region.trim().is_empty() {
         return Err(AppError::InvalidInput("SigV4 缺少 region".into()));
@@ -979,8 +970,13 @@ pub fn sigv4_outcome(
             }
         }
         // 预签名只签 host，canonical_request 会兜底注入 host 并强制 UNSIGNED-PAYLOAD。
-        let (canonical, signed_headers) =
-            canonical_request(method, &signed_url, &HeaderMap::new(), UNSIGNED_PAYLOAD, true);
+        let (canonical, signed_headers) = canonical_request(
+            method,
+            &signed_url,
+            &HeaderMap::new(),
+            UNSIGNED_PAYLOAD,
+            true,
+        );
         let signature = sign_string(
             secret,
             &short_date,
@@ -1061,18 +1057,29 @@ pub fn mtls_outcome(cfg: &MtlsConfig) -> Result<AuthOutcome, AppError> {
     let key = non_empty(cfg.key_pem.as_deref()).map(str::trim);
     let ca = non_empty(cfg.ca_pem.as_deref()).map(str::trim);
 
-    if has_p12 && cert.is_none() && key.is_none() {
-        return Err(AppError::InvalidInput(
-            "PKCS#12 请先转换为 PEM 证书 + PKCS#8 私钥".into(),
-        ));
-    }
+    let p12_identity = if has_p12 && (cert.is_none() || key.is_none()) {
+        let passphrase = cfg.passphrase.as_deref().unwrap_or("");
+        let decoded = crate::service::pkcs12::decode_pkcs12_base64(
+            cfg.p12_base64.as_deref().unwrap_or(""),
+            passphrase,
+        )
+        .map_err(AppError::InvalidInput)?;
+        Some(decoded)
+    } else {
+        None
+    };
+    let p12_cert = p12_identity.as_ref().map(|i| i.cert_pem.as_str());
+    let p12_key = p12_identity.as_ref().map(|i| i.key_pem.as_str());
+    let cert = cert.or(p12_cert);
+    let key = key.or(p12_key);
 
     let mut outcome = AuthOutcome::default();
 
     if cert.is_some() || key.is_some() {
-        let cert = cert
-            .ok_or_else(|| AppError::InvalidInput("mTLS 缺少 cert_pem（客户端证书）".into()))?;
-        let key = key.ok_or_else(|| AppError::InvalidInput("mTLS 缺少 key_pem（客户端私钥）".into()))?;
+        let cert =
+            cert.ok_or_else(|| AppError::InvalidInput("mTLS 缺少 cert_pem（客户端证书）".into()))?;
+        let key =
+            key.ok_or_else(|| AppError::InvalidInput("mTLS 缺少 key_pem（客户端私钥）".into()))?;
         if !cert.contains("-----BEGIN CERTIFICATE-----") {
             return Err(AppError::InvalidInput(
                 "cert_pem 不是合法的 PEM 证书（缺少 BEGIN CERTIFICATE）".into(),
@@ -1093,6 +1100,8 @@ pub fn mtls_outcome(cfg: &MtlsConfig) -> Result<AuthOutcome, AppError> {
             ));
         }
         outcome.ca_pem = Some(format!("{ca}\n").into_bytes());
+    } else if let Some(p12_ca) = p12_identity.as_ref().and_then(|i| i.ca_pem.as_ref()) {
+        outcome.ca_pem = Some(format!("{}\n", p12_ca.trim()).into_bytes());
     }
 
     let min = cfg

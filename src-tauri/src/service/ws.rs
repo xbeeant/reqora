@@ -279,6 +279,7 @@ fn prepare(spec: &RequestSpec) -> Result<(String, Vec<(String, String)>), AppErr
         }
         AuthSpec::AwsSigV4 { .. }
         | AuthSpec::Mtls { .. }
+        | AuthSpec::Ntlm { .. }
         | AuthSpec::Digest { .. } => {}
         AuthSpec::None => {}
         AuthSpec::Bearer { token } => {

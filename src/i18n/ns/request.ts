@@ -122,13 +122,17 @@ export const zh = {
   "request.editor.mtls.label.certPem": "客户端证书（certPem）",
   "request.editor.mtls.label.keyPem": "私钥（keyPem）",
   "request.editor.mtls.label.caPem": "CA 证书（caPem，可选）",
-  "request.editor.mtls.label.passphrase": "私钥密码（passphrase，可选）",
+  "request.editor.mtls.label.passphrase": "私钥 / P12 密码（passphrase，可选）",
   "request.editor.mtls.label.minTls": "最低 TLS 版本（minTlsVersion）",
   "request.editor.mtls.label.serverName": "SNI / serverName（可选）",
   "request.editor.mtls.label.p12": "PKCS#12（p12Base64，可选）",
-  "request.editor.mtls.placeholder.p12": "Base64 编码的 .p12 / .pfx（需先转换为 PEM）",
+  "request.editor.mtls.placeholder.p12": "Base64 编码的 .p12 / .pfx（可直接选文件导入）",
+  "request.editor.mtls.validateP12": "校验 P12",
+  "request.editor.mtls.p12Loaded": "PKCS#12 解析成功（未在状态栏展示密钥内容）",
+  "request.editor.mtls.p12Failed": "PKCS#12 解析失败：{error}",
+  "request.editor.mtls.noP12": "请先选择或粘贴 .p12 / .pfx（p12Base64）",
   "request.editor.mtls.help":
-    "证书与私钥只保存在本机、上传脱敏会剔除。PKCS#12（.p12 / .pfx）请先转换为 PEM 再填入上方三个文本域；p12Base64 仅作占位记录，发送时仍使用 PEM。",
+    "证书与私钥只保存在本机、上传脱敏会剔除。可直接选择 .p12 / .pfx 文件并在上方输入 P12 口令，发送时会自动解密为 PKCS#8 私钥与证书完成 mTLS；也可改用 PEM 文本域手动填写。",
 
   // ── Params 页 ──
   "request.editor.path.title": "路径参数",
@@ -539,13 +543,17 @@ export const en = {
   "request.editor.mtls.label.certPem": "Client certificate (certPem)",
   "request.editor.mtls.label.keyPem": "Private key (keyPem)",
   "request.editor.mtls.label.caPem": "CA certificate (caPem, optional)",
-  "request.editor.mtls.label.passphrase": "Key passphrase (passphrase, optional)",
+  "request.editor.mtls.label.passphrase": "Key / P12 passphrase (passphrase, optional)",
   "request.editor.mtls.label.minTls": "Minimum TLS version (minTlsVersion)",
   "request.editor.mtls.label.serverName": "SNI / serverName (optional)",
   "request.editor.mtls.label.p12": "PKCS#12 (p12Base64, optional)",
-  "request.editor.mtls.placeholder.p12": "Base64-encoded .p12 / .pfx (convert to PEM first)",
+  "request.editor.mtls.placeholder.p12": "Base64-encoded .p12 / .pfx (use Pick PFX file)",
+  "request.editor.mtls.validateP12": "Validate P12",
+  "request.editor.mtls.p12Loaded": "PKCS#12 decoded (key material not logged)",
+  "request.editor.mtls.p12Failed": "PKCS#12 decode failed: {error}",
+  "request.editor.mtls.noP12": "Select or paste a .p12 / .pfx file (p12Base64) first",
   "request.editor.mtls.help":
-    "Certificates and private keys are stored on this machine only and redacted on upload. Convert PKCS#12 (.p12 / .pfx) to PEM before pasting into the three text areas above; p12Base64 is a placeholder record only — PEM is used when sending.",
+    "Certificates and private keys are stored on this machine only and redacted on upload. Pick a .p12 / .pfx file and enter its passphrase above; sending decrypts it to a PKCS#8 key and certificate for mTLS. You can also paste PEM into the text areas manually.",
 
   // ── Params tab ──
   "request.editor.path.title": "Path parameters",

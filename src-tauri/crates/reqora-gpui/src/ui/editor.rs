@@ -850,8 +850,17 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                                 t("request.editor.mtls.label.minTls"), tls_options, min_tls, 360., 400.))
                             .child(auth_field(cx, &t("request.editor.mtls.label.serverName"), "auth.serverName", "example.com")))
                         .child(div().flex().flex_col().gap(px(4.))
-                            .child(label(t("request.editor.mtls.label.p12"), 10., p.ink_faint))
-                            .child(var_field(cx, "auth.p12Base64", area_box(cx, "auth.p12Base64", 70.))))
+                            .child(div().flex().items_center().justify_between()
+                                .child(label(t("request.editor.mtls.label.p12"), 10., p.ink_faint))
+                                .child(div().flex().items_center().gap(px(6.))
+                                    .child(chip(cx, t("request.editor.mtls.pickFile"), false, move || {
+                                        Intent::EditorOp(json!({ "op": "pick-mtls-p12" }))
+                                    }))
+                                    .child(chip(cx, t("request.editor.mtls.validateP12"), false, move || {
+                                        Intent::EditorOp(json!({ "op": "validate-mtls-p12" }))
+                                    }))))
+                            .child(var_field(cx, "auth.p12Base64", area_box(cx, "auth.p12Base64", 70.)))
+                            .child(p12_status_label(cx, &p)))
                         .child(hint_card(t("request.editor.mtls.help"), &p));
                     grid = grid.child(div().flex().items_center().gap(px(8.))
                         .child(label("PEM 仅保存在本机加密工作区，不上传、不写入日志", 10., p.ink_faint)));
@@ -961,6 +970,18 @@ fn pem_field(cx: &Cx<'_>, title: &str, id: &str, placeholder: &str) -> Div {
                 Intent::EditorOp(json!({ "op": "pick-mtls-file", "field": field_id.clone() }))
             })))
         .child(var_field(cx, id, area_box(cx, id, 72.)))
+}
+
+fn p12_status_label(cx: &Cx<'_>, p: &crate::theme::Palette) -> Div {
+    let snapshot = cx.snap;
+    let status = snapshot.modal_fields.get("mtls.p12.status").cloned();
+    let color = match status.as_deref() {
+        Some(s) if s.contains("失败") || s.contains("failed") || s.contains("错误") => p.danger,
+        Some(_) => p.brand[5],
+        None => p.ink_faint,
+    };
+    let text = status.unwrap_or_default();
+    div().child(label(text, 10., color))
 }
 
 fn auth_history_text(auth: &Value) -> String {

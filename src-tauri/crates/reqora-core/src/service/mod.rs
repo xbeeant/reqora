@@ -13,6 +13,8 @@ pub mod cookies;
 pub mod dynamic;
 pub mod http;
 pub mod mock;
+pub mod ntlm;
+pub mod pkcs12;
 pub mod postman;
 pub mod response_body;
 pub mod sse;

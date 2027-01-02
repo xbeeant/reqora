@@ -746,7 +746,7 @@ fn openapi_designer_list(cx: &Cx<'_>) -> Div {
         }
         let active = selected == node.key;
         let indent = if node.kind == "operation" || node.kind == "schema" { 16. } else if node.kind == "path" { 8. } else { 2. };
-        let label_text = if node.kind == "operation" { format!("{}  {}", node.label, if node.detail.is_empty() { node.path.clone() } else { node.detail.clone() }) } else { node.label.clone() };
+        let label_text = if node.kind == "operation" { format!("{}  {}", node.label, if node.detail.is_empty() { node.path.as_str() } else { node.detail.as_str() }) } else { node.label };
         body = body.child(super::widgets::clickable_many(cx,
             div().pl(px(8. + indent)).pr(px(6.)).py(px(4.)).rounded(px(4.)).flex().items_center()
                 .bg(if active { p.brand[0] } else { p.surface.alpha(0.) })

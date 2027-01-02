@@ -218,8 +218,8 @@ pub enum AuthSpec {
         unsigned_payload: bool,
     },
     /// Mutual TLS: client certificate + private key (PEM) and optional custom
-    /// CA. PKCS#12 blobs are accepted at the wire boundary and rejected with a
-    /// clear conversion hint until a pure-Rust PKCS#12 decoder is available.
+    /// CA. A base64 PKCS#12 blob (`p12Base64`) + `passphrase` is also accepted
+    /// and decoded in pure Rust into PKCS#8 key + PEM certificate at send time.
     #[serde(rename = "mtls")]
     Mtls {
         #[serde(default, rename = "certPem")]

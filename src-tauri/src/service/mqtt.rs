@@ -409,7 +409,7 @@ fn normalize_mqtt_target(
     explicit_tls: bool,
 ) -> Result<(String, u16, Transport, String), AppError> {
     let raw = host.trim();
-    let parsed = if raw.contains("://") {
+    if raw.contains("://") {
         let uri =
             Uri::try_from(raw).map_err(|_| AppError::InvalidInput("MQTT 地址格式不合法".into()))?;
         let uri_host = uri
@@ -502,8 +502,7 @@ fn normalize_mqtt_target(
             String::new()
         };
         Ok((parsed_host_value, effective_port, transport, ws_path))
-    };
-    parsed
+    }
 }
 
 fn parsed_host(host: &str) -> String {

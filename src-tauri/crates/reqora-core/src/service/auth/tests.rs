@@ -1,7 +1,6 @@
 use super::*;
 
-const EMPTY_SHA256: &str =
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 const VANILLA_CR: &str = concat!(
     "GET\n",
@@ -42,25 +41,24 @@ fn canonical_request_get_vanilla_hardcoded() {
         "host",
         HeaderValue::from_static("examplebucket.s3.amazonaws.com"),
     );
+    headers.insert("x-amz-date", HeaderValue::from_static("20130524T000000Z"));
     headers.insert(
-        "x-amz-date",
-        HeaderValue::from_static("20130524T000000Z"),
+        "x-amz-content-sha256",
+        HeaderValue::from_static(EMPTY_SHA256),
     );
-    headers.insert("x-amz-content-sha256", HeaderValue::from_static(EMPTY_SHA256));
     // 传入小写方法，验证会被规范化为大写。
-    let (canonical, signed) =
-        canonical_request("get", &url, &headers, EMPTY_SHA256, false);
+    let (canonical, signed) = canonical_request("get", &url, &headers, EMPTY_SHA256, false);
     assert_eq!(canonical, VANILLA_CR);
     assert_eq!(signed, "host;x-amz-content-sha256;x-amz-date");
 }
 
 #[test]
 fn canonical_query_sorts_and_encodes() {
-    let url = Url::parse(
-        "https://example.com/path?z=last&a=hello%20world&a=early&m=a/b",
-    )
-    .unwrap();
-    assert_eq!(canonical_query(&url), "a=early&a=hello%20world&m=a%2Fb&z=last");
+    let url = Url::parse("https://example.com/path?z=last&a=hello%20world&a=early&m=a/b").unwrap();
+    assert_eq!(
+        canonical_query(&url),
+        "a=early&a=hello%20world&m=a%2Fb&z=last"
+    );
 }
 
 #[test]
@@ -70,8 +68,7 @@ fn canonical_uri_no_double_encoding() {
     // url crate 会把字面空格规范化成 %20，不应出现 %2520。
     let url2 = Url::parse("https://example.com/a b").unwrap();
     assert_eq!(canonical_uri(&url2), "/a%20b");
-    let (canonical, _) =
-        canonical_request("GET", &url, &HeaderMap::new(), EMPTY_SHA256, false);
+    let (canonical, _) = canonical_request("GET", &url, &HeaderMap::new(), EMPTY_SHA256, false);
     assert!(!canonical.contains("%2520"));
 }
 
@@ -167,16 +164,31 @@ fn authorize_url_params() {
     };
     let url = Url::parse(&authorize_url(&cfg, "state-xyz", Some("chal-abc")).unwrap()).unwrap();
     let params: HashMap<_, _> = url.query_pairs().collect();
-    assert_eq!(params.get("response_type").map(|v| v.as_ref()), Some("code"));
-    assert_eq!(params.get("client_id").map(|v| v.as_ref()), Some("client-1"));
+    assert_eq!(
+        params.get("response_type").map(|v| v.as_ref()),
+        Some("code")
+    );
+    assert_eq!(
+        params.get("client_id").map(|v| v.as_ref()),
+        Some("client-1")
+    );
     assert_eq!(params.get("state").map(|v| v.as_ref()), Some("state-xyz"));
-    assert_eq!(params.get("scope").map(|v| v.as_ref()), Some("openid profile"));
-    assert_eq!(params.get("audience").map(|v| v.as_ref()), Some("api://default"));
+    assert_eq!(
+        params.get("scope").map(|v| v.as_ref()),
+        Some("openid profile")
+    );
+    assert_eq!(
+        params.get("audience").map(|v| v.as_ref()),
+        Some("api://default")
+    );
     assert_eq!(
         params.get("redirect_uri").map(|v| v.as_ref()),
         Some("http://127.0.0.1:8787/cb")
     );
-    assert_eq!(params.get("code_challenge").map(|v| v.as_ref()), Some("chal-abc"));
+    assert_eq!(
+        params.get("code_challenge").map(|v| v.as_ref()),
+        Some("chal-abc")
+    );
     assert_eq!(
         params.get("code_challenge_method").map(|v| v.as_ref()),
         Some("S256")
@@ -225,8 +237,7 @@ fn sigv4_presign_query_complete() {
     cfg.expires_in = Some(900);
     cfg.session_token = Some("session-token".into());
     let url = Url::parse("https://examplebucket.s3.amazonaws.com/test.txt").unwrap();
-    let outcome =
-        sigv4_outcome(&cfg, "GET", &url, &HeaderMap::new(), UNSIGNED_PAYLOAD).unwrap();
+    let outcome = sigv4_outcome(&cfg, "GET", &url, &HeaderMap::new(), UNSIGNED_PAYLOAD).unwrap();
     let keys: Vec<&str> = outcome.query.iter().map(|(k, _)| k.as_str()).collect();
     for expected in [
         "X-Amz-Algorithm",
@@ -279,16 +290,14 @@ fn mtls_pem_concat_and_p12_error() {
     );
     assert!(outcome.min_tls_12);
 
-    // 仅提供 PKCS#12 而无 PEM：给出明确的中文转换提示。
+    // 仅提供无效 PKCS#12 而无 PEM：直接解析并返回明确的 PKCS#12 错误，而非要求先转 PEM。
     let p12 = MtlsConfig {
         p12_base64: Some("MIIxxx".into()),
         ..Default::default()
     };
     let err = mtls_outcome(&p12).unwrap_err();
     match err {
-        AppError::InvalidInput(msg) => assert!(
-            msg.contains("PKCS#12 请先转换为 PEM 证书 + PKCS#8 私钥")
-        ),
+        AppError::InvalidInput(msg) => assert!(msg.contains("PKCS#12")),
         other => panic!("期望 InvalidInput，实际 {other:?}"),
     }
 }
@@ -300,10 +309,7 @@ fn mtls_rejects_invalid_pem() {
         key_pem: Some("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".into()),
         ..Default::default()
     };
-    assert!(matches!(
-        mtls_outcome(&cfg),
-        Err(AppError::InvalidInput(_))
-    ));
+    assert!(matches!(mtls_outcome(&cfg), Err(AppError::InvalidInput(_))));
 }
 
 #[tokio::test]
@@ -365,11 +371,9 @@ fn digest_matches_rfc_7616_sha256_vector() {
     .unwrap()
     .unwrap();
     assert!(header.starts_with("Digest "));
-    assert!(
-        header.contains(
-            r#"response="753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1""#
-        )
-    );
+    assert!(header.contains(
+        r#"response="753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1""#
+    ));
     assert!(header.contains("qop=auth"));
     assert!(header.contains("nc=00000001"));
     assert!(header.contains(r#"uri="/dir/index.html""#));
@@ -385,15 +389,10 @@ fn digest_selects_digest_from_combined_challenge_and_escapes_values() {
         r#"Basic realm="fallback""#.to_string(),
         r#"Digest realm="a \"quoted\" realm", nonce="n,1", algorithm=MD5, qop=auth"#.to_string(),
     ];
-    let header = digest_authorization_with_cnonce(
-        &cfg,
-        "POST",
-        "/v1/items?x=1",
-        &challenges,
-        "cnonce",
-    )
-    .unwrap()
-    .unwrap();
+    let header =
+        digest_authorization_with_cnonce(&cfg, "POST", "/v1/items?x=1", &challenges, "cnonce")
+            .unwrap()
+            .unwrap();
     assert!(header.contains(r#"username="user\"name""#));
     assert!(header.contains(r#"realm="a \"quoted\" realm""#));
     assert!(header.contains(r#"nonce="n,1""#));
@@ -406,9 +405,8 @@ fn digest_rejects_unsupported_or_incomplete_challenges() {
         username: "u".into(),
         password: "p".into(),
     };
-    let unsupported_algorithm = vec![
-        r#"Digest realm="r", nonce="n", algorithm=SHA-1, qop=auth"#.to_string(),
-    ];
+    let unsupported_algorithm =
+        vec![r#"Digest realm="r", nonce="n", algorithm=SHA-1, qop=auth"#.to_string()];
     assert!(matches!(
         digest_authorization(&cfg, "GET", "/", &unsupported_algorithm),
         Err(AppError::InvalidInput(message)) if message.contains("不支持的算法")
@@ -424,4 +422,159 @@ fn digest_rejects_unsupported_or_incomplete_challenges() {
         digest_authorization(&cfg, "GET", "/", &["Basic realm=\"x\"".into()]).unwrap(),
         None
     );
+}
+
+#[test]
+fn mtls_p12_decodes_openssl_bundles_and_pem_keypairs() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    let expected_cert = include_str!("../testdata/mtls_fixture_cert.pem").trim();
+    let expected_key = include_str!("../testdata/mtls_fixture_key.pem").trim();
+
+    let fixtures: [(&[u8], &str); 5] = [
+        (
+            include_bytes!("../testdata/mtls_pbes2_aes256.p12"),
+            "secret123",
+        ),
+        (
+            include_bytes!("../testdata/mtls_legacy_rc2_3des.p12"),
+            "secret123",
+        ),
+        (
+            include_bytes!("../testdata/mtls_pbe_sha1_3des.p12"),
+            "secret123",
+        ),
+        (include_bytes!("../testdata/mtls_empty_pass.p12"), ""),
+        (include_bytes!("../testdata/mtls_unencrypted_key.p12"), ""),
+    ];
+
+    for (bytes, password) in fixtures {
+        let b64 = STANDARD.encode(bytes);
+        let wrapped = format!("{}\n  {}", &b64[..64], &b64[64..]);
+        let outcome = mtls_outcome(&MtlsConfig {
+            p12_base64: Some(wrapped),
+            passphrase: Some(password.to_string()),
+            ..Default::default()
+        })
+        .unwrap_or_else(|e| panic!("expected PFX decode to succeed: {e:?}"));
+        let identity = String::from_utf8(outcome.identity_pem.unwrap()).unwrap();
+        assert!(identity.contains(expected_cert), "cert PEM mismatch");
+        assert!(identity.contains(expected_key), "key PEM mismatch");
+        reqwest::Identity::from_pem(identity.as_bytes())
+            .expect("rustls/reqwest must accept decoded PKCS#8 key + cert PEM");
+    }
+
+    let pb2 = include_bytes!("../testdata/mtls_pbes2_aes256.p12");
+    let wrong_pass = mtls_outcome(&MtlsConfig {
+        p12_base64: Some(STANDARD.encode(pb2)),
+        passphrase: Some("wrong-password".into()),
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(
+        matches!(wrong_pass, AppError::InvalidInput(msg) if msg.contains("口令错误或文件已损坏"))
+    );
+
+    let bad_b64 = mtls_outcome(&MtlsConfig {
+        p12_base64: Some("!!!not-base64!!!".into()),
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(matches!(bad_b64, AppError::InvalidInput(msg) if msg.contains("base64")));
+
+    let override_cfg = MtlsConfig {
+        p12_base64: Some("not-even-base64".into()),
+        cert_pem: Some(expected_cert.into()),
+        key_pem: Some(expected_key.into()),
+        ..Default::default()
+    };
+    assert!(mtls_outcome(&override_cfg).is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mtls_p12_identity_completes_mutual_tls_handshake() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    use rustls::{RootCertStore, ServerConfig};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::TlsAcceptor;
+
+    fn pem_certs(pem: &str) -> Vec<CertificateDer<'static>> {
+        CertificateDer::pem_slice_iter(pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+    fn pem_key(pem: &str) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::from_pem_slice(pem.as_bytes()).unwrap()
+    }
+
+    let server_cert_pem = include_str!("../testdata/mtls_server_cert.pem");
+    let server_key_pem = include_str!("../testdata/mtls_server_key.pem");
+    let ca_cert_pem = include_str!("../testdata/mtls_ca_cert.pem");
+
+    let mut server_client_roots = RootCertStore::empty();
+    for cert in pem_certs(ca_cert_pem) {
+        server_client_roots.add(cert).unwrap();
+    }
+
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(server_client_roots))
+        .build()
+        .unwrap();
+    let server_config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                [pem_certs(server_cert_pem), pem_certs(ca_cert_pem)].concat(),
+                pem_key(server_key_pem),
+            )
+            .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_config));
+    let server_task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(stream).await.unwrap();
+        let mut buf = [0u8; 256];
+        let n = tls.read(&mut buf).await.unwrap();
+        assert!(n > 0);
+        tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmtls")
+            .await
+            .unwrap();
+        let _ = tls.shutdown().await;
+    });
+
+    let p12_b64 = STANDARD.encode(include_bytes!("../testdata/mtls_pbes2_aes256.p12"));
+    let outcome = mtls_outcome(&MtlsConfig {
+        p12_base64: Some(p12_b64),
+        passphrase: Some("secret123".into()),
+        min_tls_version: Some("1.2".into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let identity_bytes = outcome.identity_pem.unwrap();
+    let identity = reqwest::Identity::from_pem(&identity_bytes).unwrap();
+    let ca_bytes = outcome.ca_pem.expect("PFX should carry the CA certificate");
+    let root_ca = reqwest::Certificate::from_pem(&ca_bytes).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .identity(identity)
+        .add_root_certificate(root_ca)
+        .build()
+        .unwrap();
+
+    let response = client
+        .get(format!("https://localhost:{}/mtls", addr.port()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.text().await.unwrap(), "mtls");
+    server_task.await.unwrap();
 }

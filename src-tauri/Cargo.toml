@@ -57,6 +57,14 @@ reqwest = { version = "0.12", default-features = false, features = [
 ] }
 # OAuth 2.0 PKCE (SHA-256) and AWS SigV4 (HMAC-SHA256 chain).
 sha2 = "0.10"
+sha2_11 = { package = "sha2", version = "0.11" }
+sha1 = "0.11"
+pkcs12 = { version = "0.2.0-rc.0", features = ["kdf"] }
+pkcs5 = { version = "0.8.1", features = ["alloc", "pbes2", "3des", "sha1-insecure"] }
+des = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+rc2 = "0.9"
+rc4 = "0.2"
 hmac = "0.12"
 hex = "0.4"
 # Legacy RFC 2617 Digest challenges still default to MD5; newer servers may

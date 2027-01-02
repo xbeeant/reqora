@@ -712,10 +712,10 @@ pub fn apply_op(state: &mut crate::workspace::WorkspaceSnapshot, payload: &Value
             let value = payload.get("value").and_then(Value::as_str).unwrap_or("").to_string();
             let spec = ensure_spec(&mut state.snapshot);
             spec["info"][field] = json!(value);
-            if field == "title" && !value.trim().is_empty() {
-                if let Some(col) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut).and_then(|c| c.last_mut()) {
-                    col["name"] = json!(value.trim());
-                }
+            if field == "title" && !value.trim().is_empty()
+                && let Some(col) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut).and_then(|c| c.last_mut())
+            {
+                col["name"] = json!(value.trim());
             }
         }
         "add-server" => {
@@ -728,7 +728,7 @@ pub fn apply_op(state: &mut crate::workspace::WorkspaceSnapshot, payload: &Value
         }
         "remove-server" => {
             let index = payload.get("index").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
-            if let Some(servers) = ensure_spec(&mut state.snapshot)["servers"].as_array_mut() { if index < servers.len() { servers.remove(index); } }
+            if let Some(servers) = ensure_spec(&mut state.snapshot)["servers"].as_array_mut() && index < servers.len() { servers.remove(index); }
         }
         "upsert-operation" | "create-operation" | "update-operation" => {
             upsert_operation(state, payload);
@@ -802,8 +802,10 @@ fn rename_schema_references(snapshot: &mut Value, old: &str, new: &str) {
         match value {
             Value::Array(items) => for v in items { walk(v, old, new); },
             Value::Object(map) => {
-                if let Some(Value::String(r)) = map.get_mut("$ref") {
-                    if *r == format!("model://{old}") || *r == format!("#/components/schemas/{old}") { *r = format!("model://{new}"); }
+                if let Some(Value::String(r)) = map.get_mut("$ref")
+                    && (*r == format!("model://{old}") || *r == format!("#/components/schemas/{old}"))
+                {
+                    *r = format!("model://{new}");
                 }
                 for v in map.values_mut() { walk(v, old, new); }
             }
@@ -864,7 +866,7 @@ fn upsert_operation(state: &mut crate::workspace::WorkspaceSnapshot, payload: &V
         .flat_map(|c| arr(c, "items").iter()).find(|i| s(i, "id") == new_id).cloned()
         .unwrap_or_else(|| json!({ "id": new_id, "name": if summary.is_empty() { method.to_uppercase() } else { summary.clone() }, "method": method, "url": format!("{base_url}{path}"), "headers": [], "query": [], "pathVariables": [], "body": { "type": "none" }, "auth": { "type": "none" } }));
     sync_item_from_operation(&mut item, &path, &method, &op, base_url);
-    if item.get("name").and_then(Value::as_str).unwrap_or("").is_empty() { item["name"] = json!(if summary.is_empty() { format!("{} {}", method.to_uppercase(), path) } else { summary.clone() }); }
+    if item.get("name").and_then(Value::as_str).unwrap_or("").is_empty() { item["name"] = json!(if summary.is_empty() { format!("{} {}", method.to_uppercase(), path) } else { summary }); }
 
     if !request_id.is_empty() {
         for col in state.snapshot.get_mut("collections").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -872,7 +874,7 @@ fn upsert_operation(state: &mut crate::workspace::WorkspaceSnapshot, payload: &V
         }
     }
     if let Some(col) = target_collection_mut(&mut state.snapshot) {
-        col.get_mut("items").and_then(Value::as_array_mut).map(|items| items.push(item));
+        if let Some(items) = col.get_mut("items").and_then(Value::as_array_mut) { items.push(item); }
     } else {
         state.snapshot["collections"] = json!([{ "id": "col-openapi", "name": "OpenAPI", "items": [item], "folders": [] }]);
     }
@@ -950,13 +952,14 @@ mod tests {
     use crate::state::Intent;
 
     fn state_with_doc() -> crate::workspace::WorkspaceSnapshot {
-        let mut state = crate::workspace::WorkspaceSnapshot::default();
-        state.snapshot = json!({
-            "version": 1, "collections": [{ "id": "c1", "name": "Pets", "items": [
-                { "id": "r1", "name": "List pets", "method": "GET", "url": "https://api.test/pets", "headers": [], "query": [{ "id": "q1", "key": "limit", "value": "10", "enabled": true }], "auth": { "type": "bearer", "token": "t" } },
-            ] }], "environments": [], "dataModels": [{ "id": "m1", "name": "Pet", "schemaText": "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}" }]
-        });
-        state
+        crate::workspace::WorkspaceSnapshot {
+            snapshot: json!({
+                "version": 1, "collections": [{ "id": "c1", "name": "Pets", "items": [
+                    { "id": "r1", "name": "List pets", "method": "GET", "url": "https://api.test/pets", "headers": [], "query": [{ "id": "q1", "key": "limit", "value": "10", "enabled": true }], "auth": { "type": "bearer", "token": "t" } },
+                ] }], "environments": [], "dataModels": [{ "id": "m1", "name": "Pet", "schemaText": "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}}}" }]
+            }),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -968,7 +971,7 @@ mod tests {
         assert!(tree.iter().any(|n| n.kind == "schema" && n.schema_name == "Pet"));
         assert!(!lint_document(&doc).iter().any(|i| i.severity == LintSeverity::Error));
 
-        let mut bad = doc.clone();
+        let mut bad = doc;
         bad["paths"]["/pets"]["get"]["operationId"] = json!("dup");
         bad["paths"]["/pets"]["post"] = json!({ "operationId": "dup", "summary": "", "responses": { "200": { "description": "ok", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Missing" } } } } } });
         bad["paths"]["/pets"]["post"]["parameters"] = json!([{ "name": "id", "in": "path", "required": false }]);

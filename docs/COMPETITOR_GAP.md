@@ -32,7 +32,7 @@
 | SOCKS 代理 | 免费版可配置 SOCKS5 | Cargo 未启用 reqwest socks；UI 只解释为 HTTP(S) 代理 | P2 | S |
 | TLS 验签开关与自签证书调试 | 支持关闭验签 | `verify_tls` 贯穿请求规格、客户端和设置页 | 已对齐 | — |
 | 客户端证书 mTLS（PEM） | 支持证书/私钥/CA | `AuthSpec::Mtls`、请求编辑器、PEM 校验与 PEM 拼接测试 | 已对齐 | — |
-| PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | 待第四批实现：需解析加密 PFX 并转出 PEM 给现有 mTLS 路径 | P1 | M |
+| PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | **本轮补齐（第三批）**：`pkcs12.rs` 纯 Rust 解析 PFX（PBES2 AES-256/3DES、SHA-1 PBE 3DES、legacy RC2/RC4、无加密 keyBag、SHA-1/256/384/512 MAC 校验、`localKeyId` 匹配证书并提取 CA）；解密为 PKCS#8 PEM 送入现有 mTLS/rustls 路径；GPUI 支持 .p12/.pfx 选文件、口令输入、一键校验与非泄密错误提示；5 组 OpenSSL fixture + 本地双向 TLS 握手测试 | 本轮关闭 P1 | — |
 | Basic / Bearer / API Key | 全支持 | Rust/TS 归一化、请求头/查询参数注入、导入导出与安全摘要均覆盖 | 已对齐 | — |
 | Digest 认证 | 支持 MD5/SHA-256 挑战响应 | **本轮补齐**：Rust 读取 401 `WWW-Authenticate` 后重试；MD5/SHA-256/SHA-512-256、`-sess`、qop=auth；RFC 7616 向量 + 本地 401 集成测试；GPUI 编辑器与 Postman/OpenAPI 映射 | 本轮关闭 P1 | — |
 | NTLM | Postman 免费版支持 NTLM/NTLMv2 | **本轮补齐（第三批）**：`ntlm.rs` 实现 NEGOTIATE/CHALLENGE/AUTHENTICATE、NTLMv2 hash/blob 与 Type 3；HTTP 401 自动挑战重试；GPUI 编辑、Postman/OpenAPI 映射；RFC/已知向量与本地 mock HTTP 集成测试 | 本轮关闭 P1 | — |
@@ -154,14 +154,15 @@
 - **OpenAPI securityScheme（P1，第三批）**：导入映射到 Reqora 鉴权，operation/全局 security 覆盖；导出生成 securitySchemes 与 operation.security。
 - **MQTT over WebSocket（P1，第三批）**：支持 `ws(s)` 子协议建连，保留 TCP/TLS 会话行为，并有 mock broker 集成测试。
 - **NTLM/NTLMv2（P1，第三批）**：客户端协商与 401 挑战重试、GPUI 编辑、Postman/OpenAPI 映射，覆盖已知向量与本地 mock HTTP。
+- **PKCS#12 / PFX 客户端证书（P1，第三批）**：PFX 解密与 PEM 转换、mTLS 握手验证、GPUI 文件选择与口令错误提示。
 
 ### 仍优先建议
 
-1. **PKCS#12 / PFX（P1）**：解析加密 PFX/P12 并转出 cert/key 给现有 mTLS 路径；补 GPUI 文件选择、口令输入与错误提示。
+1. 后续按竞品演进复核 P2 非核心协议与平台专属增强；第三批 P1 清单已全部关闭。
 
 ## 审计证据索引
 
-- 请求发送、Proxy/TLS/重定向/HTTP 版本、Cookie、Digest、NTLM：`src-tauri/crates/reqora-core/src/service/{http,auth,cookies,ntlm}.rs` 及相邻测试。
+- 请求发送、Proxy/TLS/重定向/HTTP 版本、客户端证书（PEM/P12）、Cookie、Digest、NTLM：`src-tauri/crates/reqora-core/src/service/{http,auth,pkcs12,cookies,ntlm}.rs` 及相邻测试。
 - GPUI 编辑与响应界面：`src-tauri/crates/reqora-gpui/src/ui/{editor,editor_subtabs,response,protocols}.rs`。
 - CLI/MCP 执行与诊断：`bin/{requester,reqora,mcpServer}.mjs`。
 - 变量、脚本、断言、数据驱动：`src/lib/{template,dynamic,scripts,collectionRunner,collectionScripts,scenarioRunner}.ts`、`src/lib/assertionFromExample.ts`；对应 `test/`。

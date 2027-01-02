@@ -198,8 +198,10 @@ pub fn resolve_request_auth(req: &Value, collection: &Value) -> Value {
         for seg in folder.split('/').filter(|seg| !seg.is_empty()) {
             if !current.is_empty() { current.push('/'); }
             current.push_str(seg);
-            if let Some(fa) = collection.get("folderConfigs").and_then(|fc| fc.get(&current)).and_then(|c| c.get("auth")) {
-                if s(fa, "type") != "inherit" { found = Some(fa.clone()); }
+            if let Some(fa) = collection.get("folderConfigs").and_then(|fc| fc.get(&current)).and_then(|c| c.get("auth"))
+                && s(fa, "type") != "inherit"
+            {
+                found = Some(fa.clone());
             }
         }
         if let Some(found) = found { return found; }
