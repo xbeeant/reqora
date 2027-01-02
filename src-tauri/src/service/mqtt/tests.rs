@@ -90,7 +90,15 @@ fn connect_without_credentials_has_no_flags() {
 
 #[test]
 fn publish_qos0_roundtrip() {
-    let pkt = encode_publish("a/b", b"hello", 0, false, false, None, ProtocolVersion::V311);
+    let pkt = encode_publish(
+        "a/b",
+        b"hello",
+        0,
+        false,
+        false,
+        None,
+        ProtocolVersion::V311,
+    );
     assert_eq!(pkt[0], 0x30);
     let (rl, used) = decode_remaining_length(&pkt[1..]).unwrap();
     assert_eq!(1 + used + rl, pkt.len());
@@ -104,15 +112,7 @@ fn publish_qos0_roundtrip() {
 
 #[test]
 fn publish_qos1_roundtrip_and_puback() {
-    let pkt = encode_publish(
-        "t",
-        b"data",
-        1,
-        true,
-        false,
-        Some(7),
-        ProtocolVersion::V311,
-    );
+    let pkt = encode_publish("t", b"data", 1, true, false, Some(7), ProtocolVersion::V311);
     assert_eq!(pkt[0], 0x33); // qos1 + retain
     let (_, used) = decode_remaining_length(&pkt[1..]).unwrap();
     let dec = decode_publish(pkt[0], &pkt[1 + used..], ProtocolVersion::V311).unwrap();
@@ -120,7 +120,10 @@ fn publish_qos1_roundtrip_and_puback() {
     assert!(dec.retain);
     assert_eq!(dec.packet_id, Some(7));
     assert_eq!(dec.payload, b"data".to_vec());
-    assert_eq!(encode_puback(7, ProtocolVersion::V311), vec![0x40, 0x02, 0x00, 0x07]);
+    assert_eq!(
+        encode_puback(7, ProtocolVersion::V311),
+        vec![0x40, 0x02, 0x00, 0x07]
+    );
 }
 
 #[test]
@@ -145,7 +148,10 @@ fn publish_qos3_is_rejected() {
 #[test]
 fn topic_matches_single_level_wildcard() {
     assert!(topic_matches("sport/+/player1", "sport/tennis/player1"));
-    assert!(!topic_matches("sport/+/player1", "sport/tennis/ranking/player1"));
+    assert!(!topic_matches(
+        "sport/+/player1",
+        "sport/tennis/ranking/player1"
+    ));
     assert!(topic_matches("+/+", "/finance"));
     assert!(!topic_matches("+/+", "/finance/usa"));
 }
@@ -175,8 +181,7 @@ fn subscribe_suback_roundtrip() {
 
     let suback = [0x90, 0x04, 0x00, 0x09, 0x01, 0x02];
     let (_, used2) = decode_remaining_length(&suback[1..]).unwrap();
-    let (pid, codes) =
-        decode_suback(&suback[1 + used2..], ProtocolVersion::V311).unwrap();
+    let (pid, codes) = decode_suback(&suback[1 + used2..], ProtocolVersion::V311).unwrap();
     assert_eq!(pid, 9);
     assert_eq!(codes, vec![1, 2]);
 }
@@ -198,7 +203,10 @@ fn pingreq_and_v5_acks_and_disconnect() {
         encode_puback(9, ProtocolVersion::V5),
         vec![0x40, 0x04, 0x00, 0x09, 0x00, 0x00]
     );
-    assert_eq!(encode_disconnect(ProtocolVersion::V5), vec![0xE0, 0x02, 0x00, 0x00]);
+    assert_eq!(
+        encode_disconnect(ProtocolVersion::V5),
+        vec![0xE0, 0x02, 0x00, 0x00]
+    );
     assert_eq!(encode_disconnect(ProtocolVersion::V311), vec![0xE0, 0x00]);
 }
 
@@ -285,9 +293,15 @@ async fn reconnects_after_more_than_five_recovered_disconnects() {
             let (mut stream, _) = listener.accept().await.expect("accept");
             accepted_server.fetch_add(1, Ordering::SeqCst);
             let mut header = [0u8; 2];
-            stream.read_exact(&mut header).await.expect("CONNECT header");
+            stream
+                .read_exact(&mut header)
+                .await
+                .expect("CONNECT header");
             assert_eq!(header[0], 0x10);
-            assert!(header[1] < 128, "test CONNECT unexpectedly uses multi-byte length");
+            assert!(
+                header[1] < 128,
+                "test CONNECT unexpectedly uses multi-byte length"
+            );
             let mut body = vec![0u8; header[1] as usize];
             stream.read_exact(&mut body).await.expect("CONNECT body");
             stream
@@ -336,6 +350,7 @@ async fn reconnects_after_more_than_five_recovered_disconnects() {
             clean_session: Some(true),
             verify_tls: None,
             ca_pem: None,
+            scheme: None,
             path: None,
         },
         "reconnect-session".into(),
@@ -375,4 +390,228 @@ fn packet_id_wraps() {
     assert_eq!(next_packet_id(1), 2);
     assert_eq!(next_packet_id(65534), 65535);
     assert_eq!(next_packet_id(65535), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mqtt_over_websocket_round_trip() {
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tauri::ipc::InvokeResponseBody;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    use tokio_tungstenite::tungstenite::protocol::Message as WebSocketMessage;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let negotiated = Arc::new(AtomicBool::new(false));
+    let negotiated_server = negotiated.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let callback = move |request: &Request, response: Response| {
+            let selected = request
+                .headers()
+                .get("Sec-WebSocket-Protocol")
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.trim().eq_ignore_ascii_case("mqtt"))
+                .unwrap_or(false);
+            negotiated_server.store(selected, Ordering::SeqCst);
+            let mut response = response;
+            response
+                .headers_mut()
+                .append("Sec-WebSocket-Protocol", "mqtt".parse().expect("header"));
+            Ok::<_, tokio_tungstenite::tungstenite::handshake::server::ErrorResponse>(response)
+        };
+        let mut socket = tokio_tungstenite::accept_hdr_async(stream, callback)
+            .await
+            .expect("websocket handshake");
+
+        let _connect = match socket
+            .next()
+            .await
+            .expect("CONNECT frame")
+            .expect("CONNECT message")
+        {
+            WebSocketMessage::Binary(data) => data,
+            message => panic!("expected binary CONNECT, got {message:?}"),
+        };
+        socket
+            .send(WebSocketMessage::Binary(vec![0x20, 0x02, 0x00, 0x00]))
+            .await
+            .expect("CONNACK");
+
+        let subscribe = match socket
+            .next()
+            .await
+            .expect("SUBSCRIBE frame")
+            .expect("SUBSCRIBE message")
+        {
+            WebSocketMessage::Binary(data) => data,
+            message => panic!("expected binary SUBSCRIBE, got {message:?}"),
+        };
+        assert_eq!(subscribe[0], 0x82);
+        let subscribe_id = u16::from_be_bytes([subscribe[2], subscribe[3]]);
+        socket
+            .send(WebSocketMessage::Binary(vec![
+                0x90,
+                0x03,
+                (subscribe_id >> 8) as u8,
+                (subscribe_id & 0xff) as u8,
+                0x00,
+            ]))
+            .await
+            .expect("SUBACK");
+
+        socket
+            .send(WebSocketMessage::Binary(vec![
+                0x30, 0x0b, 0x00, 0x05, b'n', b'e', b'w', b's', b'h', b'e', b'l', b'l', b'o',
+            ]))
+            .await
+            .expect("PUBLISH");
+
+        let publish = loop {
+            match socket
+                .next()
+                .await
+                .expect("client PUBLISH frame")
+                .expect("client PUBLISH message")
+            {
+                WebSocketMessage::Binary(data) => break data,
+                WebSocketMessage::Ping(data) => {
+                    socket
+                        .send(WebSocketMessage::Pong(data))
+                        .await
+                        .expect("pong");
+                }
+                message => panic!("expected binary PUBLISH, got {message:?}"),
+            }
+        };
+        assert_eq!(publish[0], 0x30);
+        let body = decode_publish(publish[0], &publish[2..], ProtocolVersion::V311)
+            .expect("decode client PUBLISH");
+        assert_eq!(body.topic, "reqora/1");
+        assert_eq!(body.payload, b"hello".to_vec());
+
+        let disconnect = loop {
+            match socket
+                .next()
+                .await
+                .expect("DISCONNECT frame")
+                .expect("DISCONNECT message")
+            {
+                WebSocketMessage::Binary(data) => break data,
+                WebSocketMessage::Ping(data) => {
+                    socket
+                        .send(WebSocketMessage::Pong(data))
+                        .await
+                        .expect("pong");
+                }
+                message => panic!("expected binary DISCONNECT, got {message:?}"),
+            }
+        };
+        assert_eq!(disconnect[0], 0xe0);
+    });
+
+    let kinds = Arc::new(StdMutex::new(Vec::<String>::new()));
+    let received_kinds = kinds.clone();
+    let channel: Channel<MqttClientMessage> = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(json) = body
+            && let Ok(message) = serde_json::from_str::<serde_json::Value>(&json)
+            && let Some(kind) = message["kind"].as_str()
+        {
+            received_kinds
+                .lock()
+                .expect("event lock")
+                .push(kind.to_string());
+        }
+        Ok::<(), tauri::Error>(())
+    });
+    let sessions = new_sessions();
+    connect(
+        &sessions,
+        MqttConnectSpec {
+            host: format!("ws://127.0.0.1:{port}/mqtt"),
+            port: 0,
+            use_tls: false,
+            client_id: Some("websocket-test".into()),
+            username: None,
+            password: None,
+            version: "3.1.1".into(),
+            keep_alive_secs: Some(0),
+            clean_session: Some(true),
+            verify_tls: None,
+            ca_pem: None,
+            scheme: None,
+            path: None,
+        },
+        "websocket-session".into(),
+        channel,
+    )
+    .await
+    .expect("WebSocket MQTT connect");
+    subscribe(
+        &sessions,
+        "websocket-session",
+        vec![MqttSubscription {
+            topic: "news".into(),
+            qos: 0,
+        }],
+    )
+    .await
+    .expect("subscribe");
+    publish(
+        &sessions,
+        "websocket-session",
+        "reqora/1".into(),
+        "hello".into(),
+        0,
+        false,
+    )
+    .await
+    .expect("publish");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    disconnect(&sessions, "websocket-session")
+        .await
+        .expect("disconnect");
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("server shutdown")
+        .expect("server task");
+    assert!(negotiated.load(Ordering::SeqCst));
+    let events = kinds.lock().expect("event lock").clone();
+    for expected in ["open", "subscribed", "message", "published", "closed"] {
+        assert!(
+            events.contains(&expected.into()),
+            "missing {expected}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn mqtt_url_and_scheme_are_normalized() {
+    assert!(normalize_mqtt_target("http://host".into(), 0, None, None, false).is_err());
+    assert!(normalize_mqtt_target("host".into(), 1883, Some("http".into()), None, false).is_err());
+    let (host, port, transport, path) = normalize_mqtt_target(
+        "wss://broker.local:9443/events".into(),
+        0,
+        None,
+        None,
+        false,
+    )
+    .expect("wss URL");
+    assert_eq!(host, "broker.local");
+    assert_eq!(port, 9443);
+    assert_eq!(transport, Transport::WebSocketTls);
+    assert_eq!(path, "events");
+    let (_, port, transport, path) = normalize_mqtt_target(
+        "broker.local".into(),
+        0,
+        Some("wss".into()),
+        Some("mqtt".into()),
+        false,
+    )
+    .expect("wss scheme");
+    assert_eq!(port, 8084);
+    assert_eq!(transport, Transport::WebSocketTls);
+    assert_eq!(path, "mqtt");
 }

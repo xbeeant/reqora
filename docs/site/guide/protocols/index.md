@@ -38,4 +38,4 @@ X-Trace-Id: {{$guid}}
 
 - GraphQL 没有独立协议通道，复用 HTTP 发送链。
 - 下载响应会跳过历史；大响应按工作区上限落盘。
-- 鉴权边界见仓库 README：支持 Digest 自动挑战重试；不支持 NTLM、Hawk、OAuth 1.0；PKCS#12 需先转 PEM。
+- MQTT 支持 TCP/TLS 与 `mqtt` WebSocket 子协议；鉴权边界见仓库 README。

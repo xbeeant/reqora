@@ -10,12 +10,17 @@
 use reqora_core::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, mpsc};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, Uri};
+use tokio_tungstenite::tungstenite::protocol::Message;
 
 // ---------------------------------------------------------------------------
 // 公共契约类型（主会话按此接线，签名严格保持一致）
@@ -45,6 +50,8 @@ pub struct MqttConnectSpec {
     #[serde(default)]
     pub ca_pem: Option<String>,
     #[serde(default)]
+    pub scheme: Option<String>,
+    #[serde(default)]
     pub path: Option<String>, // 预留：WebSocket 路径，当前直连 TCP/TLS 不使用
 }
 
@@ -58,7 +65,11 @@ pub struct MqttSubscription {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum MqttClientMessage {
     Open {
         session_id: String,
@@ -142,6 +153,35 @@ struct TlsOptions {
     use_tls: bool,
     verify_tls: bool,
     ca_pem: Option<String>,
+    transport: Transport,
+    path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Tcp,
+    Tls,
+    WebSocket,
+    WebSocketTls,
+}
+
+impl Transport {
+    fn use_tls(self) -> bool {
+        matches!(self, Transport::Tls | Transport::WebSocketTls)
+    }
+
+    fn is_websocket(self) -> bool {
+        matches!(self, Transport::WebSocket | Transport::WebSocketTls)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Transport::Tcp => "MQTT over TCP",
+            Transport::Tls => "MQTT over TLS",
+            Transport::WebSocket => "MQTT over WebSocket",
+            Transport::WebSocketTls => "MQTT over secure WebSocket",
+        }
+    }
 }
 
 struct ConnectConfig {
@@ -182,6 +222,107 @@ enum MqttCommand {
 trait MqttIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> MqttIo for T {}
 type MqttStream = Box<dyn MqttIo>;
+
+struct WebSocketMqttStream {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    read_buffer: VecDeque<u8>,
+    finished: bool,
+}
+
+impl WebSocketMqttStream {
+    async fn next_payload(&mut self) -> Result<Option<()>, AppError> {
+        use futures_util::StreamExt;
+        if self.finished {
+            return Ok(None);
+        }
+        while let Some(message) = self.socket.next().await {
+            match message.map_err(|e| AppError::Network(format!("WebSocket 读取失败：{e}")))? {
+                Message::Binary(data) => {
+                    self.read_buffer.extend(data);
+                    return Ok(Some(()));
+                }
+                Message::Text(_) => {
+                    return Err(AppError::Network("MQTT WebSocket 收到非法文本帧".into()));
+                }
+                Message::Close(_) => {
+                    self.finished = true;
+                    return Ok(None);
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Frame(_) => {}
+            }
+        }
+        self.finished = true;
+        Ok(None)
+    }
+}
+
+impl AsyncRead for WebSocketMqttStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.read_buffer.is_empty() && !self.finished {
+            let mut stream = std::pin::pin!(self.next_payload());
+            match stream.as_mut().poll(cx) {
+                Poll::Ready(Ok(Some(()))) => {}
+                Poll::Ready(Ok(None)) => return Poll::Ready(Ok(())),
+                Poll::Ready(Err(error)) => {
+                    return Poll::Ready(Err(std::io::Error::other(error.to_string())));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let count = buf.remaining().min(self.read_buffer.len());
+        let available: Vec<u8> = self.read_buffer.drain(..count).collect();
+        buf.put_slice(&available);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for WebSocketMqttStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        use futures_util::SinkExt;
+        let mut write = std::pin::pin!(self.socket.send(Message::Binary(buf.to_vec())));
+        match write.as_mut().poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(buf.len())),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(std::io::Error::other(error.to_string()))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        use futures_util::SinkExt;
+        let mut flush = std::pin::pin!(self.socket.flush());
+        match flush.as_mut().poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(std::io::Error::other(error.to_string()))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let mut close = std::pin::pin!(futures_util::SinkExt::close(&mut self.socket));
+        match close.as_mut().poll(cx) {
+            Poll::Ready(Ok(()))
+            | Poll::Ready(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)) => {
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(std::io::Error::other(error.to_string()))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
 
 const MAX_RECONNECT: u32 = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -227,8 +368,8 @@ fn encode_varint(len: usize) -> Vec<u8> {
 }
 
 fn decode_varint_at(buf: &[u8], pos: &mut usize) -> Result<usize, String> {
-    let (value, used) = decode_remaining_length(&buf[*pos..])
-        .ok_or_else(|| "MQTT 变长整数无效".to_string())?;
+    let (value, used) =
+        decode_remaining_length(&buf[*pos..]).ok_or_else(|| "MQTT 变长整数无效".to_string())?;
     *pos += used;
     Ok(value)
 }
@@ -257,11 +398,181 @@ fn packet_type(header: u8) -> u8 {
 
 /// packet id 在 1..=65535 之间循环递增。
 fn next_packet_id(prev: u16) -> u16 {
-    if prev == u16::MAX {
-        1
+    if prev == u16::MAX { 1 } else { prev + 1 }
+}
+
+fn normalize_mqtt_target(
+    host: String,
+    port: u16,
+    scheme: Option<String>,
+    path: Option<String>,
+    explicit_tls: bool,
+) -> Result<(String, u16, Transport, String), AppError> {
+    let raw = host.trim();
+    let parsed = if raw.contains("://") {
+        let uri =
+            Uri::try_from(raw).map_err(|_| AppError::InvalidInput("MQTT 地址格式不合法".into()))?;
+        let uri_host = uri
+            .host()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| AppError::InvalidInput("MQTT 地址缺少主机名".into()))?;
+        let uri_path = uri.path().trim_matches('/').to_string();
+        let uri_port = uri.port_u16();
+        let parsed_scheme = uri.scheme_str().unwrap_or("mqtt").to_ascii_lowercase();
+        let inferred = match parsed_scheme.as_str() {
+            "mqtt" => (
+                parsed_host(uri_host),
+                uri_port.unwrap_or(1883),
+                Transport::Tcp,
+            ),
+            "mqtts" | "ssl" => (
+                parsed_host(uri_host),
+                uri_port.unwrap_or(8883),
+                Transport::Tls,
+            ),
+            "ws" => (
+                parsed_host(uri_host),
+                uri_port.unwrap_or(8083),
+                Transport::WebSocket,
+            ),
+            "wss" => (
+                parsed_host(uri_host),
+                uri_port.unwrap_or(8084),
+                Transport::WebSocketTls,
+            ),
+            other => {
+                return Err(AppError::InvalidInput(format!(
+                    "不支持的 MQTT 协议：{other}"
+                )));
+            }
+        };
+        let ws_path = if inferred.2.is_websocket() && !uri_path.is_empty() {
+            uri_path
+        } else {
+            path.unwrap_or_default().trim_matches('/').to_string()
+        };
+        Ok((inferred.0, inferred.1, inferred.2, ws_path))
     } else {
-        prev + 1
+        let parsed_host_value = parsed_host(raw);
+        let scheme_value = scheme
+            .unwrap_or_else(|| {
+                if port == 8883 {
+                    "mqtts".into()
+                } else {
+                    "mqtt".into()
+                }
+            })
+            .trim()
+            .to_ascii_lowercase();
+        let transport = match scheme_value.as_str() {
+            "mqtt" | "tcp" => Transport::Tcp,
+            "mqtts" | "ssl" | "tls" => Transport::Tls,
+            "ws" => Transport::WebSocket,
+            "wss" => Transport::WebSocketTls,
+            other => {
+                return Err(AppError::InvalidInput(format!(
+                    "不支持的 MQTT 协议：{other}"
+                )));
+            }
+        };
+        let transport = if transport == Transport::Tcp && explicit_tls {
+            Transport::Tls
+        } else {
+            transport
+        };
+        let use_tls = transport.use_tls();
+        let effective_port = if port == 0 && use_tls {
+            if transport == Transport::WebSocketTls {
+                8084
+            } else {
+                8883
+            }
+        } else if port == 0 {
+            if transport == Transport::WebSocket {
+                8083
+            } else {
+                1883
+            }
+        } else {
+            port
+        };
+        let ws_path = if transport.is_websocket() {
+            path.unwrap_or_default().trim_matches('/').to_string()
+        } else {
+            String::new()
+        };
+        Ok((parsed_host_value, effective_port, transport, ws_path))
+    };
+    parsed
+}
+
+fn parsed_host(host: &str) -> String {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string()
+}
+
+fn websocket_request(
+    tls: &TlsOptions,
+) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, AppError> {
+    let path = if tls.path.is_empty() {
+        "mqtt".to_string()
+    } else {
+        tls.path.clone()
+    };
+    let url = if tls.transport == Transport::WebSocketTls {
+        format!("wss://{}:{}/{}", tls.host, tls.port, path)
+    } else {
+        format!("ws://{}:{}/{}", tls.host, tls.port, path)
+    };
+    let mut request = url
+        .into_client_request()
+        .map_err(|e| AppError::InvalidInput(format!("WebSocket MQTT 地址不合法：{e}")))?;
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("mqtt"));
+    Ok(request)
+}
+
+async fn open_websocket(
+    tls: &TlsOptions,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+    AppError,
+> {
+    let request = websocket_request(tls)?;
+    let connector = if tls.transport == Transport::WebSocketTls {
+        let config = crate::service::tls::client_config(
+            &crate::service::tls::TlsOptions {
+                verify_tls: tls.verify_tls,
+                ca_pem: tls.ca_pem.clone(),
+            },
+            Vec::new(),
+        )
+        .map_err(AppError::Network)?;
+        Some(tokio_tungstenite::Connector::Rustls(Arc::new(config)))
+    } else {
+        None
+    };
+    let (socket, response) = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(request, None, true, connector),
+    )
+    .await
+    .map_err(|_| AppError::Network("连接 MQTT WebSocket 服务器超时".into()))?
+    .map_err(|e| AppError::Network(format!("无法连接 MQTT WebSocket 服务器：{e}")))?;
+    let selected = response
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().eq_ignore_ascii_case("mqtt"))
+        .unwrap_or(false);
+    if !selected {
+        return Err(AppError::Network(
+            "MQTT WebSocket 未协商 mqtt 子协议".into(),
+        ));
     }
+    Ok(socket)
 }
 
 fn encode_connect(cfg: &ConnectConfig) -> Vec<u8> {
@@ -434,11 +745,7 @@ fn decode_publish(
     })
 }
 
-fn encode_subscribe(
-    packet_id: u16,
-    topics: &[(String, u8)],
-    version: ProtocolVersion,
-) -> Vec<u8> {
+fn encode_subscribe(packet_id: u16, topics: &[(String, u8)], version: ProtocolVersion) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&packet_id.to_be_bytes());
     if version.v5() {
@@ -683,32 +990,36 @@ async fn read_frame(
 
 /// 建立 TCP/TLS、发送 CONNECT、读取并校验 CONNACK。connect 与重连共用。
 async fn open_connection(tls: &TlsOptions, cfg: &ConnectConfig) -> Result<MqttStream, AppError> {
-    let addr = format!("{}:{}", tls.host, tls.port);
-    let tcp = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        TcpStream::connect((tls.host.as_str(), tls.port)),
-    )
-    .await
-    .map_err(|_| AppError::Network("连接 MQTT 服务器超时".into()))?
-    .map_err(|e| AppError::Network(format!("无法连接 MQTT 服务器 {addr}：{e}")))?;
-    let _ = tcp.set_nodelay(true);
-
-    let mut stream: MqttStream = if tls.use_tls {
-        Box::new(build_tls_stream(tls, tcp).await?)
+    let mut stream: MqttStream = if tls.transport.is_websocket() {
+        Box::new(WebSocketMqttStream {
+            socket: open_websocket(tls).await?,
+            read_buffer: VecDeque::new(),
+            finished: false,
+        })
     } else {
-        Box::new(tcp)
+        let addr = format!("{}:{}", tls.host, tls.port);
+        let tcp = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect((tls.host.as_str(), tls.port)),
+        )
+        .await
+        .map_err(|_| AppError::Network("连接 MQTT 服务器超时".into()))?
+        .map_err(|e| AppError::Network(format!("无法连接 MQTT 服务器 {addr}：{e}")))?;
+        let _ = tcp.set_nodelay(true);
+        if tls.use_tls {
+            Box::new(build_tls_stream(tls, tcp).await?)
+        } else {
+            Box::new(tcp)
+        }
     };
 
     write_packet(&mut stream, &encode_connect(cfg)).await?;
 
     let mut acc = FrameAccumulator::new();
     let mut buf = vec![0u8; 4096];
-    let frame = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        read_frame(&mut stream, &mut acc, &mut buf),
-    )
-    .await
-    .map_err(|_| AppError::Network("等待 MQTT CONNACK 超时".into()))??;
+    let frame = tokio::time::timeout(CONNECT_TIMEOUT, read_frame(&mut stream, &mut acc, &mut buf))
+        .await
+        .map_err(|_| AppError::Network("等待 MQTT CONNACK 超时".into()))??;
     validate_connack(&frame, cfg.version).map_err(AppError::Network)?;
     Ok(stream)
 }
@@ -723,9 +1034,9 @@ fn at_ms(started: &Instant) -> u64 {
 
 fn emit_error(shared: &SessionShared, error: &AppError) {
     let message = match error {
-        AppError::Network(detail)
-        | AppError::Internal(detail)
-        | AppError::InvalidInput(detail) => detail.clone(),
+        AppError::Network(detail) | AppError::Internal(detail) | AppError::InvalidInput(detail) => {
+            detail.clone()
+        }
         other => other.to_string(),
     };
     emit(
@@ -814,13 +1125,7 @@ async fn write_subscribe(
     write_packet(stream, &encode_subscribe(pid, topics, shared.cfg.version)).await
 }
 
-fn deliver_inbound(
-    shared: &SessionShared,
-    topic: &str,
-    payload: &[u8],
-    qos: u8,
-    retain: bool,
-) {
+fn deliver_inbound(shared: &SessionShared, topic: &str, payload: &[u8], qos: u8, retain: bool) {
     emit(
         &shared.channel,
         MqttClientMessage::Message {
@@ -850,7 +1155,11 @@ async fn handle_command(
             qos,
             retain,
         } => {
-            let pid = if qos > 0 { Some(state.alloc_pid()) } else { None };
+            let pid = if qos > 0 {
+                Some(state.alloc_pid())
+            } else {
+                None
+            };
             let pkt = encode_publish(
                 &topic,
                 &payload,
@@ -874,7 +1183,9 @@ async fn handle_command(
         }
         MqttCommand::Subscribe { topics } => {
             for (topic, qos) in &topics {
-                state.subscriptions.retain(|(existing, _)| existing != topic);
+                state
+                    .subscriptions
+                    .retain(|(existing, _)| existing != topic);
                 state.subscriptions.push((topic.clone(), *qos));
             }
             write_subscribe(stream, shared, state, &topics).await?;
@@ -884,7 +1195,11 @@ async fn handle_command(
             state.subscriptions.retain(|(t, _)| !topics.contains(t));
             let pid = state.alloc_pid();
             state.pending_unsubs.insert(pid, topics.clone());
-            write_packet(stream, &encode_unsubscribe(pid, &topics, shared.cfg.version)).await?;
+            write_packet(
+                stream,
+                &encode_unsubscribe(pid, &topics, shared.cfg.version),
+            )
+            .await?;
             Ok(None)
         }
         MqttCommand::Disconnect => {
@@ -906,7 +1221,8 @@ async fn handle_inbound(
     match packet_type(frame.header) {
         2 => Ok(InboundOutcome::Continue), // CONNACK（迟到），忽略
         3 => {
-            let msg = decode_publish(frame.header, remaining, version).map_err(AppError::Network)?;
+            let msg =
+                decode_publish(frame.header, remaining, version).map_err(AppError::Network)?;
             match msg.qos {
                 0 => deliver_message(shared, &msg),
                 1 => {
@@ -987,7 +1303,7 @@ async fn handle_inbound(
             }
             Ok(InboundOutcome::Continue)
         }
-        13 => Ok(InboundOutcome::Continue), // PINGRESP
+        13 => Ok(InboundOutcome::Continue),     // PINGRESP
         14 => Ok(InboundOutcome::ServerClosed), // 5.0 服务器主动 DISCONNECT
         _ => Ok(InboundOutcome::Continue),
     }
@@ -1165,9 +1481,6 @@ pub async fn connect(
     if spec.host.trim().is_empty() {
         return Err(AppError::InvalidInput("MQTT 主机地址不能为空".into()));
     }
-    if spec.port == 0 {
-        return Err(AppError::InvalidInput("MQTT 端口不合法".into()));
-    }
 
     let version = match spec.version.trim() {
         "5" | "5.0" => ProtocolVersion::V5,
@@ -1185,15 +1498,20 @@ pub async fn connect(
         keep_alive: spec.keep_alive_secs.unwrap_or(60),
         clean_start: spec.clean_session.unwrap_or(true),
     };
+    let (host, port, transport, path) =
+        normalize_mqtt_target(spec.host, spec.port, spec.scheme, spec.path, spec.use_tls)?;
+    if port == 0 {
+        return Err(AppError::InvalidInput("MQTT 端口不合法".into()));
+    }
     let tls = TlsOptions {
-        host: spec.host.trim().to_string(),
-        port: spec.port,
-        use_tls: spec.use_tls,
+        host,
+        port,
+        use_tls: transport.use_tls(),
         verify_tls: spec.verify_tls.unwrap_or(true),
         ca_pem: spec.ca_pem,
+        transport,
+        path,
     };
-    // WebSocket 路径当前不支持，保留字段以免破坏前端契约。
-    let _ = &spec.path;
 
     let started = Instant::now();
     let stream = open_connection(&tls, &cfg).await?;
@@ -1202,7 +1520,7 @@ pub async fn connect(
         &channel,
         MqttClientMessage::Open {
             session_id: session_id.clone(),
-            protocol: version.label().to_string(),
+            protocol: format!("{} · {}", version.label(), transport.label()),
             at_ms: at_ms(&started),
         },
     );
@@ -1254,15 +1572,15 @@ pub async fn subscribe(
         }
     }
     // 内部协议编码仍使用 (topic, qos) 元组，边界处集中转换一次。
-    let tuple_topics: Vec<(String, u8)> = topics
-        .into_iter()
-        .map(|sub| (sub.topic, sub.qos))
-        .collect();
+    let tuple_topics: Vec<(String, u8)> =
+        topics.into_iter().map(|sub| (sub.topic, sub.qos)).collect();
     let map = sessions.lock().await;
     let session = map.get(session_id).ok_or_else(session_not_found)?;
     session
         .cmd_tx
-        .send(MqttCommand::Subscribe { topics: tuple_topics })
+        .send(MqttCommand::Subscribe {
+            topics: tuple_topics,
+        })
         .map_err(|_| AppError::Internal("MQTT 会话已关闭".into()))?;
     Ok(())
 }
@@ -1296,7 +1614,9 @@ pub async fn publish(
         return Err(AppError::InvalidInput("发布主题不能为空".into()));
     }
     if topic.contains('+') || topic.contains('#') {
-        return Err(AppError::InvalidInput("发布主题不能包含通配符 + 或 #".into()));
+        return Err(AppError::InvalidInput(
+            "发布主题不能包含通配符 + 或 #".into(),
+        ));
     }
     if qos > 2 {
         return Err(AppError::InvalidInput("发布 QoS 只能是 0、1 或 2".into()));

@@ -29,12 +29,12 @@ TCP 用于原始字节收发，没有独立 HTTP 语义。
 ## MQTT
 
 1. 选择 `MQTT` 协议或进入 MQTT 面板。
-2. 填 `mqtt://` 或 `mqtts://` Broker 地址。
+2. 填 `mqtt://`、`mqtts://`、`ws://` 或 `wss://` Broker 地址；WebSocket 可用主机 + path 形式，默认 path 是 `mqtt`。
 3. 配置主题与 QoS。
 4. 先订阅需要的主题，再发布消息。
 5. 在会话时间线中确认发布与接收。
 
-当前只支持 TCP/TLS 直连；MQTT over WebSocket（`ws://` / `wss://`）未实现，界面会明确拒绝。
+WebSocket 传输强制使用 `mqtt` 子协议；TCP/TLS 行为保持不变。服务端拒绝该子协议时会返回明确错误。
 
 ## SOAP
 

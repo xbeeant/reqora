@@ -214,7 +214,7 @@ bun run supply-chain                          # 依赖供应链检查
 - 鉴权暂不支持 Hawk / OAuth 1.0；Digest 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
 - Cookie 管理器的新增、覆盖、删除、清空与自动捕获会跨重启持久化；Cookie 值经项目保险库 AES-GCM 加密后存入 SQLite。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
-- MQTT 当前仅支持 `mqtt://` / `mqtts://` 的 TCP/TLS 直连；MQTT over WebSocket（`ws://` / `wss://`）暂未实现，界面会明确拒绝而不是按 TCP 发送。
+- MQTT 支持 `mqtt://` / `mqtts://` TCP/TLS 与 `ws://` / `wss://` WebSocket 子协议；可填写完整 URL 或主机加 WebSocket path。
 - 数据库步骤无法在进程外执行，需在桌面端运行。
 - 静态加密不防同一 OS 用户下的其他进程；Windows 暂无原生钥匙串集成，多用户机器请勿存放生产凭据。
 - 0.0.1 为首个可交付版本，发布产物可能未签名，详见发布说明。

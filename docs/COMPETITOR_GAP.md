@@ -86,7 +86,7 @@
 | WebSocket | 建连、收发、时间线、Header/鉴权 | `service/ws.rs`、GPUI 协议面板、会话与事件测试 | 已对齐 | — |
 | gRPC | Unary/流式、proto/反射、TLS | `service/grpc.rs` 编译/反射/调用/流、GPUI 面板和测试 | 已对齐 | — |
 | MQTT TCP/TLS | 发布/订阅/QoS | `service/mqtt.rs` + GPUI 面板；测试覆盖 TCP/TLS 与限制 | 已对齐 | — |
-| MQTT over WebSocket | Postman/Apifox 可经 WS 连接 broker | 仅 `mqtt(s)://` 直连；`ws(s)://` 明确拒绝 | P1 | M |
+| MQTT over WebSocket | Postman/Apifox 可经 WS 连接 broker | **本轮补齐（第三批）**：`mqtt.rs` 支持 `mqtt(s)` 与 `ws(s)` URL/scheme、默认端口与 path；WebSocket 以 `mqtt` 子协议建连并适配为 MQTT 字节流，保留原 TCP/TLS 会话循环；GPUI 面板可填完整 URL 或 WebSocket path；本地 mock broker 验证 CONNECT/SUBSCRIBE/PUBLISH/DISCONNECT 与事件 | 本轮关闭 P1 | — |
 | SOAP | XML envelope、Header、WSDL 辅助 | HTTP 上的 SOAP 投影、SOAPAction、WS-Security 与模板 | 部分对齐（无 WSDL 浏览器） | P2 | M |
 | 原始 TCP | Postman 无内置；Apifox 亦非核心 | `service/tcp.rs` 与 GPUI TCP 调试 | 超出对标 | — |
 | Socket.IO / Kafka | 并非免费核心 HTTP 能力 | 不支持；README 明确记录 | P2 | L |
