@@ -238,7 +238,7 @@ pub fn page(cx: &Cx<'_>) -> Div {
                 .px(px(8.))
                 .py(px(5.))
                 .rounded(px(5.))
-                .bg(p.brand[0])
+                .bg(p.selection_bg)
                 .child(label("+ 新接口", 10., p.brand[6])),
             new_operation_intents,
         ));
@@ -336,17 +336,17 @@ pub fn page(cx: &Cx<'_>) -> Div {
         tree_rows = tree_rows.child(clickable_many(
             cx,
             div()
+                .relative()
                 .pl(px(8. + depth_indent))
                 .pr(px(8.))
                 .py(px(5.))
+                .rounded(px(5.))
+                .min_h(px(28.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .bg(if selected {
-                    p.brand[0]
-                } else {
-                    p.surface.alpha(0.)
-                })
+                .bg(if selected { p.selection_bg } else { p.surface.alpha(0.) })
+                .when(selected, |el| el.child(super::widgets::selection_bar(&p)))
                 .child(if is_op {
                     label(node.label.clone(), 9.5, p.brand[6])
                 } else {
@@ -414,7 +414,7 @@ pub fn page(cx: &Cx<'_>) -> Div {
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(6.))
-                        .bg(p.brand[0])
+                        .bg(p.selection_bg)
                         .child(label("保存 Schema", 10.5, p.brand[6])),
                     move || vec![Intent::OpenApiOp(json!({ "op": "save-schema-form" }))],
                 ));
@@ -429,7 +429,7 @@ pub fn page(cx: &Cx<'_>) -> Div {
                 .child(modal_field(cx, "oas.infoTitle", "info.title（必填）", "API 标题", None))
                 .child(modal_field(cx, "oas.infoVersion", "info.version（必填）", "1.0.0", None))
                 .child(modal_field(cx, "oas.infoDescription", "info.description", "接口规范说明", None))
-                .child(clickable_many(cx, div().px(px(10.)).py(px(6.)).rounded(px(6.)).bg(p.brand[0]).child(label("保存 Info", 10.5, p.brand[6])), move || {
+                .child(clickable_many(cx, div().px(px(10.)).py(px(6.)).rounded(px(6.)).bg(p.selection_bg).child(label("保存 Info", 10.5, p.brand[6])), move || {
                     vec![
                         Intent::OpenApiOp(json!({ "op": "set-info", "field": "title", "value": info_title })),
                         Intent::OpenApiOp(json!({ "op": "set-info", "field": "version", "value": info_version })),

@@ -82,7 +82,7 @@ fn scenarios_page(cx: &Cx<'_>) -> Div {
                         Intent::OpenModal("scenario-edit".into()),
                     ]))
                 .child(clickable_many(cx,
-                    div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
+                    div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.selection_border).bg(p.selection_bg)
                         .child(label("+ 添加步骤", 10., p.brand[6])),
                     move || vec![
                         Intent::SetModalField("step.scenarioId".into(), add_scenario.clone()),
@@ -445,7 +445,7 @@ fn suites_page(cx: &Cx<'_>) -> Div {
     let actions = div().flex().items_center().gap(px(6.))
         .child(button(cx, "suite-create-page", "+ 新建套件", || Intent::OpenModal("suite-create".into())))
         .child(clickable_many(cx,
-            div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
+            div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.selection_border).bg(p.selection_bg)
                 .child(label("+ 从当前请求建用例", 10., p.brand[6])),
             move || vec![
                 Intent::SetModalField("case.create.requestId".into(), create_request.clone()),
@@ -621,7 +621,7 @@ fn models_page(cx: &Cx<'_>) -> Div {
         .child(if schema_valid { pill("Schema 合法", p.ok, p.ok_soft) } else { pill("Schema JSON 非法", p.danger, p.danger_soft) })
         .child(div().ml_auto().flex().items_center().gap(px(6.))
             .child(clickable_many(cx,
-                div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
+                div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.selection_border).bg(p.selection_bg)
                     .child(label("由示例生成", 10., p.brand[6])),
                 move || vec![
                     Intent::SetModalField("model.gen.id".into(), gen_id.clone()),

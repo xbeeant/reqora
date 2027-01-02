@@ -398,8 +398,8 @@ fn segmented(cx: &Cx<'_>, current: &str) -> Div {
         let view_owned = view.to_string();
         let cell = div().h(px(26.)).px(px(10.)).flex().items_center().rounded(px(6.))
             .bg(if active { p.surface } else { p.surface_muted })
-            .border_1().border_color(if active { p.brand[3] } else { p.surface_muted.alpha(0.) })
-            .child(label(label_text, 11., if active { p.brand[6] } else { p.ink_soft }).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }));
+            .border_1().border_color(if active { p.selection_border } else { p.surface_muted.alpha(0.) })
+            .child(label(label_text, 11., if active { p.text_on_selection } else { p.ink_soft }).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }));
         row = row.child(clickable(cx, cell, move || {
             Intent::SetModalField("env.view".into(), view_owned.clone())
         }));
@@ -424,12 +424,12 @@ fn env_list(cx: &Cx<'_>, envs: &[Value], active_id: &str, selected_id: &str) -> 
         let del_id = id.clone();
         let row = div().flex().flex_shrink_0().items_center().gap(px(4.)).px(px(6.)).h(px(32.)).rounded(px(6.))
             .border_1()
-            .border_color(if selected { p.brand[3] } else { p.surface_muted.alpha(0.) })
-            .bg(if selected { p.brand[0] } else if active { p.surface_muted } else { p.surface.alpha(0.) })
+            .border_color(if selected { p.selection_border } else { p.surface_muted.alpha(0.) })
+            .bg(if selected { p.selection_bg } else if active { p.surface_hover } else { p.surface.alpha(0.) })
             .child(clickable(cx,
                 div().flex_1().min_w(px(0.)).flex().items_center().gap(px(6.)).h_full()
                     .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 12.,
-                        if active { p.brand[6] } else { p.ink_faint }))
+                        if active { p.text_on_selection } else { p.ink_faint }))
                     .child(raw_label(display, 11., if selected { p.ink } else { p.ink_soft })),
                 move || Intent::EnvOp(json!({ "op": "select", "id": select_id.clone() }))))
             .child(super::widgets::clickable_tip(cx,

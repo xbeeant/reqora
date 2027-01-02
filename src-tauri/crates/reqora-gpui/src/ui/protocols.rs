@@ -26,7 +26,7 @@ fn tab(cx: &Cx<'_>, key: &str, text: &str, active: &str) -> Div {
             .py(px(5.))
             .rounded(px(5.))
             .border_1()
-            .border_color(if active == key { p.brand[3] } else { p.border })
+            .border_color(if active == key { p.selection_border } else { p.border })
             .bg(if active == key {
                 p.brand[0]
             } else {
@@ -1169,8 +1169,8 @@ pub fn grpc_panel(cx: &Cx<'_>) -> Div {
                         .py(px(3.))
                         .rounded(px(5.))
                         .border_1()
-                        .border_color(if active { p.brand[3] } else { p.border })
-                        .bg(if active { p.brand[0] } else { p.surface })
+                        .border_color(if active { p.selection_border } else { p.border })
+                        .bg(if active { p.selection_bg } else { p.surface })
                         .child(raw_mono(path, 9.5, p.code_ink))
                         .child(pill(
                             grpc_flow_label(client_streaming, server_streaming),

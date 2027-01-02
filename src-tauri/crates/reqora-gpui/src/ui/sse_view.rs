@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::i18n::{Lang, t_for};
 use crate::state::Intent;
-use crate::theme::{palette, ThemeMode};
+use crate::theme::palette;
 
 use super::sse::{self, SseFrame, SseMergeConfig};
 use super::widgets::{
@@ -232,7 +232,7 @@ fn raw_view(cx: &Cx<'_>, merged: &sse::MergeSnapshot) -> Div {
 
 fn settings_view(cx: &Cx<'_>, merged: &sse::MergeSnapshot, config: &SseMergeConfig) -> Div {
     let p = palette(cx.mode);
-    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let active_fg = p.brand[6];
     let mut mode_segment = div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(p.surface_muted);
     for (id, label_key, _) in sse::SSE_MODES {
         let active = config.mode == id;
@@ -260,8 +260,8 @@ fn settings_view(cx: &Cx<'_>, merged: &sse::MergeSnapshot, config: &SseMergeConf
         for path in sse::QUICK_PATHS {
             let active = config.json_path == path;
             let cell = div().h(px(24.)).px(px(8.)).flex().items_center().rounded(px(6.))
-                .border_1().border_color(if active { p.brand[3] } else { p.border })
-                .bg(if active { p.brand[0] } else { p.surface })
+                .border_1().border_color(if active { p.selection_border } else { p.border })
+                .bg(if active { p.selection_bg } else { p.surface })
                 .child(raw_mono(path, 10., p.ink_soft));
             quick = quick.child(clickable(cx, cell, move || {
                 Intent::UpdateSettings("sseMerge.jsonPath".into(), path.to_string())
@@ -310,7 +310,7 @@ pub fn sse_tab(cx: &Cx<'_>, resp: &Value) -> Div {
     let config = SseMergeConfig::from_settings(cx.snap.snapshot.get("settings"));
     let merged = sse::merge_frames(&config, &frames);
     let view = field_modal(cx, "sse.view", "merged");
-    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let active_fg = p.brand[6];
     let mut tabs = div().flex().items_center().gap(px(2.)).px(px(6.)).border_b_1().border_color(p.border);
     let timeline_label = if frames.is_empty() {
         cx.t("response.sse.tab.timeline")
@@ -328,7 +328,7 @@ pub fn sse_tab(cx: &Cx<'_>, resp: &Value) -> Div {
         let cell = div().h(px(32.)).px(px(10.)).flex().items_center().text_size(px(10.5))
             .text_color(if active { active_fg } else { p.ink_faint })
             .font_weight(if active { FontWeight::BOLD } else { FontWeight::MEDIUM })
-            .border_b_2().border_color(if active { p.brand[5] } else { p.surface.alpha(0.) })
+            .border_b_2().border_color(if active { p.selection_bar } else { p.surface.alpha(0.) })
             .child(SharedString::from(text));
         tabs = tabs.child(clickable(cx, cell, move || Intent::SetModalField("sse.view".into(), id.to_string())));
     }

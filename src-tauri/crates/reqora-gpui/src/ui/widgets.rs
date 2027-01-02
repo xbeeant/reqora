@@ -109,16 +109,79 @@ pub fn close_icon(cx: &Cx<'_>, size: f32, color: gpui_kit::Rgba) -> Div {
     clickable(cx, icon(IconName::X, size, color), || Intent::CloseModal)
 }
 
-/// Focus-visible ring (Web `:focus-visible` equivalent) for keyboard-focused
-/// containers. Painted as a 2px brand ring outside the element border.
+/// Soft keyboard-only focus ring (`:focus-visible` equivalent). Pointer
+/// clicks never trigger this, and the outside shadow does not shift layout.
+pub fn focus_ring_style(style: gpui_kit::StyleRefinement, p: &Palette) -> gpui_kit::StyleRefinement {
+    style
+        .border_color(p.focus_ring)
+        .shadow(vec![BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.90, 0.66, 0.18))
+            .spread_radius(px(2.))])
+}
+
 pub fn focus_visible<T: gpui_kit::InteractiveElement>(element: T, p: &Palette) -> T {
-    let ring = p.brand[4];
-    element.focus(move |style| {
-        style
-            .border_color(ring)
-            .shadow(vec![BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40))
-                .spread_radius(px(2.))])
-    })
+    let p = *p;
+    element.focus_visible(move |style| focus_ring_style(style, &p))
+}
+
+/// Shared interaction tokens for list/menu/tab/row highlights. Only primary
+/// action buttons and danger actions use saturated fills with inverted text.
+pub fn apply_interactive_theme_tokens(
+    colors: &mut gpui_kit::component::ThemeColor,
+    p: &Palette,
+) {
+    colors.accent = p.hover.into();
+    colors.accent_foreground = p.ink.into();
+    colors.list = p.surface.into();
+    colors.list_active = p.selection_bg.into();
+    colors.list_active_border = gpui_kit::transparent_black();
+    colors.list_hover = p.surface_hover.into();
+    colors.list_highlight_foreground = p.brand[6].into();
+    colors.table_active = p.selection_bg.into();
+    colors.table_active_border = gpui_kit::transparent_black();
+    colors.table_hover = p.surface_hover.into();
+    colors.secondary_active = p.surface_hover.into();
+    colors.button = p.surface.into();
+    colors.button_hover = p.surface_hover.into();
+    colors.button_active = p.selection_bg.into();
+    colors.button_foreground = p.ink_soft.into();
+    colors.sidebar = p.surface.into();
+    colors.sidebar_accent = p.surface_hover.into();
+    colors.sidebar_accent_foreground = p.ink.into();
+    colors.sidebar_foreground = p.ink.into();
+    colors.sidebar_border = p.border.into();
+    colors.tab = p.surface_muted.into();
+    colors.tab_active = p.surface.into();
+    colors.tab_active_foreground = p.ink.into();
+    colors.tab_foreground = p.ink_soft.into();
+    colors.tab_bar = p.surface_muted.into();
+    colors.tab_bar_segmented = p.surface_sunken.into();
+    colors.selection = p.brand[1].alpha(0.55).into();
+    colors.ring = p.focus_ring.into();
+}
+
+/// Selection fill for rows, menu items and compact option cards. Pointer
+/// hover on an already-selected row darkens the tint slightly; `hover_bg`
+/// is returned so non-selected rows only hover with `surface_hover`.
+pub fn selection_fill(selected: bool, p: &Palette) -> gpui_kit::Rgba {
+    if selected { p.selection_bg } else { p.surface.alpha(0.) }
+}
+
+pub fn selection_text_color(selected: bool, p: &Palette) -> gpui_kit::Rgba {
+    if selected { p.text_on_selection } else { p.ink }
+}
+
+/// Subtle 2px accent bar inset on the left edge of a selected row. Rendered as
+/// an absolute child so toggling selection never reflows text, badges or
+/// right-hand actions.
+pub fn selection_bar(p: &Palette) -> Div {
+    div()
+        .absolute()
+        .top(px(5.))
+        .bottom(px(5.))
+        .left(px(2.))
+        .w(px(2.))
+        .rounded_full()
+        .bg(p.selection_bar)
 }
 
 /// Reqora `BrandMark` from `src/components/BrandMark.tsx`: a request going
@@ -202,7 +265,7 @@ pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
     use gpui_kit::component::ThemeMode as ComponentMode;
     let p = palette(mode);
     let scroll: gpui_kit::Hsla = p.scroll.into();
-    let hover: gpui_kit::Hsla = p.brand[4].into();
+    let hover: gpui_kit::Hsla = p.focus_ring.into();
     let primary: gpui_kit::Hsla = p.brand[6].into();
     // Web `--wb-brand-600` (light 0 108 230) with `--wb-brand-700` hover
     // (0 87 197) from `.wb-btn-primary:hover`.
@@ -210,13 +273,12 @@ pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
     let danger: gpui_kit::Hsla = p.danger.into();
     let danger_hover: gpui_kit::Hsla = darken(p.danger, 0.88).into();
     let secondary: gpui_kit::Hsla = p.surface.into();
-    let secondary_hover: gpui_kit::Hsla = p.hover.into();
+    let secondary_hover: gpui_kit::Hsla = p.surface_hover.into();
     let secondary_foreground: gpui_kit::Hsla = p.ink_soft.into();
     let foreground: gpui_kit::Hsla = p.ink.into();
     let muted_foreground: gpui_kit::Hsla = p.ink_faint.into();
     let white: gpui_kit::Hsla = gpui_kit::rgb(0xFFFFFF).into();
     let border: gpui_kit::Hsla = p.border.into();
-    let ring: gpui_kit::Hsla = p.brand[4].into();
     let background: gpui_kit::Hsla = p.surface.into();
     let muted: gpui_kit::Hsla = p.surface_muted.into();
     let component_mode = match mode {
@@ -255,7 +317,9 @@ pub fn apply_scrollbar_theme(cx: &mut gpui_kit::App, mode: ThemeMode) {
         theme.colors.muted_foreground = muted_foreground;
         theme.colors.border = border;
         theme.colors.input = border;
-        theme.colors.ring = ring;
+        theme.colors.ring = p.focus_ring.into();
+        apply_interactive_theme_tokens(&mut theme.colors, &p);
+        theme.list.active_highlight = true;
     });
 }
 
@@ -409,7 +473,6 @@ pub fn clickable_tip_window(
     let raw_tip: SharedString = tip.into();
     let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
-    let ring = p.brand[4];
     let aria_tip: SharedString = tip.clone();
     element
         .id(id)
@@ -420,9 +483,7 @@ pub fn clickable_tip_window(
             background: Some(gpui_kit::Fill::Color(hover.into())),
             ..style
         })
-        .focus(move |style| style.border_color(ring).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
-        ]))
+        .focus_visible(move |style| focus_ring_style(style, &p))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |event: &gpui_kit::ClickEvent, window: &mut Window, app: &mut gpui_kit::App| {
             handler(event, window, app);
@@ -478,7 +539,6 @@ pub fn clickable_tip(
     let raw_tip: SharedString = tip.into();
     let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
-    let ring = p.brand[4];
     let aria_tip: SharedString = tip.clone();
     element
         .id(id)
@@ -489,9 +549,7 @@ pub fn clickable_tip(
             background: Some(gpui_kit::Fill::Color(hover.into())),
             ..style
         })
-        .focus(move |style| style.border_color(ring).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
-        ]))
+        .focus_visible(move |style| focus_ring_style(style, &p))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
             if let Some(handler) = &handler { handler(); }
@@ -511,7 +569,6 @@ pub fn clickable_tip_many(
     let raw_tip: SharedString = tip.into();
     let tip: SharedString = localize_text(&raw_tip).into();
     let hover = p.hover;
-    let ring = p.brand[4];
     let aria_tip: SharedString = tip.clone();
     element
         .id(id)
@@ -522,9 +579,7 @@ pub fn clickable_tip_many(
             background: Some(gpui_kit::Fill::Color(hover.into())),
             ..style
         })
-        .focus(move |style| style.border_color(ring).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
-        ]))
+        .focus_visible(move |style| focus_ring_style(style, &p))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
             if let Some(handler) = &handler { handler(); }
@@ -542,7 +597,6 @@ pub fn clickable_double(
     let p = palette(cx.mode);
     let handler = on_intent(cx, make);
     let hover = p.hover;
-    let ring = p.brand[4];
     element
         .id(id)
         .role(Role::Button)
@@ -552,9 +606,7 @@ pub fn clickable_double(
             background: Some(gpui_kit::Fill::Color(hover.into())),
             ..style
         })
-        .focus(move |style| style.border_color(ring).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
-        ]))
+        .focus_visible(move |style| focus_ring_style(style, &p))
         .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
             if let Some(handler) = &handler { handler(); }
         })
@@ -609,18 +661,18 @@ fn btn_palette(kind: BtnKind, p: &Palette) -> BtnPalette {
         },
         BtnKind::Secondary => BtnPalette {
             bg: p.surface,
-            bg_hover: p.surface_muted,
+            bg_hover: p.surface_hover,
             fg: p.ink,
-            fg_hover: p.ink,
+            fg_hover: p.text_on_selection,
             border: Some(p.border),
             shadow: None,
         },
         BtnKind::Ghost => BtnPalette {
-            bg: p.surface,
-            bg_hover: p.hover,
+            bg: p.surface.alpha(0.),
+            bg_hover: p.surface_hover,
             fg: p.ink_soft,
             fg_hover: p.ink,
-            border: Some(p.border),
+            border: None,
             shadow: None,
         },
         BtnKind::Danger => {
@@ -902,12 +954,11 @@ pub fn icon_button(
     make: impl Fn() -> Intent + Send + Sync + 'static,
 ) -> AnyElement {
     let p = palette(cx.mode);
-    let active_bg = p.brand[0];
-    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let active_bg = p.selection_bg;
+    let active_fg = p.icon_on_selection;
     let fg = if active { active_fg } else { p.ink_faint };
-    let hover_bg = p.hover;
+    let hover_bg = p.surface_hover;
     let hover_fg = p.ink;
-    let ring = p.brand[4];
     let id: ElementId = id.into();
     let a11y_label: SharedString = tip.clone().unwrap_or_else(|| format!("{name:?}").into());
     let base = div()
@@ -917,11 +968,11 @@ pub fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(7.))
+        .rounded(px(6.))
         .bg(if active { active_bg } else { p.surface.alpha(0.) })
         .tab_index(0)
         .hover(move |style| {
-            let bg = if active { active_bg } else { hover_bg };
+            let bg = if active { p.selection_bg_hover } else { hover_bg };
             let fg = if active { active_fg } else { hover_fg };
             style.bg(bg).text_color(fg)
         })
@@ -929,19 +980,17 @@ pub fn icon_button(
         .id(id)
         .role(Role::Button)
         .aria_label(a11y_label);
+    let base = focus_visible(base, &p);
     if let Some(tip) = tip {
         let handler = on_intent(cx, make);
         base
-            .focus(move |style| style.border_color(ring).shadow(vec![
-                BoxShadow::new(px(0.), px(0.), hsla(0.58, 0.98, 0.60, 0.40)).spread_radius(px(2.)),
-            ]))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .on_click(move |_: &gpui_kit::ClickEvent, _: &mut Window, _: &mut gpui_kit::App| {
                 if let Some(handler) = &handler { handler(); }
             })
             .into_any_element()
     } else {
-        apply_click(focus_visible(base, &p), on_intent(cx, make)).into_any_element()
+        apply_click(base, on_intent(cx, make)).into_any_element()
     }
 }
 
@@ -958,7 +1007,7 @@ pub fn mini_badge(text: impl Into<SharedString>, p: &Palette) -> Div {
         .bg(p.surface_sunken)
         .text_size(px(9.))
         .font_weight(FontWeight::BOLD)
-        .text_color(p.ink_faint)
+        .text_color(p.ink_soft)
         .child(SharedString::from(localize_text(&text.into())))
 }
 
@@ -967,7 +1016,7 @@ pub fn chip(cx: &Cx<'_>, text: impl Into<SharedString>, active: bool, make: impl
     let p = palette(cx.mode);
     let raw: SharedString = text.into();
     let label_text: SharedString = localize_text(&raw).into();
-    let fg = if active { p.brand[6] } else { p.ink_soft };
+    let fg = if active { p.text_on_selection } else { p.ink_soft };
     let cell = div()
         .h(px(28.))
         .px(px(9.))
@@ -976,8 +1025,8 @@ pub fn chip(cx: &Cx<'_>, text: impl Into<SharedString>, active: bool, make: impl
         .gap(px(6.))
         .rounded(px(7.))
         .border_1()
-        .border_color(if active { p.brand[3] } else { p.border })
-        .bg(if active { p.brand[0] } else { p.surface })
+        .border_color(if active { p.selection_border } else { p.border })
+        .bg(if active { p.selection_bg } else { p.surface })
         .text_size(px(11.))
         .line_height(px(14.))
         .text_color(fg)

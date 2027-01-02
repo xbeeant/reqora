@@ -1943,8 +1943,8 @@ pub fn tabs(cx: &Cx<'_>) -> gpui_kit::Stateful<Div> {
         let drag_id = id.clone();
         let drop_id = id.clone();
         let group: gpui_kit::SharedString = format!("reqora-tab-{}", tab.id).into();
-        let hover_bg = p.hover;
-        let hover_faint = p.ink_faint;
+        let hover_bg = p.surface_hover;
+        let hover_faint = p.ink_soft;
         let mut cell = div()
             .relative()
             .h_full()
@@ -1959,7 +1959,7 @@ pub fn tabs(cx: &Cx<'_>) -> gpui_kit::Stateful<Div> {
             .group(group.clone())
             .bg(if active { p.surface } else { p.surface_muted })
             .when(!active, |el| el.hover(move |style| style.bg(hover_bg)))
-            .when(dragging, |el| el.bg(p.brand[0]).opacity(0.72))
+            .when(dragging, |el| el.bg(p.selection_bg).opacity(0.72))
             .when(active, |el| {
                 el.child(
                     div()
@@ -2128,11 +2128,7 @@ pub fn detail_tab_icon(tab: DetailTab) -> IconName {
 
 pub fn detail_tabs(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let active_fg = if cx.mode == ThemeMode::Dark {
-        p.brand[3]
-    } else {
-        p.brand[6]
-    };
+    let active_fg = p.brand[6];
     let draft_id = cx
         .snap
         .draft
@@ -2162,7 +2158,7 @@ pub fn detail_tabs(cx: &Cx<'_>) -> Div {
         .bg(p.surface);
     for tab in DetailTab::ALL {
         let active = cx.detail_tab == tab;
-        let fg = if active { active_fg } else { p.ink_faint };
+        let fg = if active { active_fg } else { p.ink_soft };
         let mut cell = div()
             .h(px(38.))
             .flex()
@@ -2171,7 +2167,7 @@ pub fn detail_tabs(cx: &Cx<'_>) -> Div {
             .px(px(12.))
             .border_b_2()
             .border_color(if active {
-                p.brand[5]
+                p.selection_bar
             } else {
                 p.surface.alpha(0.)
             })
@@ -2518,18 +2514,18 @@ pub fn console(cx: &Cx<'_>) -> Div {
         let chip = div()
             .px(px(8.))
             .py(px(2.))
-            .rounded(px(999.))
+            .rounded(px(5.))
             .text_size(px(10.))
-            .text_color(if active { p.brand[6] } else { p.ink_faint })
+            .text_color(if active { p.text_on_selection } else { p.ink_soft })
             .bg(if active {
-                p.brand[0]
+                p.selection_bg
             } else {
                 p.surface.alpha(0.)
             })
             .child(widgets::label(
                 cx.t(label_key),
                 10.,
-                if active { p.brand[6] } else { p.ink_faint },
+                if active { p.text_on_selection } else { p.ink_faint },
             ));
         head = head.child(widgets::clickable(cx, chip, move || {
             Intent::ConsoleFilter(key_static.into())

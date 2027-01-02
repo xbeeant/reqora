@@ -565,8 +565,8 @@ fn sync_mode_section(cx: &Cx<'_>) -> Div {
             .p(px(12.))
             .rounded(px(8.))
             .border_1()
-            .border_color(if active { p.brand[4] } else { p.border })
-            .bg(if active { p.brand[0] } else { p.surface_muted.alpha(0.4) })
+            .border_color(if active { p.selection_border } else { p.border })
+            .bg(if active { p.selection_bg } else { p.surface_muted.alpha(0.4) })
             .when(disabled, |el| el.opacity(0.5))
             .child(
                 div()
@@ -1827,7 +1827,7 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
         );
         for (id, symbol, label, _hint) in visible {
             let is_active = id == active_id;
-            let hover_bg = p.surface_sunken;
+            let hover_bg = p.surface_hover;
             let hover_fg = p.ink;
             let mut cell = div()
                 .relative()
@@ -1839,7 +1839,7 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
                 .pl(px(10.))
                 .pr(px(8.))
                 .rounded(px(6.))
-                .when(is_active, |el| el.bg(p.brand[0]))
+                .when(is_active, |el| el.bg(p.selection_bg))
                 .when(!is_active, move |el| el.hover(move |style| style.bg(hover_bg).text_color(hover_fg)))
                 .when(is_active, |el| {
                     el.child(
@@ -1850,7 +1850,7 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
                             .left(px(0.))
                             .w(px(2.))
                             .rounded_full()
-                            .bg(p.brand[5]),
+                            .bg(p.selection_bar),
                     )
                 })
                 .child(icon(symbol, 14., if is_active { p.brand[6] } else { p.ink_faint }))
@@ -1862,7 +1862,7 @@ pub fn settings_center(cx: &Cx<'_>) -> AnyElement {
                         .child(raw_text(
                             label,
                             12.,
-                            if is_active { p.brand[7] } else { p.ink_soft },
+                            if is_active { p.text_on_selection } else { p.ink_soft },
                             if is_active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL },
                         )),
                 );

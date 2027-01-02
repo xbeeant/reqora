@@ -50,8 +50,8 @@ fn tab_segment(cx: &Cx<'_>, current: &str) -> Div {
         let owned = value.to_string();
         let cell = div().h(px(26.)).px(px(12.)).flex().items_center().rounded(px(6.))
             .bg(if active { p.surface } else { p.surface_muted })
-            .border_1().border_color(if active { p.brand[3] } else { p.surface_muted.alpha(0.) })
-            .child(label(label_text, 11., if active { p.brand[6] } else { p.ink_soft })
+            .border_1().border_color(if active { p.selection_border } else { p.surface_muted.alpha(0.) })
+            .child(label(label_text, 11., if active { p.text_on_selection } else { p.ink_soft })
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }));
         row = row.child(clickable(cx, cell, move || {
             Intent::SetModalField("ie.mode".into(), owned.clone())
@@ -460,9 +460,9 @@ fn export_view(cx: &Cx<'_>) -> Div {
         let active = family_item == family;
         let owned = family_item.id().to_string();
         let row = div().px(px(8.)).py(px(6.)).rounded(px(6.))
-            .border_1().border_color(if active { p.brand[3] } else { p.surface_muted.alpha(0.) })
-            .bg(if active { p.brand[0] } else { p.surface.alpha(0.) })
-            .child(label(family_label(cx, family_item), 10.5, if active { p.brand[6] } else { p.ink_soft })
+            .border_1().border_color(if active { p.selection_border } else { p.surface_muted.alpha(0.) })
+            .bg(if active { p.selection_bg } else { p.surface.alpha(0.) })
+            .child(label(family_label(cx, family_item), 10.5, if active { p.text_on_selection } else { p.ink_soft })
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }));
         rail = rail.child(clickable(cx, row, move || {
             Intent::SetModalField("export.family".into(), owned.clone())
@@ -475,13 +475,13 @@ fn export_view(cx: &Cx<'_>) -> Div {
         let family_id = spec.family.id().to_string();
         let format_id = spec.id.to_string();
         let card = div().w(px(226.)).p(px(10.)).rounded(px(8.))
-            .border_1().border_color(if selected { p.brand[4] } else { p.border })
-            .bg(if selected { p.brand[0] } else { p.surface_muted })
+            .border_1().border_color(if selected { p.selection_border } else { p.border })
+            .bg(if selected { p.selection_bg } else { p.surface_muted })
             .flex().flex_col().gap(px(4.))
             .child(div().flex().items_center().gap(px(6.))
                 .child(icon(if selected { IconName::CircleCheck } else { IconName::Circle }, 13.,
                     if selected { p.brand[6] } else { p.ink_faint }))
-                .child(label(spec.label, 11.5, if selected { p.brand[6] } else { p.ink }).font_weight(FontWeight::SEMIBOLD))
+                .child(label(spec.label, 11.5, if selected { p.text_on_selection } else { p.ink }).font_weight(FontWeight::SEMIBOLD))
                 .when(spec.encrypted, |el| el.child(icon(IconName::LockKeyhole, 12., p.warn))))
             .child(label(spec.variant, 10., p.ink_soft).font_weight(FontWeight::MEDIUM))
             .child(label(spec.description, 9.5, p.ink_faint))

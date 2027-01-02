@@ -31,6 +31,14 @@ pub struct Palette {
     pub ink_soft: Rgba,
     pub ink_faint: Rgba,
     pub hover: Rgba,
+    pub surface_hover: Rgba,
+    pub selection_bg: Rgba,
+    pub selection_bg_hover: Rgba,
+    pub selection_bar: Rgba,
+    pub selection_border: Rgba,
+    pub focus_ring: Rgba,
+    pub text_on_selection: Rgba,
+    pub icon_on_selection: Rgba,
     pub code_bg: Rgba,
     pub code_ink: Rgba,
     pub json_key: Rgba,
@@ -66,6 +74,14 @@ pub fn palette(mode: ThemeMode) -> Palette {
             ink_soft: c(88, 100, 120),
             ink_faint: c(145, 156, 175),
             hover: c(240, 244, 251),
+            surface_hover: c(242, 245, 251),
+            selection_bg: c(230, 240, 255),
+            selection_bg_hover: c(220, 235, 255),
+            selection_bar: c(0, 108, 230),
+            selection_border: c(192, 218, 252),
+            focus_ring: c(96, 165, 250),
+            text_on_selection: c(15, 23, 42),
+            icon_on_selection: c(0, 96, 204),
             code_bg: c(248, 250, 253),
             code_ink: c(30, 41, 59),
             json_key: c(79, 70, 229),
@@ -94,6 +110,14 @@ pub fn palette(mode: ThemeMode) -> Palette {
             ink_soft: c(156, 168, 189),
             ink_faint: c(105, 118, 140),
             hover: c(31, 40, 58),
+            surface_hover: c(33, 43, 62),
+            selection_bg: c(36, 56, 86),
+            selection_bg_hover: c(40, 62, 96),
+            selection_bar: c(112, 168, 250),
+            selection_border: c(58, 88, 132),
+            focus_ring: c(112, 168, 250),
+            text_on_selection: c(240, 246, 255),
+            icon_on_selection: c(156, 198, 255),
             code_bg: c(13, 18, 28),
             code_ink: c(214, 224, 240),
             json_key: c(165, 173, 252),
@@ -178,6 +202,8 @@ mod tests {
             let p = palette(mode);
             for (name, fg) in [
                 ("ink", p.ink),
+                ("text_on_selection", p.text_on_selection),
+                ("icon_on_selection", p.icon_on_selection),
                 ("ink_soft", p.ink_soft),
                 ("brand_foreground", p.brand[6]),
                 ("danger", p.danger),
@@ -190,6 +216,16 @@ mod tests {
                 assert!(on_surface >= 4.5, "{mode:?} {name} on surface: {on_surface:.2}");
                 assert!(on_muted >= 4.5, "{mode:?} {name} on muted: {on_muted:.2}");
             }
+            for fg in [p.text_on_selection, p.ink] {
+                assert!(ratio(fg, p.selection_bg) >= 4.5, "text readable on selected row");
+                assert!(ratio(fg, p.selection_bg_hover) >= 4.5, "text readable on hovered selected row");
+                assert!(ratio(fg, p.surface_hover) >= 4.5, "text readable on hovered row");
+            }
+            assert!(ratio(p.ink_soft, p.selection_bg) >= 4.0, "secondary text on selected tint");
+            assert_ne!(p.surface_hover, p.selection_bg, "hover and selected fills stay distinct");
+            let max_channel = p.selection_bg.r.max(p.selection_bg.g).max(p.selection_bg.b);
+            let min_channel = p.selection_bg.r.min(p.selection_bg.g).min(p.selection_bg.b);
+            assert!(max_channel - min_channel < 0.3, "selection tint stays low saturation");
             // ok/warn/json-bool are consumed verbatim from the Web light
             // palette (`--wb-ok: 5 135 90`, 180 108 8, 194 98 14); the Web
             // itself renders them slightly under 4.5:1 on white, so hold the

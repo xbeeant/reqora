@@ -18,8 +18,57 @@ use gpui_kit::assets::IconName;
 use super::widgets::{
     icon, icon_button, mini_badge, raw_label, raw_mono, raw_text, button, empty_state,
     clickable, clickable_tip, clickable_tip_many, clickable_double, apply_click, apply_click_id,
-    focus_visible, on_intent, label,
+    focus_visible, on_intent, label, selection_bar, selection_fill, selection_text_color,
 };
+
+/// Semantic role used by `row_visual` to derive non-overlapping row states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowRole {
+    Request,
+    Folder { expanded: bool },
+    SectionItem,
+}
+
+/// Unified row visual model shared by collection, folder, request and side
+/// panel list rows. Hover, current request, multi-select and keyboard focus
+/// remain distinct and never paint an opaque saturated fill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowVisual {
+    pub bg: gpui_kit::Rgba,
+    pub hover_bg: gpui_kit::Rgba,
+    pub text: gpui_kit::Rgba,
+    pub icon: gpui_kit::Rgba,
+    pub accent_bar: bool,
+    pub weight: FontWeight,
+}
+
+pub fn row_visual(role: RowRole, current: bool, selected: bool, p: &Palette) -> RowVisual {
+    let is_selected = current || selected;
+    let (text, icon, weight, hover_bg, base_bg) = match role {
+        RowRole::Request => (
+            selection_text_color(is_selected, p),
+            if is_selected { p.icon_on_selection } else { p.ink_faint },
+            if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL },
+            if is_selected { p.selection_bg_hover } else { p.surface_hover },
+            if is_selected { selection_fill(true, p) } else { p.surface.alpha(0.) },
+        ),
+        RowRole::Folder { expanded } => (
+            if is_selected { p.text_on_selection } else if expanded { p.ink } else { p.ink_soft },
+            if expanded { p.brand[5] } else { p.ink_faint },
+            FontWeight::MEDIUM,
+            if is_selected { p.selection_bg } else { p.surface_hover },
+            if is_selected { selection_fill(true, p) } else { p.surface.alpha(0.) },
+        ),
+        RowRole::SectionItem => (
+            if is_selected { p.text_on_selection } else { p.ink_soft },
+            if is_selected { p.icon_on_selection } else { p.ink_faint },
+            if is_selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL },
+            if is_selected { p.selection_bg_hover } else { p.surface_hover },
+            if is_selected { selection_fill(true, p) } else { p.surface.alpha(0.) },
+        ),
+    };
+    RowVisual { bg: base_bg, hover_bg, text, icon, accent_bar: is_selected, weight }
+}
 
 /// Web `TreeRows.tsx` drag feedback: the dragged row is dimmed while a hovered
 /// drop target shows a 2px insertion line above it.
@@ -61,7 +110,7 @@ fn row_action_icon(
     let dispatch = cx.dispatch.clone();
     let raw_tip: gpui_kit::SharedString = tip.into();
     let tip: gpui_kit::SharedString = crate::i18n::localize_text(&raw_tip).into();
-    let hover = p.hover;
+    let hover = p.surface_hover;
     div().w(px(18.)).h(px(18.)).flex_shrink_0().flex().items_center().justify_center()
         .rounded(px(4.))
         .id(id).tab_index(0)
@@ -76,12 +125,12 @@ fn row_action_icon(
             }
             cx.stop_propagation();
         })
-        .child(icon(name, 11., p.ink_faint))
+        .child(icon(name, 11., p.ink_soft))
 }
 
 pub fn rail(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
+    let active_fg = p.icon_on_selection;
     let views = [
         (SideView::Apis, IconName::Boxes, "apis", "core.view.apis"),
         (SideView::Cases, IconName::TestTube, "cases", "core.view.cases"),
@@ -94,8 +143,8 @@ pub fn rail(cx: &Cx<'_>) -> Div {
     let mut top = div().flex().flex_col().items_center().gap(px(2.));
     for (item, symbol, key, tip_key) in views {
         let active = cx.view == item;
-        let cell = div().w(px(32.)).h(px(32.)).rounded(px(8.))
-            .bg(if active { p.brand[0] } else { p.surface_muted.alpha(0.) })
+        let cell = div().w(px(32.)).h(px(32.)).rounded(px(6.))
+            .bg(if active { p.selection_bg } else { p.surface_muted.alpha(0.) })
             .flex().items_center().justify_center()
             .child(icon(symbol, 17., if active { active_fg } else { p.ink_faint }));
         top = top.child(clickable_tip(cx, cell, format!("rail-{key}"), cx.t(tip_key), move || Intent::SetView(item)));
@@ -103,11 +152,11 @@ pub fn rail(cx: &Cx<'_>) -> Div {
     let theme_tip = cx.t(if cx.mode == ThemeMode::Dark { "shell.toLightTheme" } else { "shell.toDarkTheme" });
     let about_tip = cx.t("shell.about");
     let settings_tip = cx.t("shell.settings");
-    let theme = div().w(px(32.)).h(px(32.)).rounded(px(8.)).flex().items_center().justify_center()
+    let theme = div().w(px(32.)).h(px(32.)).rounded(px(6.)).flex().items_center().justify_center()
         .child(icon(if cx.mode == ThemeMode::Dark { IconName::Sun } else { IconName::Moon }, 17., p.ink_faint));
-    let about = div().w(px(32.)).h(px(32.)).rounded(px(8.)).flex().items_center().justify_center()
+    let about = div().w(px(32.)).h(px(32.)).rounded(px(6.)).flex().items_center().justify_center()
         .child(icon(IconName::Info, 17., p.ink_faint));
-    let settings = div().w(px(32.)).h(px(32.)).rounded(px(8.)).flex().items_center().justify_center()
+    let settings = div().w(px(32.)).h(px(32.)).rounded(px(6.)).flex().items_center().justify_center()
         .child(icon(IconName::Settings2, 17., p.ink_faint));
     let mut foot = div().mt_auto().flex().flex_col().items_center().gap(px(2.));
     foot = foot
@@ -198,15 +247,18 @@ fn section_label(label_text: String, p: &Palette) -> Div {
 /// One sidebar list row (`.wb-tree-row`): 11.5px, hover/active states.
 fn action_row(cx: &Cx<'_>, name: &str, sub: &str, active: bool, make: impl Fn() -> Intent + Send + Sync + 'static) -> Div {
     let p = palette(cx.mode);
-    let hover_bg = p.hover;
-    let row = div().flex().flex_col().items_start().gap(px(2.)).px(px(8.)).py(px(6.)).rounded(px(6.))
-        .when(active, |el| el.bg(p.brand[0]))
+    let v = row_visual(RowRole::SectionItem, active, false, &p);
+    let hover_bg = v.hover_bg;
+    let mut row = div().relative().flex().flex_col().items_start().gap(px(2.)).min_h(px(36.)).px(px(8.)).py(px(5.)).rounded(px(6.))
+        .bg(v.bg)
         .hover(move |style| style.bg(hover_bg))
         .child(div().w_full().whitespace_normal().line_clamp(2)
-            .child(raw_text(name.to_string(), 11.5, if active { p.brand[7] } else { p.ink_soft },
-                if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })))
+            .child(raw_text(name.to_string(), 11.5, v.text, v.weight)))
         .child(div().w_full().whitespace_normal().line_clamp(2)
-            .child(raw_text(sub.to_string(), 9.5, p.ink_faint, FontWeight::NORMAL)));
+            .child(raw_text(sub.to_string(), 9.5, p.ink_soft, FontWeight::NORMAL)));
+    if v.accent_bar {
+        row = row.child(selection_bar(&p));
+    }
     apply_click(focus_visible(row.tab_index(0), &p), on_intent(cx, make))
 }
 
@@ -223,7 +275,6 @@ fn clickable_tip_icon(
 
 fn apis_tree(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let hover_bg = p.hover;
     let collections = cx.snap.snapshot.get("collections").and_then(Value::as_array).cloned().unwrap_or_default();
     let total_items: usize = collections.iter()
         .map(|col| col.get("items").and_then(Value::as_array).map(Vec::len).unwrap_or(0))
@@ -245,9 +296,9 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
     if !cx.snap.selected_requests.is_empty() {
         let ids = cx.snap.selected_requests.clone();
         body = body.child(
-            div().mx(px(10.)).mb(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.brand[0]).border_1().border_color(p.brand[3])
+            div().mx(px(10.)).mb(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.)).bg(p.selection_bg).border_1().border_color(p.selection_border)
                 .flex().items_center().gap(px(6.))
-                .child(label(format!("已选 {} 项", ids.len()), 10., p.brand[6]))
+                .child(label(format!("已选 {} 项", ids.len()), 10., p.text_on_selection))
                 .child(div().ml_auto().child(clickable(cx,
                     div().child(label("批量编辑", 10., p.brand[6])),
                     move || Intent::OpenModal("bulk-edit".into())))),
@@ -281,13 +332,13 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let auth_type = auth.get("type").and_then(Value::as_str).unwrap_or("none").to_string();
         let collapsed = cx.snap.modal_fields.get(&format!("collection.collapsed.{col_id}")).map(String::as_str) == Some("1");
         let group_id: gpui_kit::SharedString = format!("reqora-collection-{col_id}").into();
-        let mut head_cell = div().flex_1().min_w(px(0.)).flex().items_center().gap(px(5.))
-            .pl(px(6.)).py(px(6.)).rounded(px(6.))
-            .text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink_soft)
-            .child(icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }, 14., p.ink_faint))
-            .child(icon(IconName::Folder, 14., p.brand[5]))
-            .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2)
-                .child(raw_text(name.clone(), 11., p.ink_soft, FontWeight::SEMIBOLD)));
+        let mut head_cell = div().flex_1().min_w(px(0.)).flex().items_center().gap(px(6.))
+            .pl(px(6.)).py(px(5.)).rounded(px(6.))
+            .text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.ink)
+            .child(icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }, 13., p.ink_faint))
+            .child(icon(if collapsed { IconName::Folder } else { IconName::FolderOpen }, 14., if collapsed { p.ink_faint } else { p.brand[5] }))
+            .child(div().flex_1().min_w(px(0.)).h(px(16.)).overflow_hidden().line_clamp(1).text_ellipsis()
+                .child(raw_text(name.clone(), 11., p.ink, FontWeight::SEMIBOLD)));
         if auth_type != "none" {
             head_cell = head_cell.child(icon(IconName::Lock, 10.5, p.ink_faint));
         }
@@ -367,10 +418,11 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
         let drag_payload = format!("col:{col_id}");
         let target_id = format!("col:{col_id}");
         let hover_target = target_id.clone();
-        let mut head = div().flex().items_center().pr(px(8.))
-            .id(format!("collection-row-{col_id}"))
-            .test_support()
+        let col_head_hover = p.surface_hover;
+        let mut head = div().flex().items_center().pr(px(8.)).h(px(32.)).rounded(px(6.))
+                .id(format!("collection-row-{col_id}"))
             .group(group_id)
+            .hover(move |style| style.bg(col_head_hover))
             .child(head_cell)
             .child(actions)
             .child(div().id(format!("collection-badge-{col_id}")).test_support()
@@ -387,10 +439,11 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
             })
             .on_mouse_up(MouseButton::Left, move |_, _, _| {
                 if let Some(d) = &up { d(Intent::DropOn(target_id.clone())); }
-            });
+            })
+            .test_support();
         if drag_insertion_line(cx.snap, &format!("col:{col_id}")) {
             head = head.child(div().absolute().top(px(-1.)).left_0().right_0().h(px(2.))
-                .bg(palette(cx.mode).brand[6]));
+                .bg(p.selection_bar));
         }
         tree = tree.child(div().mb(px(4.)).child(head));
         if collapsed { continue; }
@@ -472,21 +525,24 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
                             Intent::OpenModal("collection-folder-create".into()),
                         ],
                     )));
-            let mut folder_row = div().flex().items_center().gap(px(6.))
-                .id(format!("folder-row-{col_id}-{path}"))
-                .test_support()
-                .pl(px(12. + (depth as f32 - 1.) * 10.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
+            let fv = row_visual(RowRole::Folder { expanded: !collapsed_f }, false, false, &p);
+            let folder_hover_bg = fv.hover_bg;
+            let folder_row = div().relative().flex().items_center().gap(px(6.)).h(px(30.))
+                        .id(format!("folder-row-{col_id}-{path}"))
+                .pl(px(12. + (depth as f32 - 1.) * 10.)).pr(px(8.)).py(px(4.)).rounded(px(6.))
                 .group(folder_group)
-                .hover(move |style| style.bg(hover_bg))
+                .bg(fv.bg)
+                .hover(move |style| style.bg(folder_hover_bg))
                 .child(icon(if collapsed_f { IconName::ChevronRight } else { IconName::ChevronDown }, 12., p.ink_faint))
-                .child(icon(IconName::Folder, 14., p.ink_faint))
-                .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2)
-                    .child(raw_text(folder_label, 11.5, p.ink_faint, FontWeight::NORMAL)))
+                .child(icon(if collapsed_f { IconName::Folder } else { IconName::FolderOpen }, 14., fv.icon))
+                .child(div().flex_1().min_w(px(0.)).h(px(18.)).overflow_hidden().line_clamp(1).text_ellipsis()
+                    .child(raw_text(folder_label, 11.5, fv.text, fv.weight)))
                 .child(hover_new_subfolder)
                 .child(div().id(format!("folder-badge-{col_id}-{path}")).test_support()
                     .w(px(15.)).flex_shrink_0().flex().justify_end()
-                    .child(mini_badge(subtree_count.to_string(), &p)));
-            folder_row = apply_click(
+                    .child(mini_badge(subtree_count.to_string(), &p)))
+                .test_support();
+            let folder_row = apply_click(
                 focus_visible(folder_row.tab_index(0), &p),
                 on_intent(cx, move || Intent::SetModalField(key.clone(), if collapsed_f { "0".into() } else { "1".into() })),
             )
@@ -511,14 +567,15 @@ fn apis_tree(cx: &Cx<'_>) -> Div {
     body.child(tree.overflow_y_scrollbar())
 }
 
-fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> Div {
+fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> impl IntoElement {
     let p = palette(cx.mode);
-    let hover_bg = p.hover;
     let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     let req_name = item.get("name").and_then(Value::as_str).unwrap_or("未命名请求").to_string();
     let method = item.get("method").and_then(Value::as_str).unwrap_or("GET").to_string();
     let active = cx.snap.active_tab.as_deref() == Some(id.as_str());
     let selected = cx.snap.selected_requests.iter().any(|x| x == &id);
+    let rv = row_visual(RowRole::Request, active, selected, &p);
+    let hover_bg = rv.hover_bg;
     let group_id: gpui_kit::SharedString = format!("reqora-request-{id}").into();
     let checkbox = {
         let id = id.clone();
@@ -533,22 +590,23 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
             on_intent(cx, move || Intent::ToggleSelectRequest(id.clone())),
         )
         .child(icon(if selected { IconName::SquareCheck } else { IconName::Square }, 10.,
-            if selected { p.brand[5] } else { p.ink_faint }))
+            if selected { p.selection_bar } else if active { p.icon_on_selection } else { p.ink_faint }))
     };
     let drag_id = format!("req:{id}");
-    let mut row = div().flex().items_start().gap(px(6.))
-        .pl(px(12. + folder_depth as f32 * 10.)).pr(px(8.)).py(px(6.)).rounded(px(6.))
+    let mut row = div().relative().flex().items_center().gap(px(6.)).h(px(30.)).overflow_hidden()
+        .pl(px(12. + folder_depth as f32 * 10.)).pr(px(8.)).rounded(px(6.))
         .group(group_id.clone())
         .when(drag_row_opacity(cx.snap, &drag_id) < 1., |el| el.opacity(0.5))
-        .when(active, |el| el.bg(p.brand[0]))
-        .when(selected && !active, |el| el.bg(p.surface_sunken))
-        .when(!active, |el| el.hover(move |style| style.bg(hover_bg)))
+        .bg(rv.bg)
+        .hover(move |style| style.bg(hover_bg))
         .child(checkbox)
-        .child(div().w(px(42.)).flex_shrink_0().flex().justify_center()
+        .child(div().w(px(40.)).flex_shrink_0().flex().justify_center()
             .child(raw_mono(method.clone(), 9.5, method_color(&method, cx.mode)).font_weight(FontWeight::EXTRA_BOLD)))
-        .child(div().flex_1().min_w(px(0.)).whitespace_normal().line_clamp(2).text_ellipsis()
-            .child(raw_text(req_name.clone(), 11.5, if active { p.brand[7] } else { p.ink_soft },
-                if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })));
+        .child(div().flex_1().min_w(px(0.)).h(px(18.)).overflow_hidden().line_clamp(1).text_ellipsis()
+            .child(raw_text(req_name.clone(), 11.5, rv.text, rv.weight)));
+    if rv.accent_bar {
+        row = row.child(selection_bar(&p));
+    }
     // Web `TreeRows.tsx` RequestRow: hover-only Copy then Trash on the right.
     let dup_id = id.clone();
     let del_id = id.clone();
@@ -564,7 +622,7 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
         ));
     row = row.child(hover_actions);
     if drag_insertion_line(cx.snap, &drag_id) {
-        row = row.child(div().absolute().top(px(-1.)).left_0().right_0().h(px(2.)).bg(p.brand[6]));
+        row = row.child(div().absolute().top(px(-1.)).left_0().right_0().h(px(2.)).bg(p.selection_bar));
     }
     let down = cx.dispatch.clone();
     let up = cx.dispatch.clone();
@@ -581,6 +639,7 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
     let drag_payload = drag_id.clone();
     let target = drag_id.clone();
     let hover_target = drag_id;
+    let element_suffix = id.clone();
     apply_click_id(
         focus_visible(row.tab_index(0), &p),
         format!("reqora-request-row:{id}"),
@@ -605,6 +664,8 @@ fn request_row(cx: &Cx<'_>, col_id: &str, item: &Value, folder_depth: usize) -> 
     .on_mouse_up(MouseButton::Left, move |_, _, _| {
         if let Some(d) = &up { d(Intent::DropOn(target.clone())); }
     })
+    .id(format!("reqora-request-row-element:{element_suffix}"))
+    .test_support()
 }
 
 fn list_scroll(cx: &Cx<'_>, mut body: Div) -> Div {
@@ -749,8 +810,8 @@ fn openapi_designer_list(cx: &Cx<'_>) -> Div {
         let label_text = if node.kind == "operation" { format!("{}  {}", node.label, if node.detail.is_empty() { node.path.as_str() } else { node.detail.as_str() }) } else { node.label };
         body = body.child(super::widgets::clickable_many(cx,
             div().pl(px(8. + indent)).pr(px(6.)).py(px(4.)).rounded(px(4.)).flex().items_center()
-                .bg(if active { p.brand[0] } else { p.surface.alpha(0.) })
-                .child(label(label_text, 10., if active { p.brand[6] } else { p.ink_soft })),
+                .bg(if active { p.selection_bg } else { p.surface.alpha(0.) })
+                .child(label(label_text, 10., if active { p.text_on_selection } else { p.ink_soft })),
             move || intents.clone()));
     }
     let header = list_header(cx, format!("OpenAPI · {node_count} 节点"), div());
@@ -979,5 +1040,53 @@ mod sidebar_tests {
         let cases_cx = Cx { view: SideView::Cases, ..cx };
         let _ = sidebar(&cases_cx);
         assert_eq!(super::super::sidebar_width(&snap), 380.);
+    }
+
+    #[test]
+    fn row_visuals_distinguish_hover_current_multiselect_and_folder_expansion() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = palette(mode);
+            let idle_req = row_visual(RowRole::Request, false, false, &p);
+            let current_req = row_visual(RowRole::Request, true, false, &p);
+            let multi_req = row_visual(RowRole::Request, false, true, &p);
+
+            assert_eq!(idle_req.bg.a, 0., "idle rows stay on the sidebar surface");
+            assert_eq!(idle_req.hover_bg, p.surface_hover, "hover uses the faint hover token");
+            assert!(!idle_req.accent_bar, "unselected rows never draw the accent bar");
+            assert_eq!(idle_req.weight, FontWeight::NORMAL);
+
+            assert_eq!(current_req.bg, p.selection_bg, "current request uses the low-saturation selection fill");
+            assert!(current_req.accent_bar, "current request draws the 2px left accent bar");
+            assert_eq!(current_req.text, p.text_on_selection);
+            assert_ne!(current_req.bg, p.brand[5], "selected fill is never the saturated brand-500");
+            assert_eq!(current_req.weight, FontWeight::SEMIBOLD);
+
+            assert_eq!(multi_req.bg, p.selection_bg, "multi-select uses the same calm selection tint");
+            assert!(multi_req.accent_bar);
+            assert_ne!(current_req.hover_bg, p.surface_hover, "hovering a selected row slightly deepens the tint");
+
+            let expanded = row_visual(RowRole::Folder { expanded: true }, false, false, &p);
+            let collapsed = row_visual(RowRole::Folder { expanded: false }, false, false, &p);
+            assert_eq!(expanded.bg.a, 0., "expanded folders never paint a full blue background");
+            assert_eq!(collapsed.bg.a, 0., "collapsed folders never paint a full blue background");
+            assert_eq!(expanded.text, p.ink, "expanded folder label stays crisp dark ink");
+            assert_eq!(expanded.icon, p.brand[5], "expanded folder icon is tinted brand");
+            assert_eq!(expanded.hover_bg, p.surface_hover, "folder hover matches request hover");
+            assert_ne!(collapsed.text, expanded.text, "expanded vs collapsed folders are visually distinct");
+        }
+    }
+
+    #[test]
+    fn focus_ring_is_soft_and_separate_from_selection_fill() {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = palette(mode);
+            assert_ne!(p.focus_ring, p.selection_bg);
+            let style = super::super::widgets::focus_ring_style(
+                gpui_kit::StyleRefinement::default(),
+                &p,
+            );
+            assert_eq!(style.border_color, Some(p.focus_ring.into()));
+            assert!(style.background.is_none(), "focus ring never fills the row background");
+        }
     }
 }

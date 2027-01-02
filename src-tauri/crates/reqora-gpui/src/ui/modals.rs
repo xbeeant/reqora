@@ -488,7 +488,7 @@ fn request_actions_body(cx: &Cx<'_>) -> Div {
         let target = cid.clone();
         let req_for_move = id.clone();
         col_choices = col_choices.child(clickable(cx,
-            div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(if cid == col { p.brand[3] } else { p.border })
+            div().px(px(7.)).py(px(3.)).rounded(px(5.)).border_1().border_color(if cid == col { p.selection_border } else { p.border })
                 .bg(if cid == col { p.brand[0] } else { p.surface_muted })
                 .child(raw_label(cname, 9.5, p.ink_soft)),
             move || Intent::CollectionOp(json!({
@@ -958,7 +958,7 @@ fn history_compare_body(cx: &Cx<'_>) -> Div {
         let is_target = target == id;
         let base_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(6.)).px(px(8.)).py(px(5.)).rounded(px(6.))
-            .border_1().border_color(if is_baseline || is_target { p.brand[3] } else { p.border })
+            .border_1().border_color(if is_baseline || is_target { p.selection_border } else { p.border })
             .bg(if is_baseline { p.brand[0] } else if is_target { p.ok_soft } else { p.surface_muted })
             .child(raw_pill(kind, p.brand[6], p.brand[0]))
             .child(raw_label(name, 10.5, p.ink))
@@ -982,9 +982,9 @@ fn small_select_action(cx: &Cx<'_>, text: &str, active: bool, key: &'static str,
     let p = palette(cx.mode);
     clickable(cx,
         div().px(px(6.)).py(px(3.)).rounded(px(4.))
-            .border_1().border_color(if active { p.brand[4] } else { p.border })
-            .bg(if active { p.brand[0] } else { p.surface })
-            .child(label(text.to_string(), 9.5, if active { p.brand[6] } else { p.ink_soft })),
+            .border_1().border_color(if active { p.selection_border } else { p.border })
+            .bg(if active { p.selection_bg } else { p.surface })
+            .child(label(text.to_string(), 9.5, if active { p.text_on_selection } else { p.ink_soft })),
         move || Intent::SetModalField(key.into(), value.clone()))
 }
 
@@ -1113,7 +1113,7 @@ fn project_switcher_body(cx: &Cx<'_>) -> Div {
         let active = id == active_id;
         let switch_id = id.clone();
         list = list.child(div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
-            .bg(if active { p.brand[0] } else { p.surface_muted })
+            .bg(if active { p.selection_bg } else { p.surface_muted })
             .child(icon(if active { IconName::CircleCheck } else { IconName::Circle }, 10., p.brand[5]))
             .child(div().flex_1().child(raw_label(name, 11., p.ink)))
             .child(raw_mono(id, 9., p.ink_faint))

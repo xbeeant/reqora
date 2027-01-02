@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::i18n::localize_text;
 use crate::state::{Intent, ResponseTab};
-use crate::theme::{Palette, ThemeMode, palette};
+use crate::theme::{Palette, palette};
 
 use gpui_kit::component::scroll::ScrollableElement;
 use super::widgets::ScrollExt;
@@ -64,7 +64,6 @@ fn view_mode(cx: &Cx<'_>) -> String {
 
 pub fn response_viewer(cx: &Cx<'_>) -> Div {
     let p = palette(cx.mode);
-    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
     let resp = response(cx);
     let headers: Vec<&Value> = resp.and_then(|r| r.get("headers")).and_then(Value::as_array)
         .map(|rows| rows.iter().collect()).unwrap_or_default();
@@ -103,23 +102,22 @@ pub fn response_viewer(cx: &Cx<'_>) -> Div {
             ResponseTab::Validate => (validate_issues > 0).then_some(validate_issues),
         }
     };
-    let hover_ink = p.ink;
     let mut tabs = div().flex_1().min_w(px(0.)).h(px(38.)).flex().items_center().gap(px(2.))
         .scroll_x();
     for tab in ResponseTab::ALL {
         let active = cx.response_tab == tab;
         let mut cell = div().relative().h(px(33.)).flex().flex_shrink_0().items_center().gap(px(5.)).px(px(10.))
+            .rounded(px(5.))
             .text_size(px(11.)).line_height(px(15.))
-            .text_color(if active { active_fg } else { p.ink_faint })
-            .font_weight(if active { FontWeight::BOLD } else { FontWeight::MEDIUM })
-            .hover(move |style| style.text_color(hover_ink))
+            .text_color(if active { p.brand[6] } else { p.ink_soft })
+            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .child(SharedString::from(localize_text(tab.label())));
         if let Some(count) = tab_badge(tab) {
             cell = cell.child(mini_badge(count.to_string(), &p));
         }
         if active {
             cell = cell.child(div().absolute().bottom(px(-1.)).left(px(8.)).right(px(8.)).h(px(2.))
-                .rounded_tl(px(2.)).rounded_tr(px(2.)).bg(p.brand[5]));
+                .rounded_tl(px(2.)).rounded_tr(px(2.)).bg(p.selection_bar));
         }
         tabs = tabs.child(super::widgets::apply_click(
             cell.tab_index(0),

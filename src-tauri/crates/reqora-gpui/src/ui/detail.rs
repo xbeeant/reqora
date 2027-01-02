@@ -313,7 +313,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
         .child(label("期望状态 + 断言 + 抽取变量，可单条运行或批量运行", 10., p.ink_faint))
         .child(div().ml_auto().child(action_bar()
             .child(clickable_many(cx,
-                div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.brand[3]).bg(p.brand[0])
+                div().px(px(8.)).py(px(4.)).rounded(px(5.)).border_1().border_color(p.selection_border).bg(p.selection_bg)
                     .child(label("+ 从当前请求建用例", 10., p.brand[6])),
                 move || vec![
                     Intent::SetModalField("case.create.requestId".into(), create_request.clone()),
@@ -354,7 +354,7 @@ pub fn cases_page(cx: &Cx<'_>) -> Div {
         let sync_id = id;
         let row = clickable(cx,
             div().flex().items_center().gap(px(8.)).px(px(8.)).py(px(6.)).rounded(px(6.))
-                .when(active, |el| el.bg(p.brand[0]))
+                .when(active, |el| el.bg(p.selection_bg))
                 .when(!enabled, |el| el.opacity(0.55))
                 .child(raw_label(group, 9.5, p.brand[6]))
                 .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(raw_label(name, 11., p.ink)))
@@ -501,15 +501,15 @@ fn mock_page(cx: &Cx<'_>) -> Div {
     col = col.child(div().flex().items_center().gap(px(6.))
         .child(clickable_many(cx,
             div().px(px(10.)).py(px(4.)).rounded(px(6.)).border_1()
-                .border_color(if tab != "preview" { p.brand[3] } else { p.border })
+                .border_color(if tab != "preview" { p.selection_border } else { p.border })
                 .bg(if tab != "preview" { p.brand[0] } else { p.surface_muted })
-                .child(label("服务与规则", 10., if tab != "preview" { p.brand[6] } else { p.ink_soft })),
+                .child(label("服务与规则", 10., if tab != "preview" { p.text_on_selection } else { p.ink_soft })),
             || vec![Intent::SetModalField("mock.tab".into(), "server".into())]))
         .child(clickable_many(cx,
             div().px(px(10.)).py(px(4.)).rounded(px(6.)).border_1()
-                .border_color(if tab == "preview" { p.brand[3] } else { p.border })
+                .border_color(if tab == "preview" { p.selection_border } else { p.border })
                 .bg(if tab == "preview" { p.brand[0] } else { p.surface_muted })
-                .child(label("数据预览", 10., if tab == "preview" { p.brand[6] } else { p.ink_soft })),
+                .child(label("数据预览", 10., if tab == "preview" { p.text_on_selection } else { p.ink_soft })),
             || vec![Intent::SetModalField("mock.tab".into(), "preview".into())])));
     if tab == "preview" {
         let models = cx.snap.snapshot.get("dataModels").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -519,9 +519,9 @@ fn mock_page(cx: &Cx<'_>) -> Div {
         let mut picker = div().flex().items_center().gap(px(6.)).flex_wrap()
             .child(clickable_many(cx,
                 div().px(px(8.)).py(px(3.)).rounded(px(5.)).border_1()
-                    .border_color(if auto_active { p.brand[3] } else { p.border })
+                    .border_color(if auto_active { p.selection_border } else { p.border })
                     .bg(if auto_active { p.brand[0] } else { p.surface_muted })
-                    .child(label("自动（文档示例）", 9.5, if auto_active { p.brand[6] } else { p.ink_soft })),
+                    .child(label("自动（文档示例）", 9.5, if auto_active { p.text_on_selection } else { p.ink_soft })),
                 || vec![Intent::SetModalField("mock.previewModel".into(), String::new())]));
         for model in &models {
             let id = model.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -530,9 +530,9 @@ fn mock_page(cx: &Cx<'_>) -> Div {
             let pick_id = id;
             picker = picker.child(clickable_many(cx,
                 div().px(px(8.)).py(px(3.)).rounded(px(5.)).border_1()
-                    .border_color(if active { p.brand[3] } else { p.border })
-                    .bg(if active { p.brand[0] } else { p.surface_muted })
-                    .child(raw_label(name, 9.5, if active { p.brand[6] } else { p.ink_soft })),
+                    .border_color(if active { p.selection_border } else { p.border })
+                    .bg(if active { p.selection_bg } else { p.surface_muted })
+                    .child(raw_label(name, 9.5, if active { p.text_on_selection } else { p.ink_soft })),
                 move || vec![Intent::SetModalField("mock.previewModel".into(), pick_id.clone())]));
         }
         let copy = copy_clickable(body.clone(),

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::case_tools::{self, CASE_GROUPS};
 use crate::i18n::Lang;
 use crate::state::Intent;
-use crate::theme::{ThemeMode, palette};
+use crate::theme::palette;
 
 use super::widgets::{self, ScrollExt, clickable, clickable_double, empty_state, field, icon, label, raw_label, raw_mono, raw_pill};
 use super::{Cx, InputBinding, InputSpec};
@@ -101,10 +101,9 @@ pub(crate) fn input_specs(snap: &crate::workspace::WorkspaceSnapshot) -> Vec<Inp
 
 fn sub_tab(cx: &Cx<'_>, value: &str, label_key: &'static str, active: bool, icon_name: IconName) -> Div {
     let p = palette(cx.mode);
-    let active_fg = if cx.mode == ThemeMode::Dark { p.brand[3] } else { p.brand[6] };
-    let fg = if active { active_fg } else { p.ink_faint };
+    let fg = if active { p.brand[6] } else { p.ink_soft };
     let cell = div().h(px(36.)).flex().items_center().gap(px(6.)).px(px(11.))
-        .border_b_2().border_color(if active { p.brand[5] } else { p.surface.alpha(0.) })
+        .border_b_2().border_color(if active { p.selection_bar } else { p.surface.alpha(0.) })
         .child(icon(icon_name, 13., fg))
         .child(label(cx.t(label_key), 11., fg));
     let value = value.to_string();
@@ -361,10 +360,10 @@ pub fn case_panel(cx: &Cx<'_>) -> Div {
         .collect();
 
     let chip = |text: String, count: usize, active: bool, value: String| -> Div {
-        let fg = if active { p.brand[6] } else { p.ink_soft };
+        let fg = if active { p.text_on_selection } else { p.ink_soft };
         let cell = div().h(px(28.)).px(px(10.)).flex().items_center().gap(px(4.)).rounded(px(7.))
-            .border_1().border_color(if active { p.brand[3] } else { p.border })
-            .bg(if active { p.brand[0] } else { p.surface })
+            .border_1().border_color(if active { p.selection_border } else { p.border })
+            .bg(if active { p.selection_bg } else { p.surface })
             .child(raw_label(text, 11., fg))
             .child(raw_mono(count.to_string(), 10.5, fg));
         clickable(cx, cell, move || Intent::SetModalField("case.groupFilter".into(), value.clone()))
@@ -567,7 +566,7 @@ pub fn case_panel(cx: &Cx<'_>) -> Div {
         rows = rows.child(clickable(cx,
             div().flex().items_center().gap(px(8.)).px(px(12.)).py(px(6.))
                 .border_b_1().border_color(p.border)
-                .when(active, |el| el.bg(p.brand[0]))
+                .when(active, |el| el.bg(p.selection_bg))
                 .child(name_col)
                 .child(div().w(px(112.)).child(group_cell))
                 .child(div().w(px(84.)).child(expected_cell))

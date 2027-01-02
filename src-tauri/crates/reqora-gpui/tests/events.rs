@@ -427,13 +427,14 @@ fn maximized_window_keeps_sidebar_and_main_pane_flush(cx: &mut TestAppContext) {
 
 struct SidebarBadgeHarness {
     snap: WorkspaceSnapshot,
+    mode: ThemeMode,
 }
 
 impl Render for SidebarBadgeHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let cx = Cx {
             snap: &self.snap,
-            mode: ThemeMode::Light,
+            mode: self.mode,
             view: SideView::Apis,
             detail_tab: reqora_gpui::state::DetailTab::Debug,
             editor_tab: reqora_gpui::state::EditorTab::Params,
@@ -479,7 +480,12 @@ fn folder_and_collection_badges_stay_right_aligned_on_hover(cx: &mut TestAppCont
     snap.snapshot["collections"] = serde_json::json!([{
         "id": "c1", "name": "默认集合", "items": items
     }]);
-    let window = cx.add_window(|_, _| SidebarBadgeHarness { snap }).into();
+    let window = cx
+        .add_window(|_, _| SidebarBadgeHarness {
+            snap,
+            mode: ThemeMode::Light,
+        })
+        .into();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         let right = px(272. - 6. - 8.);
@@ -526,6 +532,83 @@ fn folder_and_collection_badges_stay_right_aligned_on_hover(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn selected_tree_row_geometry_and_badges_do_not_shift_between_states(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let items = serde_json::json!([
+        { "id": "req-active", "name": "聊天补全 Chat Completions", "method": "POST", "url": "https://example.test/v1", "folder": "Completions" },
+        { "id": "req-other", "name": "向量嵌入 Embeddings", "method": "POST", "url": "https://example.test/v2", "folder": "Completions" },
+        { "id": "req-third", "name": "模型列表 Models", "method": "GET", "url": "https://example.test/v3", "folder": "Completions" },
+    ]);
+    let mut snap = WorkspaceSnapshot {
+        active_tab: Some("req-active".into()),
+        ..Default::default()
+    };
+    snap.snapshot["collections"] = serde_json::json!([{
+        "id": "c1", "name": "OpenAI 接口集", "items": items, "folders": ["Completions"]
+    }]);
+
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        cx.update(|cx| {
+            reqora_gpui::ui::widgets::apply_scrollbar_theme(cx, mode);
+        });
+        let p = reqora_gpui::theme::palette(mode);
+        assert_ne!(p.selection_bg, p.brand[5]);
+        assert_ne!(p.surface_hover, p.selection_bg);
+        cx.update(|cx| {
+            let theme = gpui_kit::component::Theme::global(cx);
+            assert_eq!(theme.colors.list_active, p.selection_bg.into());
+            assert_eq!(theme.colors.list_hover, p.surface_hover.into());
+            assert_eq!(theme.colors.list_active_border.a, 0., "component list selection never draws a blue outline");
+            assert_eq!(theme.colors.table_active_border.a, 0.);
+            assert_eq!(theme.colors.accent, p.hover.into(), "component menu hover uses faint hover tint");
+            assert_eq!(theme.colors.accent_foreground, p.ink.into(), "menu hover foreground never inverts to white");
+        });
+
+        let window = cx
+            .add_window(|_, _| SidebarBadgeHarness {
+                snap: snap.clone(),
+                mode,
+            })
+            .into();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let active_row = window.find("reqora-request-row-element:req-active").bounds();
+            let idle_row = window.find("reqora-request-row-element:req-other").bounds();
+            assert!(
+                (active_row.size.height - idle_row.size.height).abs() <= px(0.5),
+                "{mode:?}: selected and idle rows must share the same height: active={active_row:?}, idle={idle_row:?}"
+            );
+            assert!(
+                (active_row.size.width - idle_row.size.width).abs() <= px(0.5),
+                "{mode:?}: selected and idle rows must share the same width"
+            );
+
+            window.click("reqora-request-row-element:req-active", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("reqora-request-row-element:req-active").bounds(),
+                active_row,
+                "{mode:?}: click/focus must not alter row geometry"
+            );
+
+            let folder_badge_before = window.find("folder-badge-c1-Completions").bounds();
+            window.hover("folder-row-c1-Completions", cx);
+            window.render_frame(cx);
+            let folder_badge_after = window.find("folder-badge-c1-Completions").bounds();
+            assert!(
+                (folder_badge_before.right() - folder_badge_after.right()).abs() <= px(0.5)
+                    && (folder_badge_before.left() - folder_badge_after.left()).abs() <= px(0.5),
+                "{mode:?}: hovering folder row never pushes its badge"
+            );
+        })
+        .unwrap();
+    }
+}
+
 
 struct CodeTabHarness {
     snap: WorkspaceSnapshot,

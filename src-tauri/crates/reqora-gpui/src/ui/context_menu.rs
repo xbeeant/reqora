@@ -233,7 +233,7 @@ fn item_with_check(
 ) -> Div {
     let p = palette(cx.mode);
     let label: String = label.into();
-    let hover_bg = p.brand[0];
+    let hover_bg = p.surface_hover;
     let mut row = div()
         .w_full()
         .flex()
@@ -333,7 +333,7 @@ fn tree_menu_checked(target: &ContextMenuTarget, key: &str) -> bool {
 }
 
 fn with_highlight(row: Div, highlighted: bool, p: &crate::theme::Palette) -> Div {
-    if highlighted { row.bg(p.brand[0]) } else { row }
+    if highlighted { row.bg(p.selection_bg) } else { row }
 }
 
 fn tree_menu_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight: Option<usize>) -> Vec<Div> {
@@ -511,12 +511,12 @@ fn history_kind_picker_items(cx: &Cx<'_>, target: &ContextMenuTarget, highlight:
     }).collect()
 }
 
-/// Background paints for a picker row: the active/selected row stays tinted
-/// with `brand[0]`; any other row gets a hover highlight like Web's native
-/// `<select>` options.
-fn picker_row_paints(selected: bool, highlighted: bool, p: &crate::theme::Palette) -> (Option<gpui_kit::Rgba>, Option<gpui_kit::Rgba>) {
-    let base = (selected || highlighted).then_some(p.brand[0]);
-    let hover = (!selected).then_some(p.hover);
+/// Background paints for a picker row: current/keyboard-highlighted rows use
+/// the low-saturation `selection_bg`; pointer hover uses the lighter
+/// `surface_hover` so hover never overwhelms the current option.
+pub fn picker_row_paints(selected: bool, highlighted: bool, p: &crate::theme::Palette) -> (Option<gpui_kit::Rgba>, Option<gpui_kit::Rgba>) {
+    let base = (selected || highlighted).then_some(p.selection_bg);
+    let hover = Some(if selected || highlighted { p.selection_bg_hover } else { p.surface_hover });
     (base, hover)
 }
 
@@ -572,7 +572,7 @@ fn picker_item(
         .w_full().flex().items_center().gap(px(8.))
         .px(px(8.)).py(px(6.)).rounded(px(6.))
         .text_size(px(11.))
-        .text_color(if selected { p.brand[6] } else { p.ink })
+        .text_color(if selected { p.text_on_selection } else { p.ink })
         .when_some(base_bg, |el, bg| el.bg(bg))
         .when_some(hover_bg, |el, bg| el.hover(move |style| style.bg(bg)));
     let mut row = row;
@@ -981,16 +981,16 @@ mod tests {
             let p = palette(mode);
             let (base, hover) = picker_row_paints(false, false, &p);
             assert!(base.is_none());
-            assert!(hover == Some(p.hover), "unselected picker rows must highlight on hover");
+            assert_eq!(hover, Some(p.surface_hover), "unselected picker rows use the faint hover tint");
             let (base, hover) = picker_row_paints(false, true, &p);
-            assert!(base == Some(p.brand[0]));
-            assert!(hover == Some(p.hover), "keyboard-highlighted rows also keep hover feedback");
+            assert_eq!(base, Some(p.selection_bg));
+            assert_eq!(hover, Some(p.selection_bg_hover), "keyboard-highlighted rows darken slightly on pointer hover");
             let (base, hover) = picker_row_paints(true, false, &p);
-            assert!(base == Some(p.brand[0]));
-            assert!(hover.is_none(), "the current row keeps its selected tint");
+            assert_eq!(base, Some(p.selection_bg));
+            assert_eq!(hover, Some(p.selection_bg_hover), "the current row keeps a soft selected tint on hover");
         }
         let p = palette(crate::theme::ThemeMode::Light);
-        assert!(p.hover != p.brand[0], "hover tint must be visibly distinct from selected tint");
+        assert!(p.surface_hover != p.selection_bg, "hover tint is visibly lighter than selected tint");
     }
 
     #[test]

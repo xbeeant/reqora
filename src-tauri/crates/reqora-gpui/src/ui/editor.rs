@@ -55,9 +55,9 @@ pub fn variable_menu(cx: &Cx<'_>, menu: &super::VarMenu) -> Div {
         let area_entity = textarea.clone();
         let dispatch = dispatch.clone();
         let input_id = input_id.clone();
-        let mut row = div().px(px(10.)).py(px(5.)).flex().items_center().gap(px(8.))
-            .bg(if active { p.brand[0] } else { p.surface })
-            .child(raw_mono(item.insert.clone(), 10.5, if active { p.brand[7] } else { p.ink }))
+        let mut row = div().mx(px(4.)).px(px(8.)).py(px(5.)).rounded(px(5.)).flex().items_center().gap(px(8.))
+            .bg(if active { p.selection_bg } else { p.surface })
+            .child(raw_mono(item.insert.clone(), 10.5, if active { p.text_on_selection } else { p.ink }))
             .child(div().px(px(5.)).py(px(1.)).rounded(px(4.)).bg(p.surface_muted)
                 .child(label(item.source.label(), 9., p.ink_soft)));
         if let Some(value) = &item.value
@@ -435,7 +435,7 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
     for (key, text_label) in PROTOCOLS {
         let active = protocol == key;
         let cell = div().px(px(9.)).py(px(2.)).rounded(px(4.)).text_size(px(10.)).line_height(px(14.))
-            .text_color(if active { p.brand[6] } else { p.ink_faint })
+            .text_color(if active { p.text_on_selection } else { p.ink_faint })
             .font_weight(FontWeight::SEMIBOLD)
             .when(active, |el| el.bg(p.surface)
                 .shadow(vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.08)).blur_radius(px(2.))]))
@@ -452,10 +452,10 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         };
         let active = stream_mode != "auto";
         let sse = div().h(px(24.)).px(px(8.)).flex().items_center().gap(px(4.)).rounded(px(7.)).flex_shrink_0()
-            .border_1().border_color(if active { p.brand[4] } else { p.border })
-            .bg(if active { p.brand[0] } else { p.surface })
-            .text_size(px(10.)).text_color(if active { p.brand[6] } else { p.ink_faint })
-            .child(icon(IconName::Radio, 12., if active { p.brand[6] } else { p.ink_faint }))
+            .border_1().border_color(if active { p.selection_border } else { p.border })
+            .bg(if active { p.selection_bg } else { p.surface })
+            .text_size(px(10.)).text_color(if active { p.text_on_selection } else { p.ink_faint })
+            .child(icon(IconName::Radio, 12., if active { p.text_on_selection } else { p.ink_faint }))
             .child(SharedString::from(format!("SSE {mode_label}")));
         let next_mode = match stream_mode { "auto" => "on", "on" => "off", _ => "auto" };
         resolved_bar = resolved_bar.child(clickable(cx, sse, move || Intent::SetDraftField("stream".into(), next_mode.into())));
@@ -508,7 +508,6 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
             EditorTab::Settings => None,
         }
     };
-    let hover_ink = p.ink;
     let mut cfg = div().h(px(36.)).flex().items_stretch().gap(px(2.)).px(px(8.)).flex_shrink_0()
         .border_b_1().border_color(p.border).bg(p.surface);
     for tab in EditorTab::ALL {
@@ -517,17 +516,17 @@ pub fn request_editor(cx: &Cx<'_>) -> Div {
         }
         let active = cx.editor_tab == tab;
         let mut cell = div().relative().h(px(36.)).flex().flex_shrink_0().items_center().gap(px(5.)).px(px(10.))
+            .rounded_t(px(5.))
             .text_size(px(11.)).line_height(px(15.))
-            .text_color(if active { p.brand[6] } else { p.ink_faint })
-            .font_weight(if active { FontWeight::BOLD } else { FontWeight::MEDIUM })
-            .hover(move |style| style.text_color(hover_ink))
+            .text_color(if active { p.brand[6] } else { p.ink_soft })
+            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .child(SharedString::from(localize_text(tab.label())));
         if let Some(count) = tab_badge(tab) {
             cell = cell.child(mini_badge(count.to_string(), &p));
         }
         if active {
             cell = cell.child(div().absolute().bottom(px(-1.)).left(px(8.)).right(px(8.)).h(px(2.))
-                .rounded_tl(px(2.)).rounded_tr(px(2.)).bg(p.brand[5]));
+                .rounded_tl(px(2.)).rounded_tr(px(2.)).bg(p.selection_bar));
         }
         cfg = cfg.child(super::widgets::apply_click(
             cell.tab_index(0),

@@ -2209,7 +2209,7 @@ pub fn bulk_edit_body(cx: &Cx<'_>) -> Div {
             .flex()
             .items_center()
             .border_b_2()
-            .border_color(if active { p.brand[5] } else { p.ink.alpha(0.) })
+            .border_color(if active { p.selection_bar } else { p.ink.alpha(0.) })
             .text_size(px(12.))
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(fg)
