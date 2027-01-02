@@ -211,7 +211,7 @@ bun run supply-chain                          # 依赖供应链检查
 - **更新方式**：不支持自动下载安装更新，只支持 Ed25519 版本检查（`REQORA_UPDATE_MANIFEST_URL`）；升级需从 Releases 下载新版本。
 
 - OpenAPI：侧栏「OpenAPI」打开可视化规范设计器（文档树、info/servers/operation/schema 编辑、必填与 lint 校验、3.0.3/3.1.0 导出）；GPUI 导入导出支持 securitySchemes 与全局/operation security 覆盖。
-- 鉴权暂不支持 Hawk / OAuth 1.0；Digest 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
+- 鉴权暂不支持 Hawk / OAuth 1.0；Digest 与 NTLM/NTLMv2 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
 - Cookie 管理器的新增、覆盖、删除、清空与自动捕获会跨重启持久化；Cookie 值经项目保险库 AES-GCM 加密后存入 SQLite。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
 - MQTT 支持 `mqtt://` / `mqtts://` TCP/TLS 与 `ws://` / `wss://` WebSocket 子协议；可填写完整 URL 或主机加 WebSocket path。

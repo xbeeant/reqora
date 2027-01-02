@@ -32,10 +32,10 @@
 | SOCKS 代理 | 免费版可配置 SOCKS5 | Cargo 未启用 reqwest socks；UI 只解释为 HTTP(S) 代理 | P2 | S |
 | TLS 验签开关与自签证书调试 | 支持关闭验签 | `verify_tls` 贯穿请求规格、客户端和设置页 | 已对齐 | — |
 | 客户端证书 mTLS（PEM） | 支持证书/私钥/CA | `AuthSpec::Mtls`、请求编辑器、PEM 校验与 PEM 拼接测试 | 已对齐 | — |
-| PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | 字段接收但明确提示先转 PEM；未实现解码 | P1 | M |
+| PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | 待第四批实现：需解析加密 PFX 并转出 PEM 给现有 mTLS 路径 | P1 | M |
 | Basic / Bearer / API Key | 全支持 | Rust/TS 归一化、请求头/查询参数注入、导入导出与安全摘要均覆盖 | 已对齐 | — |
 | Digest 认证 | 支持 MD5/SHA-256 挑战响应 | **本轮补齐**：Rust 读取 401 `WWW-Authenticate` 后重试；MD5/SHA-256/SHA-512-256、`-sess`、qop=auth；RFC 7616 向量 + 本地 401 集成测试；GPUI 编辑器与 Postman/OpenAPI 映射 | 本轮关闭 P1 | — |
-| NTLM | Postman 免费版支持 NTLM/NTLMv2 | 未实现；README 与认证页明确列为边界 | P1 | M |
+| NTLM | Postman 免费版支持 NTLM/NTLMv2 | **本轮补齐（第三批）**：`ntlm.rs` 实现 NEGOTIATE/CHALLENGE/AUTHENTICATE、NTLMv2 hash/blob 与 Type 3；HTTP 401 自动挑战重试；GPUI 编辑、Postman/OpenAPI 映射；RFC/已知向量与本地 mock HTTP 集成测试 | 本轮关闭 P1 | — |
 | Hawk / OAuth 1.0 | Postman 提供；使用面较窄 | 未实现 | P2 | M |
 | OAuth 2.0 | 授权码/PKCE、客户端凭证、密码、隐式；可管理 token | Reqora 四种 grant、PKCE S256、token 刷新/持久字段、GPUI 授权操作与 Rust token 请求均有测试 | 已对齐 | — |
 | OAuth 2.0 Device Flow / 浏览器回调增强 | Postman/Apifox 提供常见 IdP 流程 | 当前没有 device code flow；回调 UI 较基础 | P2 | M |
@@ -150,15 +150,18 @@
 - **文件夹级 auth / pre-request / post-response 脚本（P1）**：`folderConfigs` 支持父子覆盖、inherit 回退、CLI 脚本链与 GPUI 配置弹窗。
 - **Cookie 跨重启持久化（P1）**：Cookie 以 AES-GCM 信封存入项目 SQLite，重启恢复并在每次发送后清理过期项。
 - **CLI run-collection（P1）**：一次性导入并执行 Postman/OpenAPI collection 文件，复用 collection runner、证据与报告格式。
+- **OpenAPI 设计器（P1，第三批）**：GPUI 规范树、operation/schema 增删改、必填与基本 lint、双向同步现有请求/模型，并支持 3.0.3/3.1.0 导出。
+- **OpenAPI securityScheme（P1，第三批）**：导入映射到 Reqora 鉴权，operation/全局 security 覆盖；导出生成 securitySchemes 与 operation.security。
+- **MQTT over WebSocket（P1，第三批）**：支持 `ws(s)` 子协议建连，保留 TCP/TLS 会话行为，并有 mock broker 集成测试。
+- **NTLM/NTLMv2（P1，第三批）**：客户端协商与 401 挑战重试、GPUI 编辑、Postman/OpenAPI 映射，覆盖已知向量与本地 mock HTTP。
 
 ### 仍优先建议
 
-1. **OpenAPI 设计器与规范校验（P1）**：保留现有导入/导出，增量建立 operation/schema 编辑和 lint，不要另起第二套请求真相源。
-2. **NTLM（P1）**：主要影响企业内网 API；若 owner 确认目标用户不覆盖 Windows/IIS 内网，可降级为 P2。
+1. **PKCS#12 / PFX（P1）**：解析加密 PFX/P12 并转出 cert/key 给现有 mTLS 路径；补 GPUI 文件选择、口令输入与错误提示。
 
 ## 审计证据索引
 
-- 请求发送、Proxy/TLS/重定向/HTTP 版本、Cookie、Digest：`src-tauri/crates/reqora-core/src/service/{http,auth,cookies}.rs` 及相邻测试。
+- 请求发送、Proxy/TLS/重定向/HTTP 版本、Cookie、Digest、NTLM：`src-tauri/crates/reqora-core/src/service/{http,auth,cookies,ntlm}.rs` 及相邻测试。
 - GPUI 编辑与响应界面：`src-tauri/crates/reqora-gpui/src/ui/{editor,editor_subtabs,response,protocols}.rs`。
 - CLI/MCP 执行与诊断：`bin/{requester,reqora,mcpServer}.mjs`。
 - 变量、脚本、断言、数据驱动：`src/lib/{template,dynamic,scripts,collectionRunner,collectionScripts,scenarioRunner}.ts`、`src/lib/assertionFromExample.ts`；对应 `test/`。

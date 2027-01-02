@@ -13,7 +13,7 @@ use crate::models::{
 use crate::service::cookies::{CookieStore, SharedCookieStore};
 use crate::service::template::resolve;
 use crate::service::timing::{
-    wire_request, wire_response, TimedResolver, TimingLayer, TimingRecorder,
+    TimedResolver, TimingLayer, TimingRecorder, wire_request, wire_response,
 };
 use base64::Engine;
 use reqwest::header::{
@@ -64,15 +64,11 @@ fn auth_bool(auth: &AuthSpec, key: &str) -> bool {
 }
 
 fn auth_u64(auth: &AuthSpec, key: &str) -> Option<u64> {
-    auth_json(auth)
-        .get(key)
-        .and_then(|value| value.as_u64())
+    auth_json(auth).get(key).and_then(|value| value.as_u64())
 }
 
 fn auth_i64(auth: &AuthSpec, key: &str) -> Option<i64> {
-    auth_json(auth)
-        .get(key)
-        .and_then(|value| value.as_i64())
+    auth_json(auth).get(key).and_then(|value| value.as_i64())
 }
 
 fn oauth2_config(auth: &AuthSpec) -> crate::service::auth::OAuth2Config {
@@ -125,12 +121,27 @@ fn mtls_config(auth: &AuthSpec) -> crate::service::auth::MtlsConfig {
 
 fn digest_config(auth: &AuthSpec) -> Option<crate::service::auth::DigestConfig> {
     match auth {
-        AuthSpec::Digest { username, password } => {
-            Some(crate::service::auth::DigestConfig {
-                username: username.clone(),
-                password: password.clone(),
-            })
-        }
+        AuthSpec::Digest { username, password } => Some(crate::service::auth::DigestConfig {
+            username: username.clone(),
+            password: password.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn ntlm_config(auth: &AuthSpec) -> Option<crate::service::ntlm::NtlmConfig> {
+    match auth {
+        AuthSpec::Ntlm {
+            username,
+            password,
+            domain,
+            workstation,
+        } => Some(crate::service::ntlm::NtlmConfig {
+            username: username.clone(),
+            password: password.clone(),
+            domain: domain.clone(),
+            workstation: workstation.clone(),
+        }),
         _ => None,
     }
 }
@@ -161,7 +172,11 @@ fn resolve_auth_variables(
     serde_json::from_value(value).ok()
 }
 
-fn walk_auth_strings(value: &mut serde_json::Value, variables: &Variables, missing: &mut Vec<String>) {
+fn walk_auth_strings(
+    value: &mut serde_json::Value,
+    variables: &Variables,
+    missing: &mut Vec<String>,
+) {
     match value {
         serde_json::Value::String(text) => {
             let resolved = resolve(text, variables);
@@ -313,10 +328,10 @@ fn build_outgoing_request(
     base_headers: &HeaderMap,
     cookie_enabled: bool,
     cookies: &Arc<Mutex<CookieStore>>,
-    digest_authorization: Option<&str>,
+    authorization_override: Option<&str>,
 ) -> Result<(RequestBuilder, String), AppError> {
     let mut header_map = base_headers.clone();
-    if let Some(value) = digest_authorization {
+    if let Some(value) = authorization_override {
         header_map.insert(
             AUTHORIZATION,
             HeaderValue::from_str(value)
@@ -373,9 +388,14 @@ fn build_outgoing_request(
                         part_builder = part_builder.file_name(part.file_name.trim().to_string());
                     }
                     if !part.content_type.trim().is_empty() {
-                        part_builder = part_builder.mime_str(part.content_type.trim()).map_err(
-                            |_| AppError::InvalidInput("文件 Part 的 Content-Type 不合法".into()),
-                        )?;
+                        part_builder =
+                            part_builder
+                                .mime_str(part.content_type.trim())
+                                .map_err(|_| {
+                                    AppError::InvalidInput(
+                                        "文件 Part 的 Content-Type 不合法".into(),
+                                    )
+                                })?;
                     }
                     form = form.part(part.key.trim().to_string(), part_builder);
                 } else {
@@ -385,7 +405,9 @@ fn build_outgoing_request(
             // reqwest sets the multipart boundary Content-Type automatically.
             request = request.multipart(form);
         }
-        BodySpec::Binary { data, content_type, .. } => {
+        BodySpec::Binary {
+            data, content_type, ..
+        } => {
             let bytes = decode_base64(data)?;
             if !content_type.trim().is_empty() && !header_map.contains_key(CONTENT_TYPE) {
                 let value = HeaderValue::from_str(content_type.trim())
@@ -543,11 +565,9 @@ impl HttpService {
     ) -> Result<OpenedResponse, AppError> {
         let mut prepared = prepare(&spec, &self.config)?;
         prepared.streaming = streaming;
-        if let Some(auth) = resolve_auth_variables(
-            &prepared.auth,
-            &spec.variables,
-            &mut prepared.missing,
-        ) {
+        if let Some(auth) =
+            resolve_auth_variables(&prepared.auth, &spec.variables, &mut prepared.missing)
+        {
             prepared.auth = auth;
         }
         // OAuth 2.0 may perform a network round-trip (token / refresh).
@@ -584,6 +604,7 @@ impl HttpService {
         }
 
         let digest = digest_config(&prepared.auth);
+        let ntlm = ntlm_config(&prepared.auth);
         let (request, mut raw_request) = build_outgoing_request(
             &client,
             &prepared,
@@ -598,7 +619,7 @@ impl HttpService {
         let mut ttfb_ms = started.elapsed().as_millis() as u64;
 
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            && let Some(cfg) = &digest
+            && (digest.is_some() || ntlm.is_some())
         {
             let challenges = response
                 .headers()
@@ -607,17 +628,30 @@ impl HttpService {
                 .filter_map(|value| value.to_str().ok().map(str::to_string))
                 .collect::<Vec<_>>();
             let target = request_target(&prepared.url);
-            if let Some(authorization) =
-                crate::service::auth::digest_authorization(
-                    cfg,
-                    prepared.method.as_str(),
-                    &target,
-                    &challenges,
-                )?
-            {
+            let challenge = if digest.is_none() && ntlm.is_some() {
+                crate::service::ntlm::challenge_token_from_headers(&challenges)
+                    .map(|token| crate::service::ntlm::parse_challenge(&token))
+                    .transpose()?
+            } else {
+                None
+            };
+            let authorization_value =
+                if let (Some(cfg), Some(challenge)) = (&ntlm, challenge.as_ref()) {
+                    Some(crate::service::ntlm::authorization_header(cfg, challenge)?)
+                } else if let Some(cfg) = &digest {
+                    crate::service::auth::digest_authorization(
+                        cfg,
+                        prepared.method.as_str(),
+                        &target,
+                        &challenges,
+                    )?
+                } else {
+                    ntlm.as_ref().map(crate::service::ntlm::negotiate_header)
+                };
+            if let Some(authorization) = authorization_value {
                 // Build a fresh client + timing recorder for the authenticated
                 // attempt so the response timing starts at the real send and
-                // the raw-request snapshot contains the final Digest header.
+                // the raw-request snapshot contains the final auth header.
                 recorder = TimingRecorder::new();
                 let client = build_client(
                     &prepared,
@@ -686,12 +720,7 @@ impl HttpService {
 
     /// Encode an already-buffered body using the same limits and kind detection
     /// as the non-streaming path.
-    pub fn payload(
-        &self,
-        meta: &ResponseMeta,
-        bytes: &[u8],
-        request_id: &str,
-    ) -> ResponsePayload {
+    pub fn payload(&self, meta: &ResponseMeta, bytes: &[u8], request_id: &str) -> ResponsePayload {
         let time_ms = meta.started.elapsed().as_millis() as u64;
         let size = bytes.len();
         let limit = self.config.max_response_bytes;
@@ -716,7 +745,9 @@ impl HttpService {
             String::from_utf8_lossy(slice).into_owned()
         };
 
-        let timings = meta.timings.finish(time_ms, meta.ttfb_ms, &meta.protocol, meta.https);
+        let timings = meta
+            .timings
+            .finish(time_ms, meta.ttfb_ms, &meta.protocol, meta.https);
         let raw_response = wire_response(
             &meta.protocol,
             meta.status,
@@ -786,7 +817,10 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
         let hint = if missing.is_empty() {
             String::new()
         } else {
-            format!("；未定义的变量: {}", missing.iter().cloned().collect::<Vec<_>>().join(", "))
+            format!(
+                "；未定义的变量: {}",
+                missing.iter().cloned().collect::<Vec<_>>().join(", ")
+            )
         };
         AppError::InvalidInput(format!("URL 格式不合法（需完整 http/https 地址）{hint}"))
     })?;
@@ -807,12 +841,10 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
         AuthSpec::OAuth2 { .. }
         | AuthSpec::AwsSigV4 { .. }
         | AuthSpec::Mtls { .. }
-        | AuthSpec::Digest { .. } => {
-            serde_json::from_value(
-                serde_json::to_value(&spec.auth).unwrap_or(serde_json::Value::Null),
-            )
-            .unwrap_or(AuthSpec::None)
-        }
+        | AuthSpec::Digest { .. } => serde_json::from_value(
+            serde_json::to_value(&spec.auth).unwrap_or(serde_json::Value::Null),
+        )
+        .unwrap_or(AuthSpec::None),
 
         AuthSpec::None => AuthSpec::None,
         AuthSpec::Bearer { token } => AuthSpec::Bearer {
@@ -830,6 +862,21 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
             key: sub(key, &spec.variables, &mut missing),
             value: sub(value, &spec.variables, &mut missing),
             location: location.clone(),
+        },
+        AuthSpec::Ntlm {
+            username,
+            password,
+            domain,
+            workstation,
+        } => AuthSpec::Ntlm {
+            username: sub(username, &spec.variables, &mut missing),
+            password: sub(password, &spec.variables, &mut missing),
+            domain: domain
+                .as_ref()
+                .map(|value| sub(value, &spec.variables, &mut missing)),
+            workstation: workstation
+                .as_ref()
+                .map(|value| sub(value, &spec.variables, &mut missing)),
         },
     };
 
@@ -910,7 +957,11 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
                 })
                 .collect(),
         },
-        BodySpec::Binary { data, file_name, content_type } => BodySpec::Binary {
+        BodySpec::Binary {
+            data,
+            file_name,
+            content_type,
+        } => BodySpec::Binary {
             data: data.clone(),
             file_name: file_name.clone(),
             content_type: content_type.clone(),
@@ -1025,9 +1076,8 @@ fn graphql_payload(query: &str, variables: &str) -> Result<String, AppError> {
     let variables_value: serde_json::Value = if variables.trim().is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::from_str(variables.trim()).map_err(|_| {
-            AppError::InvalidInput("GraphQL variables 不是合法 JSON".into())
-        })?
+        serde_json::from_str(variables.trim())
+            .map_err(|_| AppError::InvalidInput("GraphQL variables 不是合法 JSON".into()))?
     };
     Ok(serde_json::json!({ "query": query, "variables": variables_value }).to_string())
 }
@@ -1037,7 +1087,8 @@ fn apply_auth(auth: &AuthSpec, headers: &mut HeaderMap) -> Result<(), AppError> 
         AuthSpec::OAuth2 { .. }
         | AuthSpec::AwsSigV4 { .. }
         | AuthSpec::Mtls { .. }
-        | AuthSpec::Digest { .. } => {}
+        | AuthSpec::Digest { .. }
+        | AuthSpec::Ntlm { .. } => {}
 
         AuthSpec::None => {}
         AuthSpec::Bearer { token } => {
@@ -1083,9 +1134,9 @@ fn fallback_body(body: &BodySpec) -> Option<Vec<u8>> {
         BodySpec::Json { content } | BodySpec::Raw { content, .. } => {
             Some(content.as_bytes().to_vec())
         }
-        BodySpec::GraphQL { query, variables } => {
-            graphql_payload(query, variables).ok().map(String::into_bytes)
-        }
+        BodySpec::GraphQL { query, variables } => graphql_payload(query, variables)
+            .ok()
+            .map(String::into_bytes),
         BodySpec::Binary { data, .. } => decode_base64(data).ok(),
     }
 }
@@ -1155,9 +1206,10 @@ fn build_client(
     if let Some(proxy) = &prepared.proxy_url {
         let proxy_url = reqwest::Url::parse(proxy)
             .map_err(|_| AppError::InvalidInput(format!("代理地址不合法：{proxy}")))?;
-        builder = builder.proxy(reqwest::Proxy::all(proxy_url).map_err(|error| {
-            AppError::InvalidInput(format!("代理配置失败：{error}"))
-        })?);
+        builder = builder.proxy(
+            reqwest::Proxy::all(proxy_url)
+                .map_err(|error| AppError::InvalidInput(format!("代理配置失败：{error}")))?,
+        );
     }
 
     // Loopback targets should never be routed through a system proxy.

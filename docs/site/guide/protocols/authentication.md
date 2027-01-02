@@ -41,7 +41,7 @@ password: {{password}}
 
 ## 边界
 
-- 当前不支持 NTLM、Hawk 和 OAuth 1.0。
+- 当前不支持 Hawk 和 OAuth 1.0；NTLM/NTLMv2 会在首个 401 响应后自动发送 Type 3 认证。
 - Digest 不支持 `auth-int`、`userhash=true` 或未知算法；服务端需要提供标准 Digest 挑战。
 - PKCS#12 证书要先转换为 PEM。
 - Windows 暂无原生钥匙串集成；多用户机器不要保存生产凭据。

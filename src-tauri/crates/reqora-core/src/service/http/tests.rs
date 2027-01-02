@@ -127,6 +127,53 @@ fn digest_challenge_server() -> (String, JoinHandle<()>) {
     (format!("http://{address}"), handle)
 }
 
+fn ntlm_challenge_server() -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let response = if attempt == 0 {
+                "HTTP/1.1 401 Unauthorized\r\n\
+                 WWW-Authenticate: NTLM TlRMTVNTUAACAAAAAgIAAAAAAAAAAAAAAAAAAACAAAAACgAAAA==\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                let authorization = request
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("authorization: ")
+                            .or_else(|| line.strip_prefix("Authorization: "))
+                    })
+                    .unwrap_or("");
+                assert!(authorization.starts_with("NTLM TlRMTVNTUA"));
+                let token =
+                    crate::service::ntlm::challenge_token_from_headers(
+                        &[authorization.to_string()],
+                    )
+                    .unwrap();
+                let challenge = crate::service::ntlm::parse_challenge(
+                    "TlRMTVNTUAACAAAAAgIAAAAAAAAAAAAAAAAAAACAAAAACgAAAA==",
+                )
+                .unwrap();
+                assert_eq!(challenge.server_challenge, [0, 0, 0, 0, 0, 0x80, 0, 0]);
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(token.trim())
+                    .expect("authenticated Type 3 message");
+                assert_eq!(&decoded[..8], b"NTLMSSP\0");
+                assert_eq!(u32::from_le_bytes(decoded[8..12].try_into().unwrap()), 3);
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{address}"), handle)
+}
+
 #[tokio::test]
 async fn digest_auth_retries_after_401_and_sends_computed_header() {
     let (base, server) = digest_challenge_server();
@@ -166,6 +213,25 @@ async fn executes_request_and_parses_response() {
     assert_eq!(response.body_kind, "json");
     assert!(response.headers.iter().any(|h| h.name == "content-type"));
     assert_eq!(response.request_id, "rid-1");
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn ntlm_auth_retries_after_challenge_and_sends_type3() {
+    let (base, server) = ntlm_challenge_server();
+    let mut request = spec(format!("{base}/protected"));
+    request.auth = AuthSpec::Ntlm {
+        username: "User".into(),
+        password: "Password".into(),
+        domain: Some("Domain".into()),
+        workstation: Some("Workstation".into()),
+    };
+
+    let response = service().execute(request, "ntlm-1").await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "ok");
+    assert!(response.raw_request.contains("authorization: NTLM "));
+    assert!(!response.raw_request.contains("Password"));
     server.join().unwrap();
 }
 
@@ -298,7 +364,11 @@ fn echo_server() -> (String, JoinHandle<()>) {
                 .lines()
                 .find(|line| line.to_ascii_lowercase().starts_with("content-type:"))
                 .map(|line| {
-                    line.split_once(':').unwrap_or(("", "")).1.trim().to_string()
+                    line.split_once(':')
+                        .unwrap_or(("", ""))
+                        .1
+                        .trim()
+                        .to_string()
                 })
                 .unwrap_or_default();
             let body_b64 = base64::engine::general_purpose::STANDARD.encode(&body);
@@ -471,7 +541,10 @@ async fn open_stream_exposes_headers_before_the_body_ends() {
     request.timeout_secs = Some(1);
     let opened = service().open_stream(request).await.unwrap();
 
-    assert!(opened.meta.is_event_stream(), "content type must be detected");
+    assert!(
+        opened.meta.is_event_stream(),
+        "content type must be detected"
+    );
     assert_eq!(opened.meta.status, 200);
     assert_eq!(opened.meta.content_type, "text/event-stream; charset=utf-8");
 
@@ -599,14 +672,21 @@ async fn cookie_jar_captures_and_replays_across_requests() {
         second_response
             .raw_request
             .lines()
-            .any(|line| line.to_ascii_lowercase().starts_with("cookie:") && line.contains("sid=xyz789")),
+            .any(|line| line.to_ascii_lowercase().starts_with("cookie:")
+                && line.contains("sid=xyz789")),
         "raw request snapshot must include the jar-added Cookie header"
     );
     server.join().unwrap();
 
     let header = seen_cookie_header.lock().unwrap().clone();
-    assert!(header.to_ascii_lowercase().contains("cookie:"), "second request must carry Cookie: {header}");
-    assert!(header.contains("sid=xyz789"), "cookie value must match: {header}");
+    assert!(
+        header.to_ascii_lowercase().contains("cookie:"),
+        "second request must carry Cookie: {header}"
+    );
+    assert!(
+        header.contains("sid=xyz789"),
+        "cookie value must match: {header}"
+    );
 }
 
 #[tokio::test]
@@ -652,7 +732,10 @@ async fn redirect_cookies_are_replayed_within_the_same_chain() {
     let mut request = spec(format!("http://{address}/start"));
     request.follow_redirects = Some(true);
     request.use_cookies = Some(true);
-    let response = service().execute(request, "rid-redirect-cookie").await.unwrap();
+    let response = service()
+        .execute(request, "rid-redirect-cookie")
+        .await
+        .unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(response.url, format!("http://{address}/next"));
     server.join().unwrap();
@@ -660,5 +743,8 @@ async fn redirect_cookies_are_replayed_within_the_same_chain() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert!(seen[1].to_ascii_lowercase().contains("cookie:"));
-    assert!(seen[1].contains("sid=redirected"), "redirect lost Set-Cookie: {seen:?}");
+    assert!(
+        seen[1].contains("sid=redirected"),
+        "redirect lost Set-Cookie: {seen:?}"
+    );
 }
