@@ -42,6 +42,9 @@ dist-engine/
 *.key
 *.mobileprovision
 .smyw
+# Self-signed PKCS#12/mTLS unit test fixtures (not real signing material)
+!src-tauri/crates/reqora-core/src/service/testdata/*.pem
+!src-tauri/crates/reqora-core/src/service/testdata/*.p12
 dist-update
 .env.production
 dist-release
