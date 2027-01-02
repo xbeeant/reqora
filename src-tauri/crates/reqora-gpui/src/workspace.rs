@@ -2683,6 +2683,8 @@ fn request_settings(draft: &Value, settings: &Value) -> Value {
         }
         if let Some(proxy) = draft.get("proxyUrl").and_then(Value::as_str).map(str::trim).filter(|proxy| !proxy.is_empty()) {
             obj.insert("proxyUrl".into(), json!(proxy));
+        } else if draft.get("proxyUrl").and_then(Value::as_str).is_some_and(|v| v.trim().is_empty()) {
+            obj.remove("proxyUrl");
         }
         if let Some(value) = draft.get("useCookies").and_then(Value::as_bool) {
             obj.insert("manageCookies".into(), json!(value));
@@ -2735,6 +2737,11 @@ async fn send_http_draft_inner(
     let effective = collection_auth_for_draft(state, &draft);
     let effective = apply_global_headers_to_draft(state, &effective);
     let settings = request_settings(&effective, &base_settings);
+    if let Some(proxy) = settings.get("proxyUrl").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) {
+        if let Err(error) = reqora_core::service::http::parse_proxy_url(proxy) {
+            return json!({ "ok": false, "status": 0, "error": error.to_string() });
+        }
+    }
     let live_stream = allow_live_stream
         && crate::engine::should_use_stream(&effective)
         && STREAM_PROGRESS_TX.try_with(Clone::clone).ok().zip(STREAM_PROGRESS_GEN.try_with(|g| *g).ok()).is_some();
@@ -6627,6 +6634,11 @@ fn validate_settings_draft(state: &WorkspaceSnapshot) -> Result<(), String> {
                     .map_err(|_| "autoSyncMinutes 必须是非负整数".to_string())?;
             }
             _ => {}
+        }
+    }
+    if let Some(raw) = state.modal_fields.get("settingDraft.proxyUrl").map(String::as_str) {
+        if !raw.trim().is_empty() {
+            reqora_core::service::http::parse_proxy_url(raw).map_err(|e| e.to_string())?;
         }
     }
     for (mib_key, bytes_key, _) in LIMIT_MIB_DRAFT {
@@ -11187,6 +11199,20 @@ mod tests {
     use crate::state::SideView;
 
     fn base() -> WorkspaceSnapshot { WorkspaceSnapshot::default() }
+
+    #[test]
+    fn settings_proxy_draft_validates_socks_url_and_allows_clearing() {
+        let mut state = base();
+        state.snapshot = json!({ "settings": { "proxyUrl": "http://global.test:8080" } });
+        init_settings_draft(&mut state);
+        state.modal_fields.insert("settingDraft.proxyUrl".into(), "socks5h://127.0.0.1:1080".into());
+        assert!(commit_settings_draft(&mut state).is_ok());
+        assert_eq!(state.snapshot["settings"]["proxyUrl"], "socks5h://127.0.0.1:1080");
+        state.modal_fields.insert("settingDraft.proxyUrl".into(), "ftp://bad".into());
+        assert!(commit_settings_draft(&mut state).is_err());
+        let merged = request_settings(&json!({ "proxyUrl": "  " }), &state.snapshot["settings"]);
+        assert!(merged.get("proxyUrl").is_none());
+    }
 
     #[test]
     fn custom_http_method_modal_validates_and_applies_token() {

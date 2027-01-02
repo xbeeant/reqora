@@ -921,7 +921,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 .child(toggle_row(cx, "使用 Cookie 罐", "由 reqora-core CookieStore 管理，请求间共享", "useCookies", cookies))
                 .child(div().flex().items_center().gap(px(8.))
                     .child(div().w(px(112.)).child(label("代理 URL", 11., p.ink)))
-                    .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "draft.proxyUrl", "代理地址（留空不使用代理）", 30.))))
+                    .child(div().flex_1().min_w(px(0.)).child(input_box(cx, "draft.proxyUrl", "http:// 或 socks5:// / socks5h:// 代理地址（留空用全局）", 30.))))
                 .child(div().flex().items_center().gap(px(6.)).pt(px(6.))
                     .child(button(cx, "req-settings-global", "打开全局设置中心", || Intent::OpenModal("settings".into())))
                     .child(button(cx, "req-settings-ai", "AI 生成请求", || Intent::OpenModal("ai-generate".into()))))

@@ -406,9 +406,9 @@ export const zh = {
   "shell.field.verifyTlsHint": "仅在调试自签名证书的本地服务时关闭。",
   "shell.field.manageCookies": "自动管理 Cookie",
   "shell.field.manageCookiesHint": "响应的 Set-Cookie 存入共享 Jar，后续同域请求自动携带。",
-  "shell.field.proxy": "HTTP(S) 代理",
-  "shell.field.proxyHint": "所有 HTTP/HTTPS 请求走此代理；localhost / 127.0.0.1 目标始终直连。",
-  "shell.proxyPlaceholder": "http://127.0.0.1:7890（留空 = 系统默认）",
+  "shell.field.proxy": "HTTP(S) / SOCKS5 代理",
+  "shell.field.proxyHint": "支持 http://、https://、socks5://、socks5h://（远端解析域名）；localhost / 127.0.0.1 目标始终直连。",
+  "shell.proxyPlaceholder": "http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080（留空 = 系统默认）",
 
   /* SettingsCenter.tsx — 引擎与存储上限面板 */
   "shell.section.limitsDesc":
@@ -920,10 +920,10 @@ export const en: Record<string, string> = {
   "shell.field.manageCookies": "Manage Cookies",
   "shell.field.manageCookiesHint":
     "Set-Cookie from responses is stored in a shared jar and sent automatically on later same-domain requests.",
-  "shell.field.proxy": "HTTP(S) Proxy",
+  "shell.field.proxy": "HTTP(S) / SOCKS5 Proxy",
   "shell.field.proxyHint":
-    "All HTTP/HTTPS requests go through this proxy; localhost / 127.0.0.1 targets are always direct.",
-  "shell.proxyPlaceholder": "http://127.0.0.1:7890 (empty = system default)",
+    "Supports http://, https://, socks5:// and socks5h:// (proxy-side DNS); localhost / 127.0.0.1 targets always connect directly.",
+  "shell.proxyPlaceholder": "http://127.0.0.1:7890 or socks5h://127.0.0.1:1080 (empty = system default)",
 
   /* SettingsCenter.tsx — engine & storage limits panel */
   "shell.section.limitsDesc":

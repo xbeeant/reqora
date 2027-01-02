@@ -1198,6 +1198,9 @@ fn request_tab(cx: &Cx<'_>) -> Div {
         &t("shell.field.proxyHint"),
         setting_input(cx, "proxyUrl", &t("shell.proxyPlaceholder"), true),
     ));
+    rows = rows.child(divider(p));
+    rows = rows.child(div().px(px(14.)).py(px(8.))
+        .child(super::widgets::label("支持 http://、https://、socks5://（本地解析域名）与 socks5h://（代理解析域名）；socks5:// 本地 DNS 受限时请改用 socks5h://。示例：socks5h://127.0.0.1:1080", 10.5, palette(cx.mode).ink_faint)));
     section(p, t("shell.tab.request"), &t("shell.section.requestDesc"), rows)
 }
 

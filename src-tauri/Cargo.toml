@@ -50,6 +50,7 @@ reqwest = { version = "0.12", default-features = false, features = [
   "stream",
   "multipart",
   "cookies",
+  "socks",
   # HTTP/3 (QUIC) prior-knowledge / Alt-Svc support. reqwest 0.12 exposes
   # `http3_prior_knowledge()` as soon as this feature is on; h3/h3-quinn are
   # pulled in transitively and quinn 0.11 is already in the lockfile.

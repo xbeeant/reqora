@@ -261,7 +261,7 @@ struct Prepared {
     timeout: Duration,
     follow_redirects: bool,
     verify_tls: bool,
-    /// HTTP(S) proxy override from settings; None = system default.
+    /// HTTP(S) / SOCKS4 / SOCKS5 proxy override from settings; None = system default.
     proxy_url: Option<String>,
     missing: Vec<String>,
     /// Streaming responses must not be cut off by the buffered path's total
@@ -615,7 +615,7 @@ impl HttpService {
             None,
         )?;
         let mut started = Instant::now();
-        let mut response = request.send().await.map_err(classify)?;
+        let mut response = request.send().await.map_err(|e| classify_proxy(e, &prepared.proxy_url))?;
         let mut ttfb_ms = started.elapsed().as_millis() as u64;
 
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -671,7 +671,7 @@ impl HttpService {
                 )?;
                 raw_request = captured;
                 started = Instant::now();
-                response = request.send().await.map_err(classify)?;
+                response = request.send().await.map_err(|e| classify_proxy(e, &prepared.proxy_url))?;
                 ttfb_ms = started.elapsed().as_millis() as u64;
             }
         }
@@ -1221,11 +1221,10 @@ fn build_client(
     // Explicit proxy override (settings → RequestSpec.proxyUrl). Invalid proxy
     // URLs fail fast here instead of silently bypassing the proxy.
     if let Some(proxy) = &prepared.proxy_url {
-        let proxy_url = reqwest::Url::parse(proxy)
-            .map_err(|_| AppError::InvalidInput(format!("代理地址不合法：{proxy}")))?;
+        let proxy_url = parse_proxy_url(proxy)?;
         builder = builder.proxy(
             reqwest::Proxy::all(proxy_url)
-                .map_err(|error| AppError::InvalidInput(format!("代理配置失败：{error}")))?,
+                .map_err(|_| AppError::InvalidInput("代理配置失败：代理地址无法解析".into()))?,
         );
     }
 
@@ -1266,6 +1265,44 @@ fn build_client(
     builder
         .build()
         .map_err(|error| AppError::Internal(error.to_string()))
+}
+
+/// Validate proxy URL scheme and host before constructing reqwest's proxy.
+/// Supports http, https, socks4, socks4a, socks5 (local DNS) and socks5h (proxy-side DNS).
+pub fn parse_proxy_url(raw: &str) -> Result<Url, AppError> {
+    let trimmed = raw.trim();
+    let proxy_url = Url::parse(trimmed)
+        .map_err(|_| AppError::InvalidInput("代理地址不合法：需为完整 URL，例如 socks5://127.0.0.1:1080".into()))?;
+    match proxy_url.scheme() {
+        "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h" => {}
+        other => {
+            return Err(AppError::InvalidInput(format!(
+                "不支持的代理协议：{other}（支持 http、https、socks5、socks5h、socks4、socks4a）"
+            )));
+        }
+    }
+    if proxy_url.host_str().is_none_or(str::is_empty) {
+        return Err(AppError::InvalidInput("代理地址缺少主机名".into()));
+    }
+    Ok(proxy_url)
+}
+
+fn classify_proxy(error: reqwest::Error, proxy_url: &Option<String>) -> AppError {
+    let Some(proxy) = proxy_url.as_deref().filter(|p| p.starts_with("socks")) else {
+        return classify(error);
+    };
+    if error.is_timeout() {
+        return AppError::Network(format!("SOCKS 代理连接超时（{proxy}），请检查代理服务是否可达"));
+    }
+    if error.is_connect() {
+        let hint = if proxy.starts_with("socks5h://") {
+            "socks5h 由代理解析目标域名；请检查代理地址/端口、认证信息或目标是否允许通过代理访问"
+        } else {
+            "socks5 在本地解析目标域名；若本地 DNS 受限请改用 socks5h://，并检查代理端口与认证信息"
+        };
+        return AppError::Network(format!("SOCKS 代理连接失败（{proxy}）：{hint}"));
+    }
+    classify(error)
 }
 
 fn classify(error: reqwest::Error) -> AppError {

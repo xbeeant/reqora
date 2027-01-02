@@ -29,7 +29,7 @@
 | Cookie 管理器手动增删改 | 可视化查看、编辑、删除、清空 | **本轮补齐**：`CookieStore::upsert/remove`、GPUI Cookie 管理器、校验非法名称/路径/控制字符 | 本轮关闭 P1 | — |
 | Cookie 跨重启持久化 | 桌面客户端退出后仍保留 | **本轮补齐**：Cookie 罐序列化后经项目 Vault AES-GCM 加密写入 `workspace.db`；重启恢复、过期清理、手动/捕获/重定向共用同一 store | 本轮关闭 P1 | — |
 | HTTP(S) 代理 | 支持 HTTP/HTTPS 代理；SOCKS 视客户端版本 | `reqwest::Proxy::all` + 全局/请求覆盖；显式拒绝非法 URL | 已对齐 | — |
-| SOCKS 代理 | 免费版可配置 SOCKS5 | Cargo 未启用 reqwest socks；UI 只解释为 HTTP(S) 代理 | P2 | S |
+| SOCKS 代理 | 免费版可配置 SOCKS5 | **本轮补齐（P2 批次）**：workspace reqwest 启用 `socks` feature；`parse_proxy_url` 校验 http/https/socks4/socks4a/socks5/socks5h，非法协议或缺主机给出中文错误；SOCKS 连接失败/超时时按 socks5（本地 DNS）与 socks5h（远端 DNS）给出排查提示；GPUI 全局设置与请求设置页说明 socks5/socks5h 差异并在保存前校验；含本地 SOCKS5 握手隧道与不可达代理测试 | 本轮关闭 P2 | —
 | TLS 验签开关与自签证书调试 | 支持关闭验签 | `verify_tls` 贯穿请求规格、客户端和设置页 | 已对齐 | — |
 | 客户端证书 mTLS（PEM） | 支持证书/私钥/CA | `AuthSpec::Mtls`、请求编辑器、PEM 校验与 PEM 拼接测试 | 已对齐 | — |
 | PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | **本轮补齐（第三批）**：`pkcs12.rs` 纯 Rust 解析 PFX（PBES2 AES-256/3DES、SHA-1 PBE 3DES、legacy RC2/RC4、无加密 keyBag、SHA-1/256/384/512 MAC 校验、`localKeyId` 匹配证书并提取 CA）；解密为 PKCS#8 PEM 送入现有 mTLS/rustls 路径；GPUI 支持 .p12/.pfx 选文件、口令输入、一键校验与非泄密错误提示；5 组 OpenSSL fixture + 本地双向 TLS 握手测试 | 本轮关闭 P1 | — |
@@ -156,6 +156,7 @@
 - **NTLM/NTLMv2（P1，第三批）**：客户端协商与 401 挑战重试、GPUI 编辑、Postman/OpenAPI 映射，覆盖已知向量与本地 mock HTTP。
 - **PKCS#12 / PFX 客户端证书（P1，第三批）**：PFX 解密与 PEM 转换、mTLS 握手验证、GPUI 文件选择与口令错误提示。
 - **自定义 HTTP 方法（P2）**：RFC 9110 token 校验替代固定 7 方法白名单；GPUI 下拉含常见扩展方法与自定义输入弹窗，导入/快照归一化同步放开。
+- **SOCKS 代理（P2）**：reqwest 开启 socks，支持 socks5://（本地 DNS）与 socks5h://（代理侧 DNS）及 http/https/socks4，GPUI 设置页提示与保存校验、SOCKS 专用错误提示。
 
 ### 仍优先建议
 

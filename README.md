@@ -33,6 +33,7 @@
 ## ✨ 核心特性
 
 - **统一请求模型**：环境变量、集合鉴权、前置 / 后置脚本、断言、响应提取，一套语义贯穿所有协议。
+- **灵活代理**：支持 HTTP(S) 与 SOCKS5 / SOCKS5H（`socks5://` 本地解析域名、`socks5h://` 远端解析域名），请求级可覆盖全局代理。
 - **用例与场景**：为请求挂测试用例（正向 / 负向），用条件、循环、等待、变量提取编排多步链路，再打包成套件批量回归。
 - **可复现证据**：每次运行产出确定性、可 diff 的 `reqora.run.v1` 证据，可导出 JUnit XML 与 JSON 报告，接入 CI 门禁。
 - **同一发送链**：GPUI 桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与共享纯逻辑；模板解析等少数纯计算在 TS 与 Rust 各有一份镜像实现，由共享 golden vectors 双向约束（见 `test/dualImplementation.test.mjs` 与 `docs/ARCHITECTURE.md`），不得各自漂移。
