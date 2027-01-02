@@ -336,6 +336,11 @@ pub enum Intent {
     SetSearchQuery(String),
     SetMethod(String),
     ApplyCustomMethod(String),
+    OpenExternalUrl(String),
+    OAuthBackgroundResult {
+        op: String,
+        result: Result<Value, String>,
+    },
     SetUrl(String),
     SetDraftName(String),
     SetRowField(String, String, String, String),

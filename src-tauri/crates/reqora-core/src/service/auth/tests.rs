@@ -578,3 +578,141 @@ async fn mtls_p12_identity_completes_mutual_tls_handshake() {
     assert_eq!(response.text().await.unwrap(), "mtls");
     server_task.await.unwrap();
 }
+
+#[test]
+fn parses_oauth_callback_urls_queries_fragments_and_state() {
+    let cb = parse_callback_url("http://127.0.0.1:8080/callback?code=abc%2B123&state=st1", Some("st1")).unwrap();
+    assert_eq!(cb.code.as_deref(), Some("abc+123"));
+    assert_eq!(cb.state.as_deref(), Some("st1"));
+
+    let frag = parse_callback_url("https://app.example/callback#access_token=tok123&token_type=Bearer&expires_in=3600", None).unwrap();
+    assert_eq!(frag.access_token.as_deref(), Some("tok123"));
+    assert_eq!(frag.expires_in, Some(3600));
+
+    assert!(parse_callback_url("code=x&state=evil", Some("st1")).is_err());
+    let err = parse_callback_url("error=access_denied&error_description=user+cancelled", None).unwrap_err();
+    assert!(err.to_string().contains("access_denied"));
+    assert!(parse_callback_url("foo=bar", None).is_err());
+}
+
+async fn spawn_oauth_server(
+    device_statuses: Vec<(u16, String)>,
+) -> (String, tokio::task::JoinHandle<usize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut token_hits = 0usize;
+        for (status, body) in device_statuses {
+            let Ok(Ok((mut stream, _))) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                listener.accept(),
+            ).await else { break };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            if req.contains("device_code=") {
+                token_hits += 1;
+            }
+            let header = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(body.as_bytes()).await;
+        }
+        token_hits
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+fn device_test_cfg(base: &str) -> OAuth2Config {
+    OAuth2Config {
+        grant: "deviceCode".into(),
+        client_id: Some("tv-client".into()),
+        client_secret: Some("secret".into()),
+        token_url: Some(format!("{base}/token")),
+        device_authorization_endpoint: Some(format!("{base}/device")),
+        scope: Some("read".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn device_flow_authorization_and_polling_succeeds_after_pending_and_slow_down() {
+    let (base, server) = spawn_oauth_server(vec![
+        (200, r#"{"device_code":"dev-1","user_code":"ABCD-1234","verification_uri":"https://idp.example/activate","verification_uri_complete":"https://idp.example/activate?user_code=ABCD-1234","expires_in":120,"interval":1}"#.into()),
+        (400, r#"{"error":"authorization_pending"}"#.into()),
+        (400, r#"{"error":"slow_down"}"#.into()),
+        (200, r#"{"access_token":"at-xyz","refresh_token":"rt-xyz","token_type":"Bearer","expires_in":3600}"#.into()),
+    ]).await;
+    let cfg = device_test_cfg(&base);
+    let device = request_device_authorization(&cfg).await.unwrap();
+    assert_eq!(device.user_code, "ABCD-1234");
+    assert_eq!(device.verification_uri_complete.as_deref(), Some("https://idp.example/activate?user_code=ABCD-1234"));
+
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let intervals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let rec = intervals.clone();
+    let token = poll_device_token_with_sleep(&cfg, &device, &cancel, Some(10), move |secs| {
+        rec.lock().unwrap().push(secs);
+        async {}
+    }).await.unwrap();
+    assert_eq!(token.access_token, "at-xyz");
+    assert_eq!(token.refresh_token.as_deref(), Some("rt-xyz"));
+    assert_eq!(intervals.lock().unwrap().as_slice(), &[1, 1, 6]);
+    assert_eq!(server.await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn device_flow_handles_access_denied_and_expiry_and_cancel() {
+    let (base, server) = spawn_oauth_server(vec![
+        (200, r#"{"device_code":"d2","user_code":"WXYZ","verification_uri":"https://v.example","expires_in":60,"interval":1}"#.into()),
+        (400, r#"{"error":"access_denied"}"#.into()),
+    ]).await;
+    let cfg = device_test_cfg(&base);
+    let device = request_device_authorization(&cfg).await.unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let err = poll_device_token_with_sleep(&cfg, &device, &cancel, Some(5), |_| async {}).await.unwrap_err();
+    assert!(err.to_string().contains("access_denied") || err.to_string().contains("拒绝"));
+    server.await.unwrap();
+
+    // Expired token response stops immediately
+    let (base2, server2) = spawn_oauth_server(vec![
+        (400, r#"{"error":"expired_token"}"#.into()),
+    ]).await;
+    let cfg2 = device_test_cfg(&base2);
+    let dev2 = DeviceAuthorization {
+        device_code: "d".into(), user_code: "u".into(), verification_uri: "https://v".into(),
+        verification_uri_complete: None, expires_in: 60, interval: 1,
+    };
+    assert!(matches!(
+        poll_device_token_with_sleep(&cfg2, &dev2, &cancel, Some(5), |_| async {}).await,
+        Err(AppError::Timeout)
+    ));
+    server2.await.unwrap();
+
+    // Cancel flag before sleep
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(poll_device_token_with_sleep(&cfg2, &dev2, &cancel, Some(5), |_| async {}).await.is_err());
+}
+
+#[tokio::test]
+async fn loopback_callback_listener_receives_browser_redirect() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let redirect = format!("http://127.0.0.1:{port}/cb");
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let client = reqwest::Client::new();
+    let cancel_task = cancel.clone();
+    let redirect_task = redirect.clone();
+    let handle = tokio::spawn(async move {
+        listen_loopback_callback(&redirect_task, "expected-state", 10, &cancel_task).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let resp = client.get(format!("http://127.0.0.1:{port}/cb?code=cb-code&state=expected-state")).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let cb = handle.await.unwrap().unwrap();
+    assert_eq!(cb.code.as_deref(), Some("cb-code"));
+}

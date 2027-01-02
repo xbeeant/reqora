@@ -39,6 +39,7 @@
 - **同一发送链**：GPUI 桌面端、CLI、MCP 复用 `reqora-core` 请求引擎与共享纯逻辑；模板解析等少数纯计算在 TS 与 Rust 各有一份镜像实现，由共享 golden vectors 双向约束（见 `test/dualImplementation.test.mjs` 与 `docs/ARCHITECTURE.md`），不得各自漂移。
 - **AI 原生**：26 个 MCP 工具覆盖检索、编写、执行与诊断；读取默认可用，写入需显式 `--allow-write`。
 - **同步与协作**：Automerge CRDT 变更日志 + Git 双向同步通道，配合可选的自托管 Spring Boot 协作后端。
+- **OAuth 2.0**：支持授权码 + PKCE S256、客户端凭证、密码、隐式与设备流（RFC 8628 Device Code，含轮询退避/超时/拒绝处理），支持本地回环回调自动换 token 或粘贴回调 URL。
 - **隐私设计**：外发物统一脱敏；标记为「私密」的变量永不出本机；日志只记录元信息，不落 URL、请求体与 token。
 - **保险库**：凭据字段级 AES-256-GCM 加密，主密钥优先托管给 OS 钥匙串（macOS Keychain / Linux Secret Service）。
 

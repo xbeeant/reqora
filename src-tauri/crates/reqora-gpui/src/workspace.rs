@@ -24,6 +24,8 @@ tokio::task_local! {
 
 /// Maximum open centre tabs before the oldest editable tab is frozen.
 const MAX_OPEN_TABS: usize = 12;
+static OAUTH_DEVICE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OAUTH_CALLBACK_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Maximum captured log lines kept in memory for the console / error view.
 /// Web keeps 500 (`src/store/workspace/slices/core.ts`).
 const MAX_LOGS: usize = 500;
@@ -542,6 +544,11 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             Some((task, base, spawn_heavy))
         }).await;
         let Some((task, base, heavy)) = queued else { continue };
+        if let Some(oauth_op) = oauth_background_op(&task.intent) {
+            let shared_bg = shared.clone();
+            spawn_oauth_background(oauth_op, task.generation, shared_bg);
+            continue;
+        }
         if heavy && is_heavy(&task.intent) {
             // Long-running send/protocol/run work leaves the state worker: it
             // runs on the shared runtime against a private snapshot clone and
@@ -7266,6 +7273,167 @@ fn store_oauth2_token(state: &mut WorkspaceSnapshot, token: reqora_core::service
     state.modal_fields.insert("oauth.hint".into(), crate::i18n::t_for(lang, "request.editor.oauth.hint.authorized"));
 }
 
+
+
+fn build_oauth2_cfg_from_value(auth: &Value) -> reqora_core::service::auth::OAuth2Config {
+    let field = |key: &str| auth.get(key).and_then(Value::as_str).map(str::to_string);
+    reqora_core::service::auth::OAuth2Config {
+        grant: field("grant").unwrap_or_else(|| "authorizationCode".into()),
+        token_url: field("tokenUrl"),
+        auth_url: field("authUrl"),
+        device_authorization_endpoint: field("deviceAuthorizationEndpoint"),
+        client_id: field("clientId"),
+        client_secret: field("clientSecret"),
+        scope: field("scope"),
+        audience: field("audience"),
+        redirect_uri: field("redirectUri"),
+        username: field("username"),
+        password: field("password"),
+        code: field("code"),
+        code_verifier: field("codeVerifier"),
+        access_token: field("accessToken"),
+        refresh_token: field("refreshToken"),
+        token_type: field("tokenType"),
+        expires_at: auth.get("expiresAt").and_then(Value::as_i64),
+        token_prefix: field("tokenPrefix"),
+        client_auth: field("clientAuth"),
+    }
+}
+
+fn oauth2_token_value(token: &reqora_core::service::auth::OAuth2TokenState) -> Value {
+    json!({
+        "accessToken": token.access_token,
+        "refreshToken": token.refresh_token,
+        "tokenType": token.token_type,
+        "expiresAt": token.expires_at,
+    })
+}
+
+fn apply_oauth_token_json(state: &mut WorkspaceSnapshot, token: &Value) {
+    let Some(access) = token.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let access = access.to_string();
+    let token_type = token.get("tokenType").and_then(Value::as_str).unwrap_or("Bearer").to_string();
+    let refresh = token.get("refreshToken").cloned().unwrap_or(Value::Null);
+    let expires = token.get("expiresAt").cloned().unwrap_or(Value::Null);
+    modify_draft(state, |draft| {
+        if let Some(obj) = draft_auth_object(draft) {
+            obj.insert("accessToken".into(), json!(access));
+            obj.insert("tokenType".into(), json!(token_type));
+            if !refresh.is_null() { obj.insert("refreshToken".into(), refresh); }
+            if !expires.is_null() { obj.insert("expiresAt".into(), expires); }
+            obj.remove("code");
+        }
+    });
+    state.modal_fields.remove("oauth.error");
+    state.modal_fields.remove("oauth.deviceStatus");
+    state.modal_fields.insert("oauth.hint".into(), "已获取 OAuth2 令牌并写入当前请求鉴权（仅保存在本机）。".into());
+}
+
+enum OAuthBgOp {
+    DeviceFlow { generation: u64, auth: Value },
+    BrowserCallback { generation: u64, auth: Value },
+    DeviceCancel,
+    CallbackCancel,
+}
+
+fn oauth_background_op(intent: &Intent) -> Option<OAuthBgOp> {
+    let Intent::OAuth2Op(payload) = intent else { return None };
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or_default();
+    let auth = payload.get("auth").cloned().unwrap_or_default();
+    match op {
+        "device-start" => Some(OAuthBgOp::DeviceFlow { generation: 0, auth }),
+        "device-cancel" => Some(OAuthBgOp::DeviceCancel),
+        "callback-listen" => Some(OAuthBgOp::BrowserCallback { generation: 0, auth }),
+        "callback-cancel" => Some(OAuthBgOp::CallbackCancel),
+        _ => None,
+    }
+}
+
+fn spawn_oauth_background(op: OAuthBgOp, _generation: Generation, shared: Arc<(Mutex<Shared>, Condvar)>) {
+    match op {
+        OAuthBgOp::DeviceCancel => {
+            OAUTH_DEVICE_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (lock, condvar) = &*shared;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut next = (*state.snapshot).clone();
+            next.modal_fields.insert("oauth.deviceStatus".into(), "设备流授权已取消".into());
+            state.snapshot = Arc::new(next);
+            condvar.notify_all();
+            return;
+        }
+        OAuthBgOp::CallbackCancel => {
+            OAUTH_CALLBACK_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        OAuthBgOp::DeviceFlow { .. } | OAuthBgOp::BrowserCallback { .. } => {}
+    }
+    let sender = SenderHandle(shared.clone());
+    tokio::spawn(async move {
+        let (op_name, result) = match op {
+            OAuthBgOp::DeviceFlow { auth, .. } => {
+                OAUTH_DEVICE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                let cfg = build_oauth2_cfg_from_value(&auth);
+                match reqora_core::service::auth::request_device_authorization(&cfg).await {
+                    Ok(device) => {
+                        let summary = format!("{}|{}|{}", device.user_code, device.verification_uri, device.verification_uri_complete.clone().unwrap_or_default());
+                        // Surface user_code immediately via a WorkerDone-free lightweight intent
+                        let (lock, condvar) = &*shared;
+                        {
+                            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if !state.closed {
+                                let mut next = (*state.snapshot).clone();
+                                next.modal_fields.insert("oauth.deviceUserCode".into(), device.user_code.clone());
+                                next.modal_fields.insert("oauth.deviceVerifyUri".into(), device.verification_uri.clone());
+                                if let Some(full) = device.verification_uri_complete.clone().or(Some(format!("{}?user_code={}", device.verification_uri, device.user_code))) {
+                                    next.modal_fields.insert("oauth.deviceVerifyUrl".into(), full);
+                                }
+                                next.modal_fields.insert("oauth.deviceExpiresIn".into(), format!("{}", device.expires_in));
+                                next.modal_fields.insert("oauth.deviceStatus".into(), format!("等待浏览器授权中（每 {}s 轮询）…", device.interval));
+                                state.snapshot = Arc::new(next);
+                                let published = state.snapshot.clone();
+                                state.subscribers.retain(|tx| tx.send(published.clone()).is_ok());
+                            }
+                            let _ = summary;
+                        }
+                        condvar.notify_all();
+                        let cancel = OAUTH_DEVICE_CANCEL.load(std::sync::atomic::Ordering::SeqCst);
+                        let _ = cancel;
+                        let outcome = reqora_core::service::auth::poll_device_token(&cfg, &device, &OAUTH_DEVICE_CANCEL).await;
+                        ("device", outcome.map(|t| oauth2_token_value(&t)).map_err(|e| e.to_string()))
+                    }
+                    Err(error) => ("device", Err(error.to_string())),
+                }
+            }
+            OAuthBgOp::BrowserCallback { auth, .. } => {
+                OAUTH_CALLBACK_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                let cfg = build_oauth2_cfg_from_value(&auth);
+                let redirect = cfg.redirect_uri.clone().unwrap_or_default();
+                let state_id = auth.get("state").and_then(Value::as_str).unwrap_or("");
+                let res = reqora_core::service::auth::listen_loopback_callback(&redirect, state_id, 300, &OAUTH_CALLBACK_CANCEL).await;
+                match res {
+                    Ok(cb) => {
+                        if let Some(token) = cb.access_token {
+                            let expires = cb.expires_in.map(|s| now_ms() as i64 + s * 1000);
+                            ("callback", Ok(json!({ "accessToken": token, "tokenType": cb.token_type.unwrap_or_else(|| "Bearer".into()), "expiresAt": expires })))
+                        } else if let Some(code) = cb.code {
+                            let verifier = cfg.code_verifier.clone();
+                            ("callback", reqora_core::service::auth::exchange_code(&cfg, &code, verifier.as_deref()).await
+                                .map(|t| oauth2_token_value(&t)).map_err(|e| e.to_string()))
+                        } else {
+                            ("callback", Err("回调参数中没有 code 或 access_token".into()))
+                        }
+                    }
+                    Err(e) => ("callback", Err(e.to_string())),
+                }
+            }
+            _ => ("unknown", Err("未知 OAuth 后台任务".into())),
+        };
+        let _ = sender.send(Intent::OAuthBackgroundResult { op: op_name.to_string(), result });
+    });
+}
+
 async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     use reqora_core::service::auth::{OAuth2Config, authorize_url, exchange_code, oauth2_outcome, pkce_pair};
     if active_tab_frozen(state) {
@@ -7278,6 +7446,7 @@ async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         grant: field("grant").unwrap_or_else(|| "authorizationCode".into()),
         token_url: field("tokenUrl"),
         auth_url: field("authUrl"),
+        device_authorization_endpoint: field("deviceAuthorizationEndpoint"),
         client_id: field("clientId"),
         client_secret: field("clientSecret"),
         scope: field("scope"),
@@ -7317,13 +7486,36 @@ async fn apply_oauth2_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             }
         }
         "exchange" => {
-            let code = cfg.code.clone().unwrap_or_default();
-            if code.trim().is_empty() {
+            let raw_code = cfg.code.clone().unwrap_or_default();
+            if raw_code.trim().is_empty() {
                 state.modal_fields.insert("oauth.error".into(), crate::i18n::t_for(lang, "request.editor.oauth.error.authorize"));
                 return;
             }
+            let expected_state = draft_auth.get("state").and_then(Value::as_str);
+            let trimmed = raw_code.trim();
+            let looks_like_callback = trimmed.contains("code=") || trimmed.starts_with("http") || trimmed.starts_with('#') || trimmed.starts_with("error=");
+            let (code, parsed_token) = if looks_like_callback {
+                match reqora_core::service::auth::parse_callback_url(trimmed, expected_state.filter(|s| !s.is_empty())) {
+                    Ok(cb) => (cb.code.unwrap_or_default(), cb.access_token.map(|at| (at, cb.token_type, cb.expires_in))),
+                    Err(error) => {
+                        state.modal_fields.insert("oauth.error".into(), error.to_string());
+                        return;
+                    }
+                }
+            } else {
+                (trimmed.to_string(), None)
+            };
+            if let Some((at, tt, exp)) = parsed_token {
+                store_oauth2_token(state, reqora_core::service::auth::OAuth2TokenState {
+                    access_token: at,
+                    refresh_token: None,
+                    token_type: tt.unwrap_or_else(|| "Bearer".into()),
+                    expires_at: exp.map(|s| now_ms() as i64 + s * 1000),
+                });
+                return;
+            }
             let verifier = cfg.code_verifier.clone();
-            match exchange_code(&cfg, code.trim(), verifier.as_deref()).await {
+            match exchange_code(&cfg, &code, verifier.as_deref()).await {
                 Ok(token) => store_oauth2_token(state, token),
                 Err(error) => { state.modal_fields.insert("oauth.error".into(), error.to_string()); }
             }
@@ -9293,6 +9485,11 @@ async fn apply_inner(
                 }
             }
         }
+        Intent::OpenExternalUrl(url) => {
+            if let Err(err) = crate::engine::open_url(&url) {
+                state.error = Some(err);
+            }
+        }
         Intent::SetUrl(url) => {
             modify_draft(&mut state, |draft| { draft["url"] = json!(url); });
         }
@@ -10022,7 +10219,34 @@ async fn apply_inner(
                 state.selected_requests.retain(|x| x != &id);
             }
         }
-        Intent::OAuth2Op(payload) => { apply_oauth2_op(&mut state, &payload).await; }
+        Intent::OAuth2Op(payload) => {
+            let op = payload.get("op").and_then(Value::as_str).unwrap_or("").to_string();
+            if op == "device-start" {
+                OAUTH_DEVICE_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                state.modal_fields.remove("oauth.error");
+                state.modal_fields.remove("oauth.deviceUserCode");
+                state.modal_fields.remove("oauth.deviceVerifyUrl");
+                state.modal_fields.insert("oauth.deviceStatus".into(), "正在请求设备授权码…".into());
+            } else if op == "device-cancel" {
+                state.modal_fields.insert("oauth.deviceStatus".into(), "正在取消设备流授权…".into());
+            } else if op == "callback-listen" {
+                OAUTH_CALLBACK_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+                state.modal_fields.remove("oauth.error");
+                state.modal_fields.insert("oauth.hint".into(), "本地回调监听已启动（最长 5 分钟），请在浏览器中完成登录…".into());
+            } else if op != "device-cancel" && op != "callback-cancel" {
+                apply_oauth2_op(&mut state, &payload).await;
+            }
+        }
+        Intent::OAuthBackgroundResult { op, result } => {
+            match (op.as_str(), result) {
+                ("device", Ok(token)) | ("callback", Ok(token)) => apply_oauth_token_json(&mut state, &token),
+                (_, Err(error)) => {
+                    state.modal_fields.insert("oauth.error".into(), error);
+                    state.modal_fields.insert("oauth.deviceStatus".into(), "授权未完成".into());
+                }
+                _ => {}
+            }
+        }
         Intent::SettingsOp(payload) => { apply_settings_op(&mut state, &payload).await; }
         Intent::CloudOp(payload) => { apply_cloud_op(&mut state, &payload).await; }
         Intent::EditorOp(payload) => { apply_editor_op(&mut state, generation, &payload).await; }
@@ -11212,6 +11436,48 @@ mod tests {
         assert!(commit_settings_draft(&mut state).is_err());
         let merged = request_settings(&json!({ "proxyUrl": "  " }), &state.snapshot["settings"]);
         assert!(merged.get("proxyUrl").is_none());
+    }
+
+    #[test]
+    #[test]
+    fn oauth_device_flow_and_callback_states_update_draft_and_surface_errors() {
+        let mut state = base();
+        state.draft = json!({
+            "method": "GET", "protocol": "http",
+            "auth": {
+                "type": "oauth2", "grant": "deviceCode", "clientId": "cid",
+                "tokenUrl": "https://idp.test/token",
+                "deviceAuthorizationEndpoint": "https://idp.test/device"
+            }
+        });
+        state = smol::block_on(apply(1, state, Intent::OAuth2Op(json!({ "op": "device-start" }))));
+        assert_eq!(state.modal_fields.get("oauth.deviceStatus").map(String::as_str), Some("正在请求设备授权码…"));
+        state = smol::block_on(apply(2, state, Intent::OAuthBackgroundResult {
+            op: "device".into(),
+            result: Ok(json!({ "accessToken": "dev-at", "refreshToken": "dev-rt", "tokenType": "Bearer", "expiresAt": 9999999999999_i64 })),
+        }));
+        assert_eq!(state.draft["auth"]["accessToken"], "dev-at");
+        assert_eq!(state.draft["auth"]["refreshToken"], "dev-rt");
+        assert!(state.modal_fields.get("oauth.deviceStatus").is_none());
+
+        // Error result surfaces message without overwriting existing token.
+        state = smol::block_on(apply(3, state, Intent::OAuthBackgroundResult {
+            op: "device".into(),
+            result: Err("OAuth2 设备授权已被用户拒绝（access_denied）".into()),
+        }));
+        assert_eq!(state.draft["auth"]["accessToken"], "dev-at");
+        assert!(state.modal_fields.get("oauth.error").is_some_and(|v| v.contains("拒绝")));
+
+        // Exchange accepts pasted full callback URL and validates state.
+        state.draft["auth"]["grant"] = json!("authorizationCode");
+        state.draft["auth"]["state"] = json!("expected-st");
+        state.draft["auth"]["code"] = json!("http://127.0.0.1/cb?code=abc&state=wrong");
+        state = smol::block_on(apply(4, state, Intent::OAuth2Op(json!({ "op": "exchange" }))));
+        assert!(state.modal_fields.get("oauth.error").is_some_and(|v| v.contains("state")));
+
+        state.draft["auth"]["code"] = json!("https://app.example/cb#access_token=frag-tok&token_type=Bearer&state=expected-st");
+        state = smol::block_on(apply(5, state, Intent::OAuth2Op(json!({ "op": "exchange" }))));
+        assert_eq!(state.draft["auth"]["accessToken"], "frag-tok");
     }
 
     #[test]

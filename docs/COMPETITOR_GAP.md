@@ -38,7 +38,7 @@
 | NTLM | Postman 免费版支持 NTLM/NTLMv2 | **本轮补齐（第三批）**：`ntlm.rs` 实现 NEGOTIATE/CHALLENGE/AUTHENTICATE、NTLMv2 hash/blob 与 Type 3；HTTP 401 自动挑战重试；GPUI 编辑、Postman/OpenAPI 映射；RFC/已知向量与本地 mock HTTP 集成测试 | 本轮关闭 P1 | — |
 | Hawk / OAuth 1.0 | Postman 提供；使用面较窄 | 未实现 | P2 | M |
 | OAuth 2.0 | 授权码/PKCE、客户端凭证、密码、隐式；可管理 token | Reqora 四种 grant、PKCE S256、token 刷新/持久字段、GPUI 授权操作与 Rust token 请求均有测试 | 已对齐 | — |
-| OAuth 2.0 Device Flow / 浏览器回调增强 | Postman/Apifox 提供常见 IdP 流程 | 当前没有 device code flow；回调 UI 较基础 | P2 | M |
+| OAuth 2.0 Device Flow / 浏览器回调增强 | Postman/Apifox 提供常见 IdP 流程 | **本轮补齐（P2 批次）**：`auth.rs` 新增 `request_device_authorization` / `poll_device_token`（RFC 8628 `urn:ietf:params:oauth:grant-type:device_code`，处理 `authorization_pending`、`slow_down` 退避、`access_denied`、`expired_token`、超时与取消）及 `parse_callback_url`（完整 URL/query/fragment、state CSRF 校验、error 描述）与回环回调监听 `listen_loopback_callback`；GPUI OAuth2 面板新增「设备流」grant、设备验证码/验证链接展示、后台轮询与取消按钮，浏览器回调支持一键启动本地监听自动换 token，也支持粘贴完整回调 URL/fragment 换 token | 本轮关闭 P2 | —
 | AWS SigV4 | Header 签名、查询预签名、session token | `auth.rs` + TS 镜像 + CLI/GPUI 编辑器；RFC/已知向量和双向实现测试 | 已对齐 | — |
 
 ## 二、变量、脚本与测试
@@ -157,6 +157,7 @@
 - **PKCS#12 / PFX 客户端证书（P1，第三批）**：PFX 解密与 PEM 转换、mTLS 握手验证、GPUI 文件选择与口令错误提示。
 - **自定义 HTTP 方法（P2）**：RFC 9110 token 校验替代固定 7 方法白名单；GPUI 下拉含常见扩展方法与自定义输入弹窗，导入/快照归一化同步放开。
 - **SOCKS 代理（P2）**：reqwest 开启 socks，支持 socks5://（本地 DNS）与 socks5h://（代理侧 DNS）及 http/https/socks4，GPUI 设置页提示与保存校验、SOCKS 专用错误提示。
+- **OAuth 2.0 Device Flow / 浏览器回调增强（P2）**：RFC 8628 设备码轮询（pending / slow_down / access_denied / expired_token / 取消）、GPUI 验证码与验证链接展示、回环回调自动监听换 token、回调 URL state 校验与 fragment token 解析。
 
 ### 仍优先建议
 

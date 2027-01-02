@@ -31,6 +31,7 @@ pub struct OAuth2Config {
     pub grant: String,
     pub token_url: Option<String>,
     pub auth_url: Option<String>,
+    pub device_authorization_endpoint: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
     pub scope: Option<String>,
@@ -46,6 +47,27 @@ pub struct OAuth2Config {
     pub expires_at: Option<i64>,
     pub token_prefix: Option<String>,
     pub client_auth: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceAuthorization {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallbackParams {
+    pub code: Option<String>,
+    pub access_token: Option<String>,
+    pub token_type: Option<String>,
+    pub expires_in: Option<i64>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+    pub error_description: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -802,6 +824,11 @@ async fn fetch_token(cfg: &OAuth2Config, now_ms: i64) -> Result<OAuth2TokenState
                     "implicit 模式请先完成浏览器授权并填入 access_token".into(),
                 ));
             }
+            "devicecode" | "devicecodegrant" => {
+                return Err(AppError::InvalidInput(
+                    "deviceCode 模式请点击「设备流授权」完成设备码轮询".into(),
+                ));
+            }
             "" => {
                 return Err(AppError::InvalidInput("未配置 OAuth2 grant 类型".into()));
             }
@@ -915,6 +942,339 @@ pub async fn exchange_code(
     cfg.refresh_token = None;
     cfg.expires_at = None;
     fetch_token(&cfg, utc_now_parts().2).await
+}
+
+const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+fn client_credentials_for_form(cfg: &OAuth2Config) -> Vec<(String, String)> {
+    let basic = cfg.client_auth.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("basic"));
+    if basic {
+        Vec::new()
+    } else {
+        let mut out = Vec::new();
+        if let Some(id) = non_empty(cfg.client_id.as_deref()) {
+            out.push(("client_id".into(), id.to_string()));
+        }
+        if let Some(secret) = non_empty(cfg.client_secret.as_deref()) {
+            out.push(("client_secret".into(), secret.to_string()));
+        }
+        out
+    }
+}
+
+fn apply_client_auth(req: reqwest::RequestBuilder, cfg: &OAuth2Config) -> reqwest::RequestBuilder {
+    let basic = cfg.client_auth.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("basic"));
+    if basic {
+        let id = cfg.client_id.clone().unwrap_or_default();
+        let secret = cfg.client_secret.clone().unwrap_or_default();
+        req.header("Authorization", format!("Basic {}", STANDARD.encode(format!("{id}:{secret}").as_bytes())))
+    } else {
+        req
+    }
+}
+
+fn http_client_for_oauth() -> reqwest::Client {
+    reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
+pub async fn request_device_authorization(
+    cfg: &OAuth2Config,
+) -> Result<DeviceAuthorization, AppError> {
+    let endpoint = non_empty(cfg.device_authorization_endpoint.as_deref())
+        .ok_or_else(|| AppError::InvalidInput("缺少 deviceAuthorizationEndpoint（设备授权端点）".into()))?;
+    Url::parse(endpoint)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        .ok_or_else(|| AppError::InvalidInput("deviceAuthorizationEndpoint 不是合法的 http(s) URL".into()))?;
+    let client_id = non_empty(cfg.client_id.as_deref())
+        .ok_or_else(|| AppError::InvalidInput("设备流缺少 clientId".into()))?;
+
+    let mut form: Vec<(String, String)> = vec![("client_id".into(), client_id.to_string())];
+    if let Some(scope) = non_empty(cfg.scope.as_deref()) {
+        form.push(("scope".into(), scope.to_string()));
+    }
+    if let Some(audience) = non_empty(cfg.audience.as_deref()) {
+        form.push(("audience".into(), audience.to_string()));
+    }
+    for pair in client_credentials_for_form(cfg) {
+        if pair.0 != "client_id" {
+            form.push(pair);
+        }
+    }
+
+    let response = apply_client_auth(http_client_for_oauth().post(endpoint).form(&form), cfg)
+        .send()
+        .await
+        .map_err(|_| AppError::Network("OAuth2 设备授权端点请求失败（网络或超时）".into()))?;
+    let status = response.status();
+    let body = response.text().await.map_err(|_| AppError::Network("OAuth2 设备授权响应读取失败".into()))?;
+    let json: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| AppError::Network("OAuth2 设备授权响应不是合法 JSON".into()))?;
+    if !status.is_success() || json.get("error").is_some() {
+        let err = json.get("error").and_then(|v| v.as_str()).unwrap_or("HTTP 错误");
+        return Err(AppError::InvalidInput(format!("OAuth2 设备授权被拒绝：{err}")));
+    }
+    let device_code = json.get("device_code").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Network("设备授权响应缺少 device_code".into()))?.to_string();
+    let user_code = json.get("user_code").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Network("设备授权响应缺少 user_code".into()))?.to_string();
+    let verification_uri = json.get("verification_uri").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::Network("设备授权响应缺少 verification_uri".into()))?.to_string();
+    let verification_uri_complete = non_empty(json.get("verification_uri_complete").and_then(|v| v.as_str())).map(str::to_string);
+    let expires_in = json.get("expires_in").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(300).max(1);
+    let interval = json.get("interval").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(5).max(1);
+    Ok(DeviceAuthorization {
+        device_code,
+        user_code,
+        verification_uri,
+        verification_uri_complete,
+        expires_in,
+        interval,
+    })
+}
+
+/// Poll token endpoint for a device code grant. `max_attempts` caps polls (used by tests);
+/// `sleep` lets tests skip real timers. Handles authorization_pending, slow_down,
+/// access_denied, expired_token and network errors without leaking tokens.
+pub async fn poll_device_token_with_sleep<F, Fut>(
+    cfg: &OAuth2Config,
+    device: &DeviceAuthorization,
+    cancel: &std::sync::atomic::AtomicBool,
+    max_attempts: Option<usize>,
+    sleep: F,
+) -> Result<OAuth2TokenState, AppError>
+where
+    F: Fn(u64) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let token_url = non_empty(cfg.token_url.as_deref())
+        .ok_or_else(|| AppError::InvalidInput("缺少 tokenUrl，无法轮询设备令牌".into()))?;
+    Url::parse(token_url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        .ok_or_else(|| AppError::InvalidInput("tokenUrl 不是合法的 http(s) URL".into()))?;
+
+    let start = std::time::Instant::now();
+    let mut interval = device.interval.max(1);
+    let mut attempt = 0usize;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::InvalidInput("设备流授权已取消".into()));
+        }
+        if start.elapsed().as_secs() >= device.expires_in {
+            return Err(AppError::Timeout);
+        }
+        if max_attempts.is_some_and(|max| attempt >= max) {
+            return Err(AppError::Timeout);
+        }
+        attempt += 1;
+        sleep(interval).await;
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::InvalidInput("设备流授权已取消".into()));
+        }
+
+        let mut form: Vec<(String, String)> = vec![
+            ("grant_type".into(), DEVICE_GRANT_TYPE.to_string()),
+            ("device_code".into(), device.device_code.clone()),
+            ("client_id".into(), cfg.client_id.clone().unwrap_or_default()),
+        ];
+        for pair in client_credentials_for_form(cfg) {
+            if pair.0 != "client_id" {
+                form.push(pair);
+            }
+        }
+        let response = match apply_client_auth(http_client_for_oauth().post(token_url).form(&form), cfg)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let status = response.status();
+        let body = match response.text().await {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        let json: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(j) => j,
+            Err(_) => continue,
+        };
+        if status.is_success() && json.get("access_token").is_some() {
+            return parse_token_response(cfg, &json, utc_now_parts().2);
+        }
+        let err = json.get("error").and_then(|v| v.as_str()).unwrap_or("");
+        match err {
+            "authorization_pending" => continue,
+            "slow_down" => {
+                interval = interval.saturating_add(5).min(60);
+            }
+            "access_denied" => {
+                return Err(AppError::InvalidInput("OAuth2 设备授权已被用户拒绝（access_denied）".into()));
+            }
+            "expired_token" => {
+                return Err(AppError::Timeout);
+            }
+            other if !other.is_empty() => {
+                return Err(AppError::InvalidInput(format!("OAuth2 设备授权失败：{other}")));
+            }
+            _ => continue,
+        }
+    }
+}
+
+pub async fn poll_device_token(
+    cfg: &OAuth2Config,
+    device: &DeviceAuthorization,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<OAuth2TokenState, AppError> {
+    poll_device_token_with_sleep(cfg, device, cancel, None, |secs| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+    }).await
+}
+
+fn decode_component(raw: &str) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let raw_bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < raw_bytes.len() {
+        if raw_bytes[i] == b'+' {
+            bytes.push(b' ');
+            i += 1;
+        } else if raw_bytes[i] == b'%' && i + 2 < raw_bytes.len()
+            && let (Some(hi), Some(lo)) = ((raw_bytes[i + 1] as char).to_digit(16), (raw_bytes[i + 2] as char).to_digit(16))
+        {
+            bytes.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            bytes.push(raw_bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn parse_kv_pairs(text: &str) -> Vec<(String, String)> {
+    text.split('&').filter(|part| !part.is_empty()).map(|part| {
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        (decode_component(k), decode_component(v))
+    }).collect()
+}
+
+/// Parse OAuth callback from a full callback URL, raw query (`code=...`) or `#access_token=...` fragment.
+pub fn parse_callback_url(raw: &str, expected_state: Option<&str>) -> Result<CallbackParams, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("回调地址或参数为空".into()));
+    }
+    let pairs = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let url = Url::parse(trimmed).map_err(|_| AppError::InvalidInput("回调 URL 格式不合法".into()))?;
+        let mut q: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        if let Some(fragment) = url.fragment() {
+            q.extend(parse_kv_pairs(fragment));
+        }
+        q
+    } else if let Some(rest) = trimmed.strip_prefix('#') {
+        parse_kv_pairs(rest)
+    } else if let Some((_, query)) = trimmed.split_once('?') {
+        let clean = query.split('#').next().unwrap_or(query);
+        let mut q = parse_kv_pairs(clean);
+        if let Some((_, frag)) = query.split_once('#') {
+            q.extend(parse_kv_pairs(frag));
+        }
+        q
+    } else {
+        parse_kv_pairs(trimmed.trim_start_matches('?'))
+    };
+    let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    let state = get("state");
+    if let Some(expected) = non_empty(expected_state) {
+        if state.as_deref() != Some(expected) {
+            return Err(AppError::InvalidInput("回调 state 与发起授权时不一致，已拒绝以防 CSRF".into()));
+        }
+    }
+    if let Some(err) = get("error") {
+        return Err(AppError::InvalidInput(format!(
+            "OAuth2 授权失败：{err}{}",
+            get("error_description").map(|d| format!("（{d}）")).unwrap_or_default()
+        )));
+    }
+    let code = get("code");
+    let access_token = get("access_token");
+    if code.is_none() && access_token.is_none() {
+        return Err(AppError::InvalidInput("回调参数中没有 code 或 access_token".into()));
+    }
+    Ok(CallbackParams {
+        code,
+        access_token,
+        token_type: get("token_type"),
+        expires_in: get("expires_in").and_then(|v| v.parse().ok()),
+        state,
+        error: None,
+        error_description: None,
+    })
+}
+
+/// Bind a loopback callback listener (`http://127.0.0.1:<port>/<path>`) and
+/// wait for one valid browser redirect, returning params after exchanging nothing.
+pub async fn listen_loopback_callback(
+    redirect_uri: &str,
+    expected_state: &str,
+    timeout_secs: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<CallbackParams, AppError> {
+    let uri = Url::parse(redirect_uri).map_err(|_| AppError::InvalidInput("redirectUri 不是合法 URL".into()))?;
+    if uri.scheme() != "http" || !matches!(uri.host_str(), Some("127.0.0.1") | Some("localhost") | Some("::1")) {
+        return Err(AppError::InvalidInput("本地自动回调要求 redirectUri 为 http://127.0.0.1（或 localhost）地址".into()));
+    }
+    let port = uri.port().unwrap_or(80);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await
+        .map_err(|e| AppError::InvalidInput(format!("无法监听本地回调端口 {port}：{e}")))?;
+    serve_loopback_callback(listener, uri.path(), expected_state, timeout_secs, cancel).await
+}
+
+pub async fn serve_loopback_callback(
+    listener: tokio::net::TcpListener,
+    expected_path: &str,
+    expected_state: &str,
+    timeout_secs: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<CallbackParams, AppError> {
+    let path = expected_path.to_string();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs.clamp(5, 600));
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(AppError::InvalidInput("OAuth2 浏览器回调已取消".into()));
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(AppError::Timeout);
+        }
+        let accepted = tokio::time::timeout(remaining, listener.accept()).await;
+        let Ok(Ok((mut stream, _))) = accepted else {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) { continue; }
+            return Err(AppError::Timeout);
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = vec![0u8; 8192];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf)).await
+            .ok().and_then(Result::ok).unwrap_or(0);
+        let req_line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+        let target = req_line.split_whitespace().nth(1).unwrap_or("/");
+        let (req_path, query) = target.split_once('?').unwrap_or((target, ""));
+        if req_path != path {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found").await;
+            continue;
+        }
+        let raw_query = format!("{query}{}", query.is_empty().then_some("").unwrap_or(""));
+        let parsed = parse_callback_url(&raw_query, Some(expected_state));
+        let (status, html) = match &parsed {
+            Ok(_) => ("200 OK", "<html><body><h2>Reqora 授权完成</h2><p>可关闭此窗口并返回应用。</p></body></html>"),
+            Err(_) => ("400 Bad Request", "<html><body><h2>授权回调校验失败</h2><p>请返回 Reqora 查看错误。</p></body></html>"),
+        };
+        let resp = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
+        let _ = stream.write_all(resp.as_bytes()).await;
+        return parsed;
+    }
 }
 
 // ---------------------------------------------------------------------------

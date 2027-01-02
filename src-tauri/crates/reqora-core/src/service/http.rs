@@ -76,6 +76,7 @@ fn oauth2_config(auth: &AuthSpec) -> crate::service::auth::OAuth2Config {
         grant: auth_str(auth, "grant").unwrap_or_default(),
         token_url: auth_str(auth, "tokenUrl"),
         auth_url: auth_str(auth, "authUrl"),
+        device_authorization_endpoint: auth_str(auth, "deviceAuthorizationEndpoint"),
         client_id: auth_str(auth, "clientId"),
         client_secret: auth_str(auth, "clientSecret"),
         scope: auth_str(auth, "scope"),

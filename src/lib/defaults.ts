@@ -218,7 +218,7 @@ export function normalizeRequest(
     id: typeof field.id === "string" && field.id !== "" ? field.id : base.id,
     name: typeof field.name === "string" ? field.name : base.name,
     url: typeof field.url === "string" ? field.url : "",
-    method: normalizeHttpMethod(field.method) ?? base.method,
+    method: (normalizeHttpMethod(field.method) ?? base.method) as RequestDraft["method"],
     httpVersion:
       typeof field.httpVersion === "string" && HTTP_VERSION_SET.has(field.httpVersion)
         ? (field.httpVersion as RequestDraft["httpVersion"])

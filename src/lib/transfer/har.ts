@@ -55,7 +55,7 @@ export function importHar(json: string): ImportResult {
       skipped += 1;
       continue;
     }
-    const method = normalizeHttpMethod(request.method) ?? "GET";
+    const method = (normalizeHttpMethod(request.method) ?? "GET") as RequestDraft["method"];
     const rawUrl = asString(request.url);
     if (rawUrl === "") {
       skipped += 1;

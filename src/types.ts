@@ -13,7 +13,7 @@ export type HttpMethod = (typeof HTTP_METHODS)[number];
 /** RFC 9110 token syntax shared with Rust `parse_method` (max 32 chars). */
 export const HTTP_METHOD_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,32}$/;
 
-export function normalizeHttpMethod(value: unknown): HttpMethod | null {
+export function normalizeHttpMethod(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const canonical = value.trim().toUpperCase();
   return HTTP_METHOD_TOKEN_RE.test(canonical) ? canonical : null;
@@ -87,13 +87,14 @@ export type BodySpec =
   | BinaryBody
   | GraphQLBody;
 
-export type OAuth2Grant = "authorizationCode" | "clientCredentials" | "password" | "implicit";
+export type OAuth2Grant = "authorizationCode" | "clientCredentials" | "password" | "implicit" | "deviceCode";
 
 export interface OAuth2Auth {
   type: "oauth2";
   grant: OAuth2Grant;
   authUrl?: string;
   tokenUrl?: string;
+  deviceAuthorizationEndpoint?: string;
   clientId?: string;
   clientSecret?: string;
   scope?: string;
