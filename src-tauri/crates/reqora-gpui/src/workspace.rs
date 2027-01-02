@@ -26,6 +26,7 @@ tokio::task_local! {
 const MAX_OPEN_TABS: usize = 12;
 static OAUTH_DEVICE_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static OAUTH_CALLBACK_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GQL_SUB_CANCEL: std::sync::LazyLock<std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
 /// Maximum captured log lines kept in memory for the console / error view.
 /// Web keeps 500 (`src/store/workspace/slices/core.ts`).
 const MAX_LOGS: usize = 500;
@@ -544,6 +545,9 @@ async fn run_worker(shared: Arc<(Mutex<Shared>, Condvar)>) {
             Some((task, base, spawn_heavy))
         }).await;
         let Some((task, base, heavy)) = queued else { continue };
+        if handle_graphql_subscription_intent(&task.intent, &shared) {
+            continue;
+        }
         if let Some(oauth_op) = oauth_background_op(&task.intent) {
             let shared_bg = shared.clone();
             spawn_oauth_background(oauth_op, task.generation, shared_bg);
@@ -7362,6 +7366,123 @@ fn apply_oauth_token_json(state: &mut WorkspaceSnapshot, token: &Value) {
     state.modal_fields.remove("oauth.error");
     state.modal_fields.remove("oauth.deviceStatus");
     state.modal_fields.insert("oauth.hint".into(), "已获取 OAuth2 令牌并写入当前请求鉴权（仅保存在本机）。".into());
+}
+
+
+fn handle_graphql_subscription_intent(intent: &Intent, shared: &Arc<(Mutex<Shared>, Condvar)>) -> bool {
+    let Intent::ProtocolOp(payload) = intent else { return false };
+    let op = payload.get("op").and_then(Value::as_str).unwrap_or("");
+    if !matches!(op, "graphql-sub-start" | "graphql-sub-stop") {
+        return false;
+    }
+    if op == "graphql-sub-stop" {
+        if let Ok(guard) = GQL_SUB_CANCEL.lock()
+            && let Some(token) = guard.as_ref()
+        {
+            token.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let cur = {
+            let (lock, _) = &**shared;
+            let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.snapshot.modal_fields.get("graphql.sub").cloned()
+        };
+        if let Some(cur) = cur
+            && let Ok(mut val) = serde_json::from_str::<Value>(&cur)
+            && !matches!(val.get("status").and_then(Value::as_str), Some("stopped" | "error"))
+        {
+            val["status"] = json!("stopped");
+            let sender = SenderHandle(shared.clone());
+            let _ = sender.send(Intent::SetModalField("graphql.sub".into(), val.to_string()));
+        }
+        return true;
+    }
+    let (draft, vars, base_settings) = {
+        let (lock, _) = &**shared;
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        (state.snapshot.draft.clone(), env_variables(&state.snapshot), state.snapshot.snapshot.get("settings").cloned().unwrap_or_else(|| json!({})))
+    };
+    if let Ok(mut guard) = GQL_SUB_CANCEL.lock()
+        && let Some(prev) = guard.take()
+    {
+        prev.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(mut guard) = GQL_SUB_CANCEL.lock() {
+        *guard = Some(cancel.clone());
+    }
+    let sender = SenderHandle(shared.clone());
+    let transport = payload.get("transport").and_then(Value::as_str).unwrap_or("ws").to_string();
+    let shared_err = shared.clone();
+    tokio::spawn(async move {
+        if let Err(err) = run_graphql_subscription_session(draft, vars, base_settings, transport, cancel, sender).await {
+            let sender2 = SenderHandle(shared_err.clone());
+            let cur = {
+                let (lock, _) = &*shared_err;
+                let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                st.snapshot.modal_fields.get("graphql.sub").cloned()
+            };
+            let mut val = cur.and_then(|c| serde_json::from_str::<Value>(&c).ok()).unwrap_or_else(|| json!({}));
+            val["status"] = json!("error");
+            val["error"] = json!(err);
+            let _ = sender2.send(Intent::SetModalField("graphql.sub".into(), val.to_string()));
+        }
+    });
+    true
+}
+
+async fn run_graphql_subscription_session(
+    draft: Value,
+    vars: std::collections::BTreeMap<String, String>,
+    settings: Value,
+    transport: String,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sender: SenderHandle,
+) -> Result<(), String> {
+    use crate::graphql_subscription as gs;
+    let (raw_url, query, variables) = gs::subscription_inputs(&draft, &vars)?;
+    let transport_kind = if transport == "sse" { gs::Transport::Sse } else { gs::Transport::Ws };
+    let sub_url = match transport_kind {
+        gs::Transport::Ws => gs::http_to_ws_url(&raw_url),
+        gs::Transport::Sse => gs::ws_to_http_url(&raw_url),
+    };
+    let verify_tls = draft.get("verifyTls").and_then(Value::as_bool)
+        .or_else(|| settings.get("verifyTls").and_then(Value::as_bool)).unwrap_or(true);
+    let initial = serde_json::json!({
+        "transport": transport_kind.as_str(),
+        "status": "connecting",
+        "url": sub_url,
+        "messageCount": 0,
+        "merged": Value::Null,
+        "timeline": [],
+        "error": Value::Null,
+    });
+    let _ = sender.send(Intent::SetModalField("graphql.sub".into(), initial.to_string()));
+
+    let last_progress = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now() - std::time::Duration::from_millis(500)));
+    let sender_cb = sender.clone();
+    let progress_url = sub_url.clone();
+    let on_progress: std::sync::Arc<gs::ProgressFn> = std::sync::Arc::new(move |mut snap: Value| {
+        if let Ok(mut last) = last_progress.lock() {
+            let now = std::time::Instant::now();
+            let finished = matches!(snap.get("status").and_then(Value::as_str), Some("stopped" | "error"));
+            if !finished && now.duration_since(*last).as_millis() < 120 {
+                return;
+            }
+            *last = now;
+        }
+        snap["url"] = json!(progress_url);
+        let _ = sender_cb.send(Intent::SetModalField("graphql.sub".into(), snap.to_string()));
+    });
+
+    if transport_kind == gs::Transport::Sse {
+        gs::run_sse_subscription(sub_url, query, variables, verify_tls, cancel, on_progress).await
+    } else {
+        let mut headers = gs::headers_array_to_pairs(draft.get("headers").unwrap_or(&Value::Null));
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Sec-WebSocket-Protocol")) {
+            headers.push(("Sec-WebSocket-Protocol".into(), gs::WS_SUBPROTOCOL.into()));
+        }
+        gs::run_ws_subscription(sub_url, headers, query, variables, cancel, on_progress).await
+    }
 }
 
 enum OAuthBgOp {

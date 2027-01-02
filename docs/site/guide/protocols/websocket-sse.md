@@ -38,3 +38,11 @@ Server-Sent Events 是 HTTP 上的单向事件流。发起 HTTP 请求后，响�
 ### 边界
 
 SSE 复用 HTTP 鉴权、代理、超时和大小限制。仓库提供 `examples/sse-server.mjs`，可用于本地验证。
+
+### GraphQL Subscription
+
+在 GraphQL 编辑器中编写以 `subscription` 开头的操作后，可使用底部「GraphQL Subscription」面板一键通过 WebSocket（`graphql-transport-ws` 子协议）或 SSE 发起订阅：
+
+- `WS` 通道自动将 `http(s)://` 地址转换为 `ws(s)://`，完成 `connection_init` / `connection_ack` 后发送 `subscribe`，遇到 `ping` 自动回 `pong`。
+- `SSE` 通道向 HTTP 端点发送 `{ query, variables }` 并以 `Accept: text/event-stream` 接收事件流。
+- 面板实时展示连接状态、累计消息数、深度合并后的最新 JSON 与最近时间线；点击「停止订阅」或收到服务端 `complete` 即结束。

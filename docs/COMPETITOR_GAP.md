@@ -81,7 +81,7 @@
 | --- | --- | --- | --- | --- |
 | HTTP/HTTPS | 核心能力 | `reqora-core/src/service/http.rs`，桌面/CLI/MCP 共用 | 已对齐 | — |
 | GraphQL over HTTP | 查询、变量、schema 辅助 | GraphQL Body、variables 校验、内省/schema 工具与导入导出 | 已对齐 | — |
-| GraphQL Subscription | 通过 WebSocket/SSE 订阅 | 可手建 WS/SSE，但 GraphQL 订阅未做成端到端专用流程 | P2 | M |
+| GraphQL Subscription | 通过 WebSocket/SSE 订阅 | **本轮补齐（P2 批次）**：`graphql_subscription.rs` 实现 `graphql-transport-ws`（connection_init/ack、subscribe、complete、ping/pong、错误帧）与 SSE（`SseParser` 解帧、`complete` 事件停止）双通道；增量 `data` 深度合并与最近 50 条时间线快照；GPUI GraphQL 编辑器底部新增一键「WS 订阅 / SSE 订阅 / 停止订阅」面板，展示连接状态、消息数、合并 JSON 与倒序时间线，后台 tokio 运行支持取消与断开；含本地 mock WS 握手（含子协议校验）与 SSE HTTP 流端到端测试 | 本轮关闭 P2 | — |
 | SSE | 流式帧、事件解析、重连/停止 | `sse.rs`、GPUI SSE 时间线、取消与落盘测试 | 已对齐 | — |
 | WebSocket | 建连、收发、时间线、Header/鉴权 | `service/ws.rs`、GPUI 协议面板、会话与事件测试 | 已对齐 | — |
 | gRPC | Unary/流式、proto/反射、TLS | `service/grpc.rs` 编译/反射/调用/流、GPUI 面板和测试 | 已对齐 | — |
@@ -159,6 +159,7 @@
 - **SOCKS 代理（P2）**：reqwest 开启 socks，支持 socks5://（本地 DNS）与 socks5h://（代理侧 DNS）及 http/https/socks4，GPUI 设置页提示与保存校验、SOCKS 专用错误提示。
 - **OAuth 2.0 Device Flow / 浏览器回调增强（P2）**：RFC 8628 设备码轮询（pending / slow_down / access_denied / expired_token / 取消）、GPUI 验证码与验证链接展示、回环回调自动监听换 token、回调 URL state 校验与 fragment token 解析。
 - **代码生成语言广度（P2）**：从 10 个扩展至 22 个目标，TS 与 GPUI Rust 双端一致；密钥脱敏覆盖扩展鉴权占位与 `secret` 变量不展开。
+- **GraphQL Subscription（P2）**：一键从 GraphQL 草稿切换至 WS `graphql-transport-ws` 或 SSE 订阅，深度合并增量数据、维护时间线并支持手动停止与服务端 complete。
 
 ### 仍优先建议
 

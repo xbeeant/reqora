@@ -4,6 +4,7 @@ pub mod case_tools;
 pub mod codec_tools;
 pub mod diff;
 pub mod graphql_tools;
+pub mod graphql_subscription;
 pub mod jsonc;
 pub mod jwt_tools;
 pub mod mock_tools;

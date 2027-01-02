@@ -11,6 +11,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 reqora-core = { path = "../reqora-core" }
 reqwest = { workspace = true }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = { workspace = true }
 open = "5"
 tokio = { workspace = true }
 smol = "2"
@@ -27,8 +29,6 @@ tauri-winres = "0.3"
 
 [dev-dependencies]
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }
-tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
-futures-util = { workspace = true }
 
 [lints]
 workspace = true

@@ -47,7 +47,7 @@
 
 | 协议 | 说明 |
 | --- | --- |
-| HTTP / HTTPS | 主力协议，含自定义 HTTP 方法（PROPFIND/MKCOL/REPORT 等合法 token）、22 种代码生成目标、环境变量、鉴权、Cookie、重定向、分段计时与流式响应；GraphQL 请求走此通道 |
+| HTTP / HTTPS | 主力协议，含自定义 HTTP 方法（PROPFIND/MKCOL/REPORT 等合法 token）、22 种代码生成目标、环境变量、鉴权、Cookie、重定向、分段计时与流式响应；GraphQL 请求走此通道，GraphQL Subscription 可一键切到 WS (`graphql-transport-ws`) 或 SSE 订阅并实时合并数据 |
 | gRPC | gRPC 调用面板 |
 | WebSocket | 连接、收发消息时间线 |
 | SSE | 流式事件读取 |
