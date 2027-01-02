@@ -18,7 +18,7 @@ use crate::state::{DetailTab, EditorTab, Intent, ResponseTab, SideView};
 use crate::theme::{ThemeMode, palette};
 use crate::variable_tools::{
     CompletionKeyAction, CompletionTrigger, VariableSuggestion, apply_completion,
-    collect_variable_suggestions, completion_key_action, detect_trigger,
+    collect_scoped_variable_suggestions, completion_key_action, detect_trigger,
     filter_variable_suggestions, move_highlight,
 };
 use crate::workspace::WorkspaceSnapshot;
@@ -379,6 +379,9 @@ const MODAL_INPUT_KEYS: &[(&str, &str)] = &[
     ("collection.auth.id", ""), ("collection.auth.type", ""), ("collection.auth.token", ""),
     ("collection.auth.username", ""), ("collection.auth.password", ""),
     ("collection.auth.key", ""), ("collection.auth.value", ""),
+    ("folder.config.authType", ""), ("folder.config.token", ""), ("folder.config.username", ""),
+    ("folder.config.password", ""), ("folder.config.key", ""), ("folder.config.value", ""),
+    ("folder.config.preScript", ""), ("folder.config.postScript", ""),
     ("request.createCollectionId", ""), ("request.create.name", ""),
     ("request.ctx.id", ""), ("request.ctx.name", ""), ("request.ctx.collectionId", ""),
     ("request.move.collectionId", ""), ("request.rename.name", ""),
@@ -1648,6 +1651,7 @@ fn modal_input_prefix(modal: &str) -> Option<&'static str> {
         "collection-rename" => Some("modal:collection.rename."),
         "collection-folder-create" => Some("modal:collection.folder."),
         "folder-rename" => Some("modal:folder.rename."),
+        "folder-config" => Some("modal:folder.config."),
         "collection-auth" => Some("modal:collection.auth."),
         "request-create" => Some("modal:request.create."),
         "request-rename" => Some("modal:request.rename."),
@@ -1831,8 +1835,8 @@ impl AppView {
             return None;
         }
         let trigger = detect_trigger(&value, caret)?;
-        let environment = crate::workspace::env_variable_previews(snap);
-        let all = collect_variable_suggestions(&environment, &value);
+        let scopes = crate::workspace::request_variable_previews(snap);
+        let all = collect_scoped_variable_suggestions(&scopes, &value);
         let suggestions = filter_variable_suggestions(&all, &trigger.query, 12);
         if suggestions.is_empty() {
             return None;
@@ -3000,6 +3004,7 @@ mod visual_view_tests {
             "confirm-close-tab", "confirm-danger-clear-history", "confirm-danger-clear-cookies",
             "confirm-danger-purge-trash", "collection-create", "collection-rename", "confirm-delete-collection",
             "collection-actions", "collection-auth", "request-create", "request-actions", "case-create",
+            "folder-config",
             "case-edit", "confirm-delete-case", "scenario-create", "scenario-edit", "step-edit", "extract-add",
             "suite-create", "suite-edit", "confirm-delete-suite", "model-generate", "confirm-delete-model",
             "doc-create", "confirm-delete-doc", "revision-diff", "mock-rule", "ai-generate", "project-switcher",

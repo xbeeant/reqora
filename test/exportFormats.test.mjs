@@ -40,6 +40,18 @@ function fixture() {
         name: "用户服务",
         folders: ["用户/空文件夹"],
         auth: { type: "apiKey", key: "X-Api-Key", value: MARKER, location: "header" },
+        variables: [
+          row("cv1", "baseUrl", "https://api.example.com"),
+          row("cv2", "collectionOnly", "from-collection"),
+        ],
+        folderConfigs: {
+          "用户": {
+            variables: [row("fv1", "tenant", "acme")],
+            auth: { type: "basic", username: "folder-user", password: MARKER },
+            preScript: "vars.set('folder', true);",
+            postScript: "test('folder post', true);",
+          },
+        },
         items: [
           {
             id: "req1",
@@ -261,6 +273,10 @@ test("Postman 导出保留文件夹、变量、脚本注释与鉴权占位符", 
   assert.ok(folder.item.some((item) => item.name === "登录"));
   assert.ok(folder.item.some((item) => item.name === "详情"));
   assert.ok(folder.item.some((item) => item.name === "空文件夹"));
+  assert.ok(folder.variable.some((item) => item.key === "tenant" && item.value === "acme"));
+  assert.equal(folder.auth.type, "basic");
+  assert.ok(Array.isArray(folder.event) && folder.event.length === 2, "文件夹脚本也应导出");
+  assert.ok(doc.variable.some((item) => item.key === "collectionOnly"));
 });
 
 test("自由文本里的凭据形态也在最终出口被清洗", () => {

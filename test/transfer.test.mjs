@@ -179,8 +179,9 @@ test("importPostman 解析嵌套 folder、json body 与请求级 auth", () => {
   assert.equal(form.folder, "");
   assert.equal(form.body.type, "formUrlEncoded");
   assert.equal(form.body.items[1].enabled, false);
-  // 无请求级 auth 时回落到集合级 basic
-  assert.deepEqual(form.auth, { type: "basic", username: "u", password: "p" });
+  // 集合级 auth 进入集合作用域，未声明 auth 的请求保留 inherit 以便继承
+  assert.deepEqual(r.collections[0].auth, { type: "basic", username: "u", password: "p" });
+  assert.deepEqual(form.auth, { type: "inherit" });
 });
 
 test("importPostman 处理 multipart 文件部分并给出 warning", () => {
@@ -195,6 +196,46 @@ test("importPostman 处理 multipart 文件部分并给出 warning", () => {
 
 test("importPostman 拒绝非 JSON 输入", () => {
   assert.throws(() => importPostman("{oops"), /不是合法 JSON/);
+});
+
+test("importPostman 保留集合/文件夹 auth 与 event 脚本，并让请求继承文件夹配置", () => {
+  const r = importPostman(
+    JSON.stringify({
+      info: { name: "继承", schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+      auth: { type: "bearer", bearer: [{ key: "token", value: "collection-token" }] },
+      event: [
+        {
+          listen: "prerequest",
+          script: { type: "text/javascript", exec: ["// collection pre", "vars.set('a', 1);"] },
+        },
+        { listen: "test", script: { type: "text/javascript", exec: "// collection post" } },
+      ],
+      item: [
+        {
+          name: "管理",
+          auth: { type: "basic", basic: [{ key: "username", value: "admin" }, { key: "password", value: "p" }] },
+          event: [
+            { listen: "prerequest", script: { type: "text/javascript", exec: ["// folder pre"] } },
+          ],
+          item: [
+            { name: "子文件夹", item: [{ name: "接口", request: { method: "GET", url: "https://api.test/x" } }] },
+          ],
+        },
+      ],
+    }),
+  );
+  const collection = r.collections[0];
+  assert.deepEqual(collection.auth, { type: "bearer", token: "collection-token" });
+  assert.equal(collection.preScript, "// collection pre\nvars.set('a', 1);");
+  assert.equal(collection.postScript, "// collection post");
+  assert.deepEqual(collection.folderConfigs["管理"].auth, {
+    type: "basic",
+    username: "admin",
+    password: "p",
+  });
+  assert.equal(collection.folderConfigs["管理"].preScript, "// folder pre");
+  assert.equal(collection.items[0].folder, "管理/子文件夹");
+  assert.deepEqual(collection.items[0].auth, { type: "inherit" }, "无请求级 auth 的接口保留继承");
 });
 
 // ------------------------------------------------------------ importOpenApi ----
@@ -835,19 +876,22 @@ const POSTMAN_WITH_VARS = JSON.stringify({
   ],
 });
 
-test("importPostman 把集合/分组 variable 转成环境，并把 ::name 归一化为 {{name}}", () => {
+test("importPostman 把集合/分组 variable 映射到集合与文件夹作用域，并把 ::name 归一化为 {{name}}", () => {
   const r = importPostman(POSTMAN_WITH_VARS);
   assert.equal(r.collections.length, 1);
-  assert.equal(r.environments.length, 1);
-  assert.equal(r.environments[0].name, "Var API 变量");
+  assert.equal(r.environments.length, 0, "集合变量不再汇总成环境");
   assert.deepEqual(
-    r.environments[0].variables.map((v) => [v.key, v.value, v.enabled]),
+    r.collections[0].variables.map((v) => [v.key, v.value, v.enabled]),
     [
       ["baseUrl", "https://api.example.com", true],
       ["token", "t-secret", true],
       ["off", "disabled", false],
-      ["tenant", "acme", true],
     ],
+  );
+  assert.deepEqual(
+    r.collections[0].folderConfigs["分组"].variables.map((v) => [v.key, v.value, v.enabled]),
+    [["tenant", "acme", true]],
+    "分组变量进入 folderConfigs，而不是顶层集合变量",
   );
 
   const item = r.collections[0].items[0];
@@ -918,7 +962,7 @@ test("previewImport 只读解析 Postman 集合，给出集合/接口/环境/变
   assert.equal(p.format, "postman");
   assert.deepEqual(p.collectionNames, ["Var API"]);
   assert.equal(p.requestCount, 1);
-  assert.deepEqual(p.environmentNames, ["Var API 变量"]);
+  assert.deepEqual(p.environmentNames, [], "集合/分组变量不再生成环境");
   assert.deepEqual(p.variableNames, ["baseUrl", "token", "off", "tenant"]);
 });
 

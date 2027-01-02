@@ -149,11 +149,17 @@ export function previewImport(content: string): ImportPreview {
     modelNames: (result.dataModels ?? []).map((model) => model.name),
     variableNames: [
       ...new Set(
-        result.environments.flatMap((environment) =>
-          environment.variables
-            .filter((variable) => variable.key.trim() !== "")
-            .map((variable) => variable.key),
-        ),
+        [
+          ...result.environments.flatMap((environment) => environment.variables),
+          ...result.collections.flatMap((collection) => [
+            ...(collection.variables ?? []),
+            ...Object.values(collection.folderConfigs ?? {}).flatMap(
+              (config) => config.variables ?? [],
+            ),
+          ]),
+        ]
+          .filter((variable) => variable.key.trim() !== "")
+          .map((variable) => variable.key),
       ),
     ],
     warnings: result.warnings,

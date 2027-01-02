@@ -4,12 +4,16 @@
  * - item 树中的嵌套 folder 转成 “父/子” 形式的 folder 路径字符串；
  * - 支持 raw / urlencoded / formdata / graphql / file 请求体（file 只记文件名并给 warning）；
  * - 请求级 auth 优先，集合级 auth 作为兜底；
- * - 集合 / 分组级 `variable` 汇总成一份 Environment；变量写法归一化为 `{{name}}`。
+ * - 集合级 `variable` 映射到 `Collection.variables`，分组级 `variable` 映射到
+ *   `Collection.folderConfigs[path].variables`；分组级 auth / event 也写成
+ *   folderConfigs 覆盖项，请求的 `inherit` 在发送时按优先级解析；
+ * - 变量写法归一化为 `{{name}}`。
  */
 import type {
   AuthSpec,
   BodySpec,
-  Environment,
+  Collection,
+  FolderConfig,
   FormPart,
   HttpMethod,
   KeyValue,
@@ -39,7 +43,7 @@ import {
  * - item 树中的嵌套 folder 转成 “父/子” 形式的 folder 路径字符串；
  * - 支持 raw / urlencoded / formdata / graphql / file 请求体（file 只记文件名并给 warning）；
  * - 请求级 auth 优先，集合级 auth 作为兜底；
- * - 集合 / 分组级 `variable` 汇总成一份 Environment；变量写法归一化为 `{{name}}`
+ * - 集合 / 分组级 `variable` 分别映射到集合与文件夹作用域；变量写法归一化为 `{{name}}`
  *   （含 ::name、已声明默认值的 :name 路径变量与 {{$动态变量}} 映射）。
  *
  * @throws 内容不是合法 JSON 时抛出中文 Error。
@@ -63,32 +67,77 @@ export function importPostman(json: string): ImportResult {
   const name = asString(info?.name) || "导入的 Postman 集合";
   const rootAuth = parsePostmanAuth(asRecord(root.auth));
   const items: RequestDraft[] = [];
-  const variables: KeyValue[] = [];
-  // Postman 把 baseUrl 等环境变量放在集合 / 分组的 `variable` 里，这里统一收进
-  // 一份 Environment，否则导入后 {{baseUrl}} 会变成未定义变量。
-  collectPostmanVariables(root.variable, variables);
-  walkPostmanItems(asArray(root.item), "", rootAuth, items, warnings, variables);
+  const collectionVariables: KeyValue[] = [];
+  const folderConfigs: Record<string, FolderConfig> = {};
+  // Postman 集合的 `variable` 是集合作用域变量；分组的 `variable` 写到
+  // folderConfigs，发送时按 global < folder < collection < environment 解析。
+  collectPostmanVariables(root.variable, collectionVariables);
+  walkPostmanItems(
+    asArray(root.item),
+    "",
+    rootAuth !== null,
+    items,
+    warnings,
+    collectionVariables,
+    folderConfigs,
+  );
   if (items.length === 0) warnings.push("集合中没有找到可导入的请求");
 
-  const environments: Omit<Environment, "id">[] = [];
-  if (variables.length > 0) {
-    environments.push({ name: `${name} 变量`, variables });
-  } else if (items.some((item) => JSON.stringify(item).includes("{{"))) {
+  const collection: Omit<Collection, "id"> = { name, items };
+  if (rootAuth !== null) collection.auth = rootAuth;
+  if (collectionVariables.length > 0) collection.variables = collectionVariables;
+  if (Object.keys(folderConfigs).length > 0) collection.folderConfigs = folderConfigs;
+  const preScript = postmanScript(root.event, "prerequest");
+  const postScript = postmanScript(root.event, "test");
+  if (preScript) collection.preScript = preScript;
+  if (postScript) collection.postScript = postScript;
+
+  if (
+    collectionVariables.length === 0 &&
+    Object.keys(folderConfigs).length === 0 &&
+    items.some((item) => JSON.stringify(item).includes("{{"))
+  ) {
     warnings.push(
-      "集合中的 {{变量}} 没有对应的变量声明；导入后请在「环境」里补充取值，或单独导入 Postman 环境文件",
+      "集合中的 {{变量}} 没有对应的变量声明；导入后请在集合变量 / 全局变量里补充取值，或单独导入 Postman 环境文件",
     );
   }
   warnUnknownDynamicTokens(JSON.stringify(items), warnings);
-  return { collections: [{ name, items }], environments, warnings };
+  return { collections: [collection], environments: [], warnings };
+}
+
+/** Postman `event[].script.exec` 可能是字符串数组或单个字符串。 */
+function postmanScript(events: unknown, listen: string): string {
+  const parts: string[] = [];
+  for (const entry of asArray(events)) {
+    const rec = asRecord(entry);
+    if (!rec || asString(rec.listen) !== listen) continue;
+    const script = asRecord(rec.script);
+    const exec = script?.exec;
+    const text = Array.isArray(exec)
+      ? exec.map(asString).join("\n")
+      : typeof exec === "string"
+        ? exec
+        : "";
+    if (text.trim() !== "") parts.push(text);
+  }
+  return parts.join("\n\n");
+}
+
+/** Postman 的 `noauth` 表示显式关闭父级鉴权，其它类型走通用解析。 */
+function postmanOverrideAuth(auth: Record<string, unknown> | null): AuthSpec | undefined {
+  if (!auth) return undefined;
+  if (asString(auth.type) === "noauth") return { type: "none" };
+  return parsePostmanAuth(auth) ?? undefined;
 }
 
 function walkPostmanItems(
   items: unknown[],
   folderPath: string,
-  fallbackAuth: AuthSpec | null,
+  inheritedAuth: boolean,
   out: RequestDraft[],
   warnings: string[],
   variables: KeyValue[],
+  folderConfigs: Record<string, FolderConfig>,
 ): void {
   for (const entry of items) {
     const item = asRecord(entry);
@@ -100,13 +149,32 @@ function walkPostmanItems(
       // folder：继续下钻，拼接 folder 路径；分组也可声明变量
       const folderName = asString(item.name) || "未命名分组";
       const childPath = folderPath ? `${folderPath}/${folderName}` : folderName;
-      collectPostmanVariables(item.variable, variables);
-      const folderAuth = parsePostmanAuth(asRecord(item.auth)) ?? fallbackAuth;
-      walkPostmanItems(item.item, childPath, folderAuth, out, warnings, variables);
+      const folderVariables: KeyValue[] = [];
+      collectPostmanVariables(item.variable, folderVariables);
+      const folderAuth = postmanOverrideAuth(asRecord(item.auth));
+      const folderPre = postmanScript(item.event, "prerequest");
+      const folderPost = postmanScript(item.event, "test");
+      if (folderVariables.length > 0 || folderAuth || folderPre || folderPost) {
+        folderConfigs[childPath] = {
+          ...(folderVariables.length > 0 ? { variables: folderVariables } : {}),
+          ...(folderAuth ? { auth: folderAuth } : {}),
+          ...(folderPre ? { preScript: folderPre } : {}),
+          ...(folderPost ? { postScript: folderPost } : {}),
+        };
+      }
+      walkPostmanItems(
+        item.item,
+        childPath,
+        inheritedAuth || folderAuth !== undefined,
+        out,
+        warnings,
+        variables,
+        folderConfigs,
+      );
       continue;
     }
     if (item.request !== undefined) {
-      out.push(parsePostmanRequest(item, folderPath, fallbackAuth, warnings, variables));
+      out.push(parsePostmanRequest(item, folderPath, inheritedAuth, warnings, variables));
     }
   }
 }
@@ -131,7 +199,7 @@ function collectPostmanVariables(entries: unknown, out: KeyValue[]): void {
 function parsePostmanRequest(
   item: Record<string, unknown>,
   folderPath: string,
-  fallbackAuth: AuthSpec | null,
+  inheritedAuth: boolean,
   warnings: string[],
   variables: KeyValue[],
 ): RequestDraft {
@@ -153,8 +221,17 @@ function parsePostmanRequest(
     .map((h) => row(asString(h.key), asString(h.value), h.disabled !== true));
 
   const body = requestRec ? parsePostmanBody(requestRec, headers, warnings) : { type: "none" as const };
-  const auth = parsePostmanAuth(requestRec ? asRecord(requestRec.auth) : null, warnings) ?? fallbackAuth ?? { type: "none" as const };
+  const ownAuth = requestRec
+    ? parsePostmanAuth(asRecord(requestRec.auth), warnings)
+    : null;
+  // 请求未声明 auth 时保留 inherit，让集合 / 文件夹的 auth 修改继续生效；
+  // 整条继承链都没有 auth 时才写成显式 none。
+  const auth: AuthSpec =
+    ownAuth ??
+    (inheritedAuth ? { type: "inherit" } : { type: "none" });
   const description = requestRec ? postmanDescription(requestRec.description) : "";
+  const preScript = postmanScript(item.event, "prerequest");
+  const postScript = postmanScript(item.event, "test");
 
   const doc = baseDoc();
   doc.description = description;
@@ -175,6 +252,8 @@ function parsePostmanRequest(
       doc,
     }),
   );
+  if (preScript) draft.preScript = preScript;
+  if (postScript) draft.postScript = postScript;
   // 集合 / 分组变量里声明过的名字也算「已声明」（部分集合把 baseUrl 写成
   // “:baseUrl”），因此 declared = url.variable ∪ 已收集的变量（含当前值）。
   const declared = new Map(pathVars.map((entry) => [entry.key, entry.value]));

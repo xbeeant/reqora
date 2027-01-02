@@ -25,6 +25,7 @@ import type {
   DataModel,
   DocPage,
   Environment,
+  KeyValue,
   RequestDraft,
   ScriptSnippet,
   TestScenario,
@@ -124,6 +125,10 @@ export interface ArtifactRow {
 export interface WorkspaceMetaRow {
   seeded?: boolean;
   activeEnvironmentId?: string | null;
+  /** Global-scope variables (`WorkspaceSnapshot.globals`). */
+  globals?: KeyValue[];
+  /** Local / session-scope variables (`WorkspaceSnapshot.localVariables`). */
+  localVariables?: KeyValue[];
   /** 共享设置子集（不含本机凭据字段，由 stripForUpload 裁剪）。 */
   settings?: Partial<WorkspaceSettings>;
 }
@@ -227,13 +232,21 @@ const sortedByPosition = <T extends { position: number }>(rows: T[]): T[] =>
 // 共用同一组单实体转换，避免两套转换逻辑漂移。
 
 export function folderToRow(collection: Collection, position: number): FolderRow {
+  const data: RowData = {};
+  if ((collection.folders ?? []).length > 0) data.folders = collection.folders;
+  if ((collection.variables ?? []).length > 0) data.variables = collection.variables;
+  if (collection.folderConfigs && Object.keys(collection.folderConfigs).length > 0) {
+    data.folderConfigs = collection.folderConfigs;
+  }
+  if (collection.preScript) data.preScript = collection.preScript;
+  if (collection.postScript) data.postScript = collection.postScript;
   return {
     id: collection.id,
     name: collection.name,
     auth: collection.auth ?? null,
     position,
     updatedAt: rowOf((collection as { updatedAt?: number }).updatedAt),
-    data: (collection.folders ?? []).length > 0 ? { folders: collection.folders } : {},
+    data,
   };
 }
 
@@ -456,6 +469,10 @@ export function snapshotToRows(snapshot: WorkspaceSnapshot): WorkspaceRowsPayloa
     meta: {
       seeded: snapshot.seeded,
       activeEnvironmentId: snapshot.activeEnvironmentId,
+      ...((snapshot.globals ?? []).length > 0 ? { globals: snapshot.globals } : {}),
+      ...((snapshot.localVariables ?? []).length > 0
+        ? { localVariables: snapshot.localVariables }
+        : {}),
       settings: snapshot.settings,
     },
   };
@@ -508,17 +525,30 @@ export function rowsToSnapshot(
 
   const collections: Collection[] = sortedByPosition(rows.folders ?? [])
     .filter((row) => !row.deleted)
-    .map((row) => ({
-      id: row.id,
-      name: row.name,
-      auth: row.auth ?? undefined,
-      // 显式登记的空文件夹列表（缺失 / 非法时按无空文件夹处理）。
-      ...(Array.isArray((row.data as { folders?: unknown } | undefined)?.folders)
-        ? { folders: (row.data as { folders: string[] }).folders }
-        : {}),
-      items: itemsByFolder.get(row.id) ?? [],
-      updatedAt: row.updatedAt,
-    } as unknown as Collection));
+    .map((row) => {
+      const data = (row.data ?? {}) as {
+        folders?: unknown;
+        variables?: unknown;
+        folderConfigs?: unknown;
+        preScript?: unknown;
+        postScript?: unknown;
+      };
+      return {
+        id: row.id,
+        name: row.name,
+        auth: row.auth ?? undefined,
+        // 显式登记的空文件夹列表（缺失 / 非法时按无空文件夹处理）。
+        ...(Array.isArray(data.folders) ? { folders: data.folders as string[] } : {}),
+        ...(Array.isArray(data.variables) ? { variables: data.variables as KeyValue[] } : {}),
+        ...(data.folderConfigs && typeof data.folderConfigs === "object"
+          ? { folderConfigs: data.folderConfigs as Collection["folderConfigs"] }
+          : {}),
+        ...(typeof data.preScript === "string" ? { preScript: data.preScript } : {}),
+        ...(typeof data.postScript === "string" ? { postScript: data.postScript } : {}),
+        items: itemsByFolder.get(row.id) ?? [],
+        updatedAt: row.updatedAt,
+      } as unknown as Collection;
+    });
 
   const environments: Environment[] = sortedByPosition(rows.environments ?? [])
     .filter((row) => !row.deleted)
@@ -657,6 +687,10 @@ export function rowsToSnapshot(
     tombstones,
     ...(rows.meta?.activeEnvironmentId !== undefined
       ? { activeEnvironmentId: rows.meta.activeEnvironmentId }
+      : {}),
+    ...(rows.meta?.globals !== undefined ? { globals: rows.meta.globals } : {}),
+    ...(rows.meta?.localVariables !== undefined
+      ? { localVariables: rows.meta.localVariables }
       : {}),
     ...(rows.meta?.settings ? { settings: { ...baseSnapshot.settings, ...rows.meta.settings } } : {}),
     ...(rows.meta?.seeded !== undefined ? { seeded: rows.meta.seeded } : {}),

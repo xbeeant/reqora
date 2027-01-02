@@ -21,6 +21,8 @@ import { applyAuthHeaders, applyAuthQuery, signAwsSigV4, tokenNeedsRefresh } fro
 import { evaluateAssertions } from "../src/lib/scripts.ts";
 import { applyPathVariables, missingVariables, substitute, variablesFrom } from "../src/lib/template.ts";
 import { resolveRequestAuth } from "../src/lib/auth.ts";
+import { withCollectionScripts } from "../src/lib/collectionScripts.ts";
+import { resolveScopedVariables } from "../src/lib/variableScopes.ts";
 import { toWireSpec } from "../src/lib/wireSpec.ts";
 import { runCliScript } from "./cliScriptRuntime.mjs";
 import { getEngine } from "./engineClient.mjs";
@@ -453,8 +455,6 @@ export function createRequester(snapshot, options = {}) {
   const scriptTimeoutMs = Number(settings.scriptTimeoutMs) || 2000;
   const timeoutMs = Math.max(1, Number(settings.timeoutSecs) || 30) * 1000;
   const redirect = settings.followRedirects === false ? "manual" : "follow";
-  const globalPreScript = settings.globalPreScript ?? "";
-  const globalPostScript = settings.globalPostScript ?? "";
 
   /** Environment lookup by id or name; `undefined` = no environment. */
   function pickEnvironment(nameOrId) {
@@ -481,9 +481,16 @@ export function createRequester(snapshot, options = {}) {
     // Cases and scenario steps carry request copies with fresh ids: map them
     // back to the owning interface so `inherit` auth resolves like the app.
     let resolved = resolveRequestAuth(request, collections, ownerRequestId, cases);
+    const effectiveSettings = withCollectionScripts(
+      settings,
+      resolved,
+      collections,
+      ownerRequestId,
+      cases,
+    );
     const note = [];
     return (async () => {
-      const preCode = [globalPreScript, resolved.preScript]
+      const preCode = [effectiveSettings.globalPreScript ?? "", resolved.preScript]
         .filter((item) => typeof item === "string" && item.trim())
         .join("\n\n");
       const pre = await runCliScript({
@@ -500,7 +507,10 @@ export function createRequester(snapshot, options = {}) {
       if (!supportedBodies.has(resolved.body?.type ?? "none")) {
         note.push(`请求体类型 ${resolved.body?.type} 暂不支持，按 none 发送`);
       }
-      return { request: resolved, variables, pre, note };
+      const postScript = [resolved.postScript, effectiveSettings.globalPostScript ?? ""]
+        .filter((item) => typeof item === "string" && item.trim())
+        .join("\n\n");
+      return { request: resolved, variables, pre, note, postScript };
     })();
   }
 
@@ -508,10 +518,7 @@ export function createRequester(snapshot, options = {}) {
    * Post-script + result envelope, shared by the Rust engine and the fetch
    * fallback so assertions, MCP output and JUnit/JSON reports see one shape.
    */
-  async function finish(request, variables, pre, note, data, timeMs) {
-    const postCode = [request.postScript, globalPostScript]
-      .filter((item) => typeof item === "string" && item.trim())
-      .join("\n\n");
+  async function finish(request, variables, pre, note, data, timeMs, postCode = "") {
     const post = await runCliScript({
       code: postCode,
       request,
@@ -538,7 +545,7 @@ export function createRequester(snapshot, options = {}) {
    * sidecar. Returns a complete run result, or null when the caller should use
    * the legacy Node fetch path (binary missing / infrastructure failure).
    */
-  async function enginePerform(request, variables, pre, note, startedAt) {
+  async function enginePerform(request, variables, pre, note, startedAt, postScript) {
     if (!engine?.available) return null;
     let payload;
     try {
@@ -569,16 +576,29 @@ export function createRequester(snapshot, options = {}) {
     if (data.missingVariables.length) {
       note.push(`未定义变量：${data.missingVariables.map((key) => `{{${key}}}`).join("、")}`);
     }
-    return finish(request, variables, pre, note, data, data.timeMs || Date.now() - startedAt);
+    return finish(request, variables, pre, note, data, data.timeMs || Date.now() - startedAt, postScript);
   }
 
   async function send(request, variables, ownerRequestId) {
     const startedAt = Date.now();
+    // Merge global / folder / collection scopes beneath the runtime variable
+    // map (environment + iteration/data overrides) and local/session variables
+    // above it. The environment is already carried by `variables`; passing
+    // `null` here prevents the workspace's active env from leaking into an
+    // explicitly chosen `--env`.
+    variables = resolveScopedVariables({
+      snapshot,
+      request,
+      ownerRequestId,
+      environment: null,
+      data: variables,
+    }).variables;
     const prepared = await buildFetch(request, variables, ownerRequestId);
     request = prepared.request;
     variables = prepared.variables;
     const note = prepared.note;
     const pre = prepared.pre;
+    const postScript = prepared.postScript ?? "";
 
     if (pre.error) {
       return {
@@ -592,7 +612,7 @@ export function createRequester(snapshot, options = {}) {
       };
     }
 
-    const viaEngine = await enginePerform(request, variables, pre, note, startedAt);
+    const viaEngine = await enginePerform(request, variables, pre, note, startedAt, postScript);
     if (viaEngine) return viaEngine;
     // No sidecar (or infra failure): enter explicit diagnostic mode instead
     // of silently claiming parity with the desktop execution chain.
@@ -757,7 +777,7 @@ export function createRequester(snapshot, options = {}) {
       truncated: false,
     };
 
-    return finish(request, variables, pre, note, data, timeMs);
+    return finish(request, variables, pre, note, data, timeMs, postScript);
   }
 
   /**

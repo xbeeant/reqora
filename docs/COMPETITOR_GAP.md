@@ -15,7 +15,7 @@
 
 工作量：S（约 0.5–1 人日）、M（约 2–4 人日）、L（约 1 周以上）。
 
-本轮实际落地的两项是 **Digest 认证**（原 P1，现关闭）和 **Cookie 管理器手动增删改**（原 P1，保留跨重启持久化为后续项）。
+本轮实际落地的四项是：**P0 统一变量作用域**、**文件夹级 auth / 脚本配置**、**Cookie 加密跨重启持久化** 与 **CLI run-collection**。
 
 ## 一、请求与调试
 
@@ -27,7 +27,7 @@
 | 请求级超时、重定向、TLS、Cookie、代理、HTTP 版本 | 请求与全局均可覆盖 | GPUI 请求设置页覆盖；`http.rs` 直连执行并测 HTTP/1.1/2/3 参数 | 已对齐 | — |
 | Cookie 自动捕获与会话共享 | 域/路径/Secure/过期规则；跨请求共享 | `cookies.rs` 实现 RFC 6265 匹配，重定向链共享；19 个单测 | 已对齐 | — |
 | Cookie 管理器手动增删改 | 可视化查看、编辑、删除、清空 | **本轮补齐**：`CookieStore::upsert/remove`、GPUI Cookie 管理器、校验非法名称/路径/控制字符 | 本轮关闭 P1 | — |
-| Cookie 跨重启持久化 | 桌面客户端退出后仍保留 | 当前 CookieStore 为进程内存态；本轮只补手动管理，不落盘 | P1 | M |
+| Cookie 跨重启持久化 | 桌面客户端退出后仍保留 | **本轮补齐**：Cookie 罐序列化后经项目 Vault AES-GCM 加密写入 `workspace.db`；重启恢复、过期清理、手动/捕获/重定向共用同一 store | 本轮关闭 P1 | — |
 | HTTP(S) 代理 | 支持 HTTP/HTTPS 代理；SOCKS 视客户端版本 | `reqwest::Proxy::all` + 全局/请求覆盖；显式拒绝非法 URL | 已对齐 | — |
 | SOCKS 代理 | 免费版可配置 SOCKS5 | Cargo 未启用 reqwest socks；UI 只解释为 HTTP(S) 代理 | P2 | S |
 | TLS 验签开关与自签证书调试 | 支持关闭验签 | `verify_tls` 贯穿请求规格、客户端和设置页 | 已对齐 | — |
@@ -47,14 +47,14 @@
 | --- | --- | --- | --- | --- |
 | 环境变量 | 命名环境、当前环境切换、导入导出 | `Environment`、环境管理器、私有值、环境对比/合并与 CLI 变量表 | 已对齐 | — |
 | 动态变量 | 时间、随机数、UUID、姓名/地址/网络等 | `dynamic.ts` 与 Rust `dynamic.rs` 覆盖大量变量，并有双实现 golden 测试 | 已对齐 | — |
-| 全局变量 | Postman globals；Apifox 全局变量/目录 | 只有环境、路径、动态变量和脚本临时变量；没有独立 Global 作用域 | **P0** | L |
-| 集合/文件夹/本地作用域变量 | global < collection < folder < environment < local 的继承与覆盖 | 只有环境和单次运行变量；集合没有 `variables`，文件夹无作用域 | **P0** | L |
-| 变量自动补全 | 全作用域可见、来源提示 | 已有环境/路径/动态补全，但缺全局/集合/文件夹来源 | P1（随作用域补齐） | M |
+| 全局变量 | Postman globals；Apifox 全局变量/目录 | **本轮补齐**：快照 `globals`、存储行模型、CLI 请求链与 GPUI 变量来源全部支持 | 本轮关闭 P0 | — |
+| 集合/文件夹/本地作用域变量 | global < collection < folder < environment < local 的继承与覆盖 | **本轮补齐**：`variableScopes.ts` + GPUI `scoped_variables`，按 local > data > environment > collection > folder > global 解析；Postman 集合/分组变量导入导出贯通 | 本轮关闭 P0 | — |
+| 变量自动补全 | 全作用域可见、来源提示 | **本轮补齐**：TS/GPUI 补全覆盖全部作用域，显示来源并隐藏私密值 | 本轮关闭 P1 | — |
 | Pre-request 脚本 | JS 沙箱、请求改写、变量 API | `scripts.ts`、GPUI 脚本编辑器、CLI `node:vm` 超时沙箱 | 已对齐 | — |
 | Post-response 脚本与测试 | JS 测试、断言、变量提取 | `test/assert/assertVar/log` 类 API、脚本结果和错误隔离 | 已对齐 | — |
 | 断言模型 | 状态码、JSONPath、Header、耗时等 | 声明式断言与脚本测试并存；响应示例可生成断言 | 已对齐 | — |
-| 集合级脚本/鉴权 | 集合与文件夹均可配置 | 集合级 auth/pre/post script 与继承已实现；文件夹级未实现 | P1 | M |
-| 文件夹级脚本/鉴权覆盖 | Postman/Apifox 常用分组能力 | 文件夹目前主要是路径与空文件夹登记，没有独立配置实体 | P1 | L |
+| 集合级脚本/鉴权 | 集合与文件夹均可配置 | **本轮补齐**：集合与文件夹 `auth` / `preScript` / `postScript` 可配置；CLI 按根 → 子文件夹 → 请求合并 pre，反向合并 post | 本轮关闭 P1 | — |
+| 文件夹级脚本/鉴权覆盖 | Postman/Apifox 常用分组能力 | **本轮补齐**：GPUI 文件夹「配置」入口、`set-folder-config`、inherit 覆盖与父子链继承测试 | 本轮关闭 P1 | — |
 | 脚本第三方模块生态 | Postman sandbox 包库较丰富 | 自建白名单 API + Node VM；不兼容全部 Postman `pm.*` / npm 包 | P2 | L |
 | 用例、场景、套件 | 支持用例/流程回归 | `ApiCase`、`TestScenario`、`TestSuite` 与条件/循环/提取/历史均有实现 | 已对齐 | — |
 | 数据驱动运行（CSV/JSON） | Collection Runner 可加载数据文件迭代 | `scenario.ts`（CSV 解析/序列化）、`scenarioRunner.ts`（多轮 dataset 执行）、`collectionRunner.ts`；dataset 单测与 CLI 报告每行结果 | 已对齐 | — |
@@ -115,7 +115,7 @@
 | 能力项 | Postman / Apifox 免费版表现 | Reqora 现状 | 差距等级 | 工作量 |
 | --- | --- | --- | --- | --- |
 | 命令行运行器 | Newman / Apifox CLI | `bin/reqora.mjs` run-case/scenario/suite，证据、JUnit、JSON 报告 | 已对齐（本地工作区） | — |
-| 直接运行导入的 collection 文件 | `newman run collection.json` 无需先建工作区 | 当前 CLI 以 Reqora 工作区为主体，没有 Newman 式“导入文件并直接跑”的一次性入口 | P1 | M |
+| 直接运行导入的 collection 文件 | `newman run collection.json` 无需先建工作区 | **本轮补齐**：`reqora run-collection <file>` 解析 Postman/OpenAPI 后用真实传输运行，不写工作区，支持 folder、delay、stop-on-failure 与 JSON/JUnit 报告 | 本轮关闭 P1 | — |
 | CI 门禁与证据 | CLI 失败码、JUnit/JSON、报告 | `reqora.run.v1`、JUnit/JSON、evidence gate、CI 单测 | 已对齐 | — |
 | 负载/基准测试 | Postman Collection Runner 可迭代；专用压测多在商业/外部工具 | `bench.rs`、`loadtest.mjs`、并发延迟分位/吞吐与 GPUI 面板 | 已对齐 | — |
 | 本地持久化 | 桌面本地数据与导出 | 每项目 SQLite、快照恢复、64 MiB 可配置上限、行级 Git 同步 | 已对齐 | — |
@@ -146,15 +146,15 @@
 
 - **Digest 认证（P1）**：从“不支持”变为可自动处理 401 挑战的完整 HTTP Digest 客户端；覆盖 RFC 7616 常用算法、`qop=auth`、变量替换、GPUI 编辑、Postman/OpenAPI 迁移和 Node 降级诊断。
 - **Cookie 手动管理（P1）**：在自动 Cookie Jar 之上增加手动新增/覆盖/删除、域名/路径规范化、Host-only/Secure 标记及注入防护。
+- **统一变量作用域（P0）**：global/folder/collection/environment/data/local 在 TS 与 GPUI 中使用一致优先级；变量补全与导入导出、CLI 执行链同步覆盖。
+- **文件夹级 auth / pre-request / post-response 脚本（P1）**：`folderConfigs` 支持父子覆盖、inherit 回退、CLI 脚本链与 GPUI 配置弹窗。
+- **Cookie 跨重启持久化（P1）**：Cookie 以 AES-GCM 信封存入项目 SQLite，重启恢复并在每次发送后清理过期项。
+- **CLI run-collection（P1）**：一次性导入并执行 Postman/OpenAPI collection 文件，复用 collection runner、证据与报告格式。
 
 ### 仍优先建议
 
-1. **全局/集合/文件夹/本地变量作用域（P0）**：这是当前最明显的免费核心缺口；应先建立统一 resolver 和优先级测试，再补环境/集合管理 UI、CLI 序列化与导入导出。
-2. **文件夹级 auth/script 配置（P1）**：与上项共享继承模型设计，建议同批落地。
-3. **Cookie 跨重启持久化（P1）**：应复用项目保险库或加密 SQLite，避免明文 `cookies.json`。
-4. **OpenAPI 设计器与规范校验（P1）**：保留现有导入/导出，增量建立 operation/schema 编辑和 lint，不要另起第二套请求真相源。
-5. **NTLM（P1）**：主要影响企业内网 API；若 owner 确认目标用户不覆盖 Windows/IIS 内网，可降级为 P2。
-6. **CLI 可直接运行导入文件（P1）**：服务 Newman/独立 CI 用户，复用现有 collection runner 与证据格式即可。
+1. **OpenAPI 设计器与规范校验（P1）**：保留现有导入/导出，增量建立 operation/schema 编辑和 lint，不要另起第二套请求真相源。
+2. **NTLM（P1）**：主要影响企业内网 API；若 owner 确认目标用户不覆盖 Windows/IIS 内网，可降级为 P2。
 
 ## 审计证据索引
 

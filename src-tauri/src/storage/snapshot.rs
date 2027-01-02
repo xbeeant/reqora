@@ -15,6 +15,8 @@ impl WorkspaceStore {
             "seeded": false,
             "collections": [],
             "environments": [],
+            "globals": [],
+            "localVariables": [],
             "activeEnvironmentId": null,
             "history": [],
             "cases": [],
@@ -184,6 +186,54 @@ impl WorkspaceStore {
                 .map_err(|error| AppError::Storage(format!("清除同步基线失败: {error}")))?;
         }
         Ok(())
+    }
+
+    /// Persist the process-wide cookie jar. Cookie values are credential-like
+    /// and are sealed with the project vault before they reach SQLite.
+    pub fn save_cookies(&self, cookies: &[serde_json::Value]) -> Result<(), AppError> {
+        let payload = serde_json::to_string(cookies)
+            .map_err(|error| AppError::Storage(format!("序列化 Cookie 失败: {error}")))?;
+        let sealed = self.vault.seal_text(&payload)?;
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('cookies', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![sealed],
+            )
+            .map_err(|error| AppError::Storage(format!("保存 Cookie 失败: {error}")))?;
+            Ok(())
+        })
+        .map(|_| ())
+    }
+
+    /// Restore the cookie jar and prune rows that expired while the app was
+    /// closed. Plaintext legacy rows remain readable so upgrades never lose
+    /// cookies; new writes are always sealed.
+    pub fn load_cookies(&self) -> Result<Vec<serde_json::Value>, AppError> {
+        self.with_conn(|conn| {
+            let raw = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'cookies'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|error| AppError::Storage(format!("读取 Cookie 失败: {error}")))?;
+            let Some(raw) = raw else { return Ok(Vec::new()) };
+            let plain = self.vault.open_text(&raw)?;
+            let mut cookies: Vec<serde_json::Value> = serde_json::from_str(&plain)
+                .map_err(|error| AppError::Storage(format!("Cookie 数据无效: {error}")))?;
+            let now = crate::logging::now_millis();
+            cookies.retain(|cookie| {
+                cookie
+                    .get("expiresAtMs")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|expires_at| expires_at > now)
+                    .unwrap_or(true)
+            });
+            Ok(cookies)
+        })
+        .map(|(_, cookies)| cookies)
     }
 
     /// Copy the database file into a timestamped backup directory. Returns the
@@ -417,12 +467,33 @@ pub(crate) fn store_snapshot(
             let collection_id = collection.get("id").and_then(Value::as_str).unwrap_or("");
             let collection_name = collection.get("name").and_then(Value::as_str).unwrap_or("");
             let auth_json = data_json(collection.get("auth"))?;
-            // 显式登记的空文件夹（Collection.folders）作为集合行的 data payload 持久化。
-            let folders_data = match collection.get("folders").and_then(Value::as_array) {
-                Some(list) if !list.is_empty() => serde_json::to_string(&json!({ "folders": list }))
-                    .map_err(|error| AppError::Storage(format!("序列化集合失败: {error}")))?,
-                _ => "{}".to_string(),
-            };
+            // 集合行 data payload：空文件夹列表、集合变量、文件夹配置（变量/
+            // 鉴权/脚本）与集合级脚本都随集合行持久化，缺一不可。
+            let mut collection_data = serde_json::Map::new();
+            if let Some(list) = collection.get("folders").and_then(Value::as_array)
+                && !list.is_empty()
+            {
+                collection_data.insert("folders".into(), Value::Array(list.clone()));
+            }
+            if let Some(variables) = collection.get("variables").and_then(Value::as_array)
+                && !variables.is_empty()
+            {
+                collection_data.insert("variables".into(), Value::Array(variables.clone()));
+            }
+            if let Some(configs) = collection.get("folderConfigs").and_then(Value::as_object)
+                && !configs.is_empty()
+            {
+                collection_data.insert("folderConfigs".into(), Value::Object(configs.clone()));
+            }
+            for key in ["preScript", "postScript"] {
+                if let Some(script) = collection.get(key).and_then(Value::as_str)
+                    && !script.is_empty()
+                {
+                    collection_data.insert(key.into(), json!(script));
+                }
+            }
+            let folders_data = serde_json::to_string(&Value::Object(collection_data))
+                .map_err(|error| AppError::Storage(format!("序列化集合失败: {error}")))?;
             insert_entity(
                 &tx,
                 KIND_FOLDER,
@@ -658,6 +729,11 @@ pub(crate) fn store_snapshot(
         ("seeded", object.get("seeded").cloned().unwrap_or(json!(false))),
         ("activeEnvironmentId", object.get("activeEnvironmentId").cloned().unwrap_or(Value::Null)),
         ("theme", object.get("theme").cloned().unwrap_or(Value::Null)),
+        ("globals", object.get("globals").cloned().unwrap_or(json!([]))),
+        (
+            "localVariables",
+            object.get("localVariables").cloned().unwrap_or(json!([])),
+        ),
     ] {
         meta.push((key, serde_json::to_string(&value)
             .map_err(|error| AppError::Storage(format!("序列化 meta 失败: {error}")))?));
@@ -961,11 +1037,15 @@ pub(crate) fn rebuild_snapshot(conn: &Connection) -> Result<Value, AppError> {
                 if let Some(auth) = record.auth {
                     folder.insert("auth".into(), serde_json::from_str(&auth).unwrap_or(Value::Null));
                 }
-                // 显式登记的空文件夹列表（Collection.folders）从 data payload 读回。
-                if let Some(list) = item.get("folders").cloned()
-                    && list.is_array() {
-                        folder.insert("folders".into(), list);
+                // 集合行 data payload 里的扩展字段（空文件夹列表、集合变量、
+                // 文件夹配置、集合级脚本）原样读回。
+                for key in ["folders", "variables", "folderConfigs", "preScript", "postScript"] {
+                    if let Some(value) = item.get(key).cloned()
+                        && !value.is_null()
+                    {
+                        folder.insert(key.into(), value);
                     }
+                }
                 folder.insert("items".into(), json!([]));
                 folders.push((record.id.clone(), Value::Object(folder)));
             }
@@ -1027,6 +1107,14 @@ pub(crate) fn rebuild_snapshot(conn: &Connection) -> Result<Value, AppError> {
     );
     snapshot.insert("collections".into(), Value::Array(collections));
     snapshot.insert("environments".into(), Value::Array(environments));
+    snapshot.insert(
+        "globals".into(),
+        meta_value(conn, "globals")?.unwrap_or(json!([])),
+    );
+    snapshot.insert(
+        "localVariables".into(),
+        meta_value(conn, "localVariables")?.unwrap_or(json!([])),
+    );
     snapshot.insert(
         "activeEnvironmentId".into(),
         meta_value(conn, "activeEnvironmentId")?.unwrap_or(Value::Null),

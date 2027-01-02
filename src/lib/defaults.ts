@@ -7,6 +7,7 @@ import type {
   AuthSpec,
   CodeTemplate,
   Environment,
+  FolderConfig,
   KeyValue,
   ParamMeta,
   RequestDoc,
@@ -450,6 +451,52 @@ function normalizeCollectionAuth(raw: unknown): AuthSpec {
   return auth as unknown as AuthSpec;
 }
 
+/** Normalize one folder path the same way the collection tree does. */
+function normalizeFolderConfigPath(path: string): string {
+  return path
+    .split("/")
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+    .join("/");
+}
+
+/**
+ * Folder configs are keyed by folder path. `auth.type === "inherit"` is stored
+ * as "no override" so the resolver naturally falls back to the parent folder
+ * or collection. Unknown / malformed entries are dropped.
+ */
+function normalizeFolderConfigs(value: unknown): Record<string, FolderConfig> | undefined {
+  const source = asObject(value);
+  if (!source) return undefined;
+  const out: Record<string, FolderConfig> = {};
+  for (const [rawPath, rawConfig] of Object.entries(source)) {
+    const path = normalizeFolderConfigPath(rawPath);
+    const config = asObject(rawConfig);
+    if (!path || !config) continue;
+    const auth = asObject(config.auth);
+    const normalized: FolderConfig = {};
+    if (Array.isArray(config.variables)) {
+      normalized.variables = normalizeKeyValueRows(config.variables, `folder-var:${path}`, false);
+    }
+    if (auth && typeof auth.type === "string" && auth.type !== "inherit") {
+      normalized.auth = auth as unknown as AuthSpec;
+    }
+    if (typeof config.preScript === "string") normalized.preScript = config.preScript;
+    if (typeof config.postScript === "string") normalized.postScript = config.postScript;
+    if (typeof config.updatedAt === "number") normalized.updatedAt = config.updatedAt;
+    if (
+      normalized.variables === undefined &&
+      normalized.auth === undefined &&
+      normalized.preScript === undefined &&
+      normalized.postScript === undefined
+    ) {
+      continue;
+    }
+    out[path] = normalized;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 const TOMBSTONE_KINDS = new Set<TombstoneKind>([
   "folder",
   "request",
@@ -595,8 +642,15 @@ export function normalizeSnapshot(raw: WorkspaceSnapshot): WorkspaceSnapshot {
       ...collection,
       folders: normalizeFolderPaths(collection.folders),
       auth: normalizeCollectionAuth(collection.auth),
+      variables:
+        collection.variables !== undefined
+          ? normalizeKeyValueRows(collection.variables, "collection-var", false)
+          : undefined,
+      folderConfigs: normalizeFolderConfigs(collection.folderConfigs),
       items: recordArray<RequestDraft>(collection.items).map((item) => normalizeRequest(item)),
     })),
+    globals: normalizeKeyValueRows(source.globals, "global-var", false),
+    localVariables: normalizeKeyValueRows(source.localVariables, "local-var", false),
     environments: recordArray<Environment>(source.environments).map((environment) => ({
       ...environment,
       variables: normalizeKeyValueRows(environment.variables, "env-var", false),
@@ -729,6 +783,8 @@ export function emptySnapshot(): WorkspaceSnapshot {
     seeded: false,
     collections: [],
     environments: [],
+    globals: [],
+    localVariables: [],
     activeEnvironmentId: null,
     history: [],
     cases: [],

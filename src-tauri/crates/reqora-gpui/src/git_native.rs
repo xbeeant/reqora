@@ -98,17 +98,36 @@ fn snapshot_to_rows(snapshot: &Value) -> Value {
     let mut requests = Vec::new();
     for (collection_index, collection) in arr(snapshot, "collections").iter().enumerate() {
         let folder_id = text(collection, "id").to_string();
-        let data = match collection.get("folders").and_then(Value::as_array) {
-            Some(list) if !list.is_empty() => json!({ "folders": list }),
-            _ => json!({}),
-        };
+        let mut data = Map::new();
+        if let Some(list) = collection.get("folders").and_then(Value::as_array)
+            && !list.is_empty()
+        {
+            data.insert("folders".into(), Value::Array(list.clone()));
+        }
+        if let Some(list) = collection.get("variables").and_then(Value::as_array)
+            && !list.is_empty()
+        {
+            data.insert("variables".into(), Value::Array(list.clone()));
+        }
+        if let Some(configs) = collection.get("folderConfigs").and_then(Value::as_object)
+            && !configs.is_empty()
+        {
+            data.insert("folderConfigs".into(), Value::Object(configs.clone()));
+        }
+        for key in ["preScript", "postScript"] {
+            if let Some(script) = collection.get(key).and_then(Value::as_str)
+                && !script.is_empty()
+            {
+                data.insert(key.into(), json!(script));
+            }
+        }
         folders.push(json!({
             "id": folder_id,
             "name": text(collection, "name"),
             "auth": collection.get("auth").cloned().unwrap_or(Value::Null),
             "position": collection_index as i64,
             "updatedAt": row_of(collection.get("updatedAt")),
-            "data": data,
+            "data": Value::Object(data),
         }));
         for (item_index, item) in arr(collection, "items").iter().enumerate() {
             requests.push(json!({
@@ -262,8 +281,17 @@ fn rows_to_snapshot(rows: &Value, base: &Value) -> Value {
             if let Some(auth) = row.get("auth").filter(|auth| !auth.is_null()) {
                 collection["auth"] = auth.clone();
             }
-            if let Some(folders) = row.get("data").and_then(|data| data.get("folders")).and_then(Value::as_array) {
-                collection["folders"] = Value::Array(folders.clone());
+            if let Some(data) = row.get("data") {
+                if let Some(folders) = data.get("folders").and_then(Value::as_array) {
+                    collection["folders"] = Value::Array(folders.clone());
+                }
+                for key in ["variables", "folderConfigs", "preScript", "postScript"] {
+                    if let Some(value) = data.get(key)
+                        && !value.is_null()
+                    {
+                        collection[key] = value.clone();
+                    }
+                }
             }
             collection
         }).collect();

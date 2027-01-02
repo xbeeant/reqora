@@ -143,6 +143,11 @@ pub fn menu_item_intents(target: &ContextMenuTarget, item: &str) -> Vec<Intent> 
             Intent::SetModalField("collection.folder.name".into(), "".into()),
             Intent::OpenModal("collection-folder-create".into()),
         ],
+        (ContextMenuTarget::TreeFolder { collection_id, path, .. }, "configure") => vec![
+            Intent::SetModalField("folder.ctx.collectionId".into(), collection_id.clone()),
+            Intent::SetModalField("folder.ctx.path".into(), path.clone()),
+            Intent::OpenModal("folder-config".into()),
+        ],
         (ContextMenuTarget::TreeFolder { collection_id, path, .. }, "delete") => vec![
             Intent::SetModalField("folder.ctx.collectionId".into(), collection_id.clone()),
             Intent::SetModalField("folder.ctx.path".into(), path.clone()),
@@ -280,7 +285,13 @@ pub fn tree_menu_keys(target: &ContextMenuTarget) -> Vec<String> {
             keys
         }
         ContextMenuTarget::TreeFolder { path, folders, .. } => {
-            let mut keys = vec!["rename".into(), "new-subfolder".into(), "delete".into(), "root".into()];
+            let mut keys = vec![
+                "rename".into(),
+                "configure".into(),
+                "new-subfolder".into(),
+                "delete".into(),
+                "root".into(),
+            ];
             for folder in folders {
                 if folder != path && !folder.starts_with(&format!("{path}/")) {
                     keys.push(folder.clone());
@@ -300,6 +311,7 @@ fn tree_menu_label(cx: &Cx<'_>, target: &ContextMenuTarget, key: &str) -> String
             _ => t("shell.renameFolder"),
         },
         "duplicate" => t("shell.duplicateApi"),
+        "configure" => "鉴权 / 变量 / 脚本".to_string(),
         "delete" => match target {
             ContextMenuTarget::TreeRequest { .. } => t("shell.deleteRequest"),
             _ => t("shell.deleteFolder"),
@@ -943,7 +955,7 @@ mod tests {
             path: "auth/oauth".into(),
             folders: vec!["auth".into(), "auth/oauth".into(), "auth/oauth/v1".into(), "users".into()],
         };
-        assert_eq!(tree_menu_keys(&folder), ["rename", "new-subfolder", "delete", "root", "auth", "users"]);
+        assert_eq!(tree_menu_keys(&folder), ["rename", "configure", "new-subfolder", "delete", "root", "auth", "users"]);
         assert!(tree_menu_checked(&folder, "auth"));
         assert!(menu_item_intents(&folder, "auth").is_empty(), "moving to its own parent is a no-op");
         let root_folder = ContextMenuTarget::TreeFolder {

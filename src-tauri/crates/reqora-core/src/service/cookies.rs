@@ -123,6 +123,17 @@ impl CookieStore {
         self.cookies.clear();
     }
 
+    /// Remove cookies whose expiry passed after they were persisted. Session
+    /// cookies deliberately survive app restarts, matching the manager UI.
+    pub fn retire_expired(&mut self) -> usize {
+        let before = self.cookies.len();
+        self.cookies.retain(|cookie| match cookie.expires_at_ms {
+            Some(at) => at > now_ms(),
+            None => true,
+        });
+        before - self.cookies.len()
+    }
+
     /// Add or replace a cookie from the manual cookie manager.
     ///
     /// Identity is the RFC 6265 triple `(domain, path, name)`. Invalid values
@@ -188,6 +199,16 @@ impl CookieStore {
         }
         self.cookies.push(cookie.clone());
         Ok(cookie)
+    }
+
+    /// Insert a restored cookie without the manager's future-expiry check.
+    /// Restored rows were valid when saved; expired rows are pruned on load.
+    pub fn restore(&mut self, mut cookie: StoredCookie) -> Result<StoredCookie, AppError> {
+        if cookie.domain.trim().is_empty() || cookie.name.trim().is_empty() || !cookie.path.starts_with('/') {
+            return Err(AppError::InvalidInput("Cookie 数据不合法".into()));
+        }
+        cookie.expires_at_ms = cookie.expires_at_ms.filter(|at| *at > now_ms());
+        self.upsert(cookie)
     }
 
     /// Remove one cookie by identity; returns whether it existed.
@@ -427,6 +448,29 @@ mod tests {
             store.cookie_header("http://a.test/dashboard").as_deref(),
             Some("sid=abc123")
         );
+    }
+
+    #[test]
+    fn retire_expired_removes_expired_rows_only() {
+        let mut store = CookieStore::default();
+        let now = crate::time::now_millis();
+        store
+            .upsert(StoredCookie {
+                domain: "a.test".into(), host_only: true, path: "/".into(), name: "live".into(),
+                value: "1".into(), secure: false, expires_at_ms: Some(now + 1000),
+            })
+            .unwrap();
+        store
+            .upsert(StoredCookie {
+                domain: "a.test".into(), host_only: true, path: "/".into(), name: "session".into(),
+                value: "2".into(), secure: false, expires_at_ms: None,
+            })
+            .unwrap();
+        assert_eq!(store.retire_expired(), 0);
+        store.cookies[0].expires_at_ms = Some(now - 1);
+        assert_eq!(store.retire_expired(), 1);
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(store.list()[0].name, "session");
     }
 
     #[test]

@@ -30,6 +30,7 @@ import { createRequester } from "./requester.mjs";
 import { evidenceDirectory } from "./evidenceFs.mjs";
 import { WorkspaceStore } from "./workspaceStore.mjs";
 import { formatReportName } from "../src/lib/cliReport.ts";
+import { executeCollectionFile } from "./collectionFileRunner.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -558,6 +559,23 @@ async function writeExportBundle(snapshot, outDir, args) {
 
 // ----------------------------------------------------------------- main ----
 
+async function cmdRunCollectionFile(filePath, args) {
+  let loaded;
+  let run;
+  try {
+    ({ loaded, run } = await executeCollectionFile(filePath, args));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+  const failed = report(`导入集合 · ${loaded.collectionName}`, run.steps);
+  console.log(
+    `\n汇总：${run.passed} 通过 / ${run.failed} 失败 / ${run.skipped} 跳过 · ${run.totalMs}ms`,
+  );
+  writeReports(args, loaded.collectionName, run.steps);
+  process.exit(failed > 0 ? 1 : 0);
+}
+
 function parseArgs(argv) {
   const args = {};
   const rest = [];
@@ -567,6 +585,9 @@ function parseArgs(argv) {
     else if (token === "--junit") args.junit = argv[++index];
     else if (token === "--json") args.json = argv[++index];
     else if (token === "--data") args.data = argv[++index];
+    else if (token === "--folder") args.folder = argv[++index];
+    else if (token === "--delay") args.delayMs = argv[++index];
+    else if (token === "--stop-on-failure") args.stopOnFailure = true;
     else if (token === "--workspace" || token === "-w") args.workspace = argv[++index];
     else if (token === "--script-timeout") args.scriptTimeout = argv[++index];
     else if (token === "--out") args.out = argv[++index];
@@ -589,6 +610,7 @@ function usage() {
   reqora run-scenario <名称|ID> [选项]         运行一个测试场景（条件/循环/等待/提取全支持）
   reqora run-case <名称|ID> [选项]             运行单个接口用例
   reqora run-suite <名称|ID> [选项]            运行一个测试套件（用例 + 场景组合）
+  reqora run-collection <文件> [选项]          直接运行导入的 Postman / OpenAPI collection 文件
   reqora export --all [--out <dir>] [选项]     把全部导出格式 + 测试资产 + 运行证据打成可复现的包
   reqora mcp [--allow-write] [--config]        启动 MCP 服务，供 AI 客户端调用
   reqora --help
@@ -600,6 +622,11 @@ function usage() {
   --script-timeout <ms>  脚本执行超时（默认取工作区设置，未设置时 2000）
   --junit <路径>         输出 JUnit XML（可接入 Jenkins / GitHub Actions）
   --json <路径>          输出 JSON 报告
+
+collection 文件（run-collection）：
+  --folder <路径>        只执行该文件夹（含子目录）下的请求
+  --delay <ms>           请求前延迟（毫秒，0-60000）
+  --stop-on-failure      失败后跳过剩余请求
 
 导出包（reqora export --all）：
   --out <dir>            导出包目录（默认 ./reqora-export）
@@ -629,6 +656,7 @@ if (command === "list") await cmdList(args);
 else if (command === "run-scenario") await cmdRunScenario(args.positional, args);
 else if (command === "run-case") await cmdRunCase(args.positional, args);
 else if (command === "run-suite") await cmdRunSuite(args.positional, args);
+else if (command === "run-collection") await cmdRunCollectionFile(args.positional, args);
 else if (command === "export") await cmdExportAll(args);
 else if (command === "mcp") cmdMcp(argvRest);
 else {

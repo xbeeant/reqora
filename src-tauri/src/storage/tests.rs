@@ -59,6 +59,39 @@ fn workspace_limit_can_be_raised_at_runtime() {
 }
 
 #[test]
+fn cookies_round_trip_through_encrypted_project_meta() {
+    let directory = TestDir::new("reqora-cookie-persistence");
+    let store = test_store(&directory);
+    let cookies = serde_json::json!([
+        {
+            "domain": "example.com", "hostOnly": true, "path": "/",
+            "name": "session", "value": "secret", "secure": true,
+            "expiresAtMs": crate::logging::now_millis() + 60_000
+        },
+        {
+            "domain": "example.com", "hostOnly": true, "path": "/",
+            "name": "expired", "value": "gone", "secure": false,
+            "expiresAtMs": crate::logging::now_millis() - 1
+        }
+    ]);
+    store.save_cookies(cookies.as_array().unwrap()).unwrap();
+
+    let connection = Connection::open(directory.join(DB_FILE)).unwrap();
+    let raw: String = connection
+        .query_row("SELECT value FROM meta WHERE key = 'cookies'", [], |row| row.get(0))
+        .unwrap();
+    assert!(
+        !raw.contains("secret"),
+        "cookie values must never be plaintext in SQLite"
+    );
+
+    let loaded = store.load_cookies().unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0]["name"], "session");
+    assert_eq!(loaded[0]["value"], "secret");
+}
+
+#[test]
 fn open_db_waits_for_a_concurrent_rollback_writer() {
     let directory = TestDir::new("reqora-storage-open-race");
     let writer = Connection::open(directory.join(DB_FILE)).unwrap();

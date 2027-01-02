@@ -132,6 +132,7 @@ reqora list                                  # 列出接口、场景、用例、
 reqora run-scenario "下单链路" --env 测试      # 运行场景（条件/循环/等待/提取全支持）
 reqora run-case "创建成功" --junit report.xml # 运行用例并输出 JUnit XML
 reqora run-suite "回归套件" --json report.json
+reqora run-collection ./collection.json       # 直接运行导入的 Postman / OpenAPI 文件
 reqora export --all --out ./reqora-export    # 导出全部格式 + 测试资产 + 运行证据
 reqora --help
 ```
@@ -210,7 +211,7 @@ bun run supply-chain                          # 依赖供应链检查
 - **更新方式**：不支持自动下载安装更新，只支持 Ed25519 版本检查（`REQORA_UPDATE_MANIFEST_URL`）；升级需从 Releases 下载新版本。
 
 - 鉴权暂不支持 NTLM / Hawk / OAuth 1.0；Digest 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
-- Cookie 管理器支持当前进程内新增、覆盖、删除与清空；Cookie 罐尚未跨应用重启持久化。
+- Cookie 管理器的新增、覆盖、删除、清空与自动捕获会跨重启持久化；Cookie 值经项目保险库 AES-GCM 加密后存入 SQLite。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
 - MQTT 当前仅支持 `mqtt://` / `mqtts://` 的 TCP/TLS 直连；MQTT over WebSocket（`ws://` / `wss://`）暂未实现，界面会明确拒绝而不是按 TCP 发送。
 - 数据库步骤无法在进程外执行，需在桌面端运行。

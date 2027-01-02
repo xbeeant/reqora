@@ -476,17 +476,19 @@ function buildItemTree(
   root: Json[],
   collection: Collection,
   makeRequest: (request: RequestDraft) => Json,
-  makeFolder: (name: string) => Json = (name) => ({ name, item: [] }),
+  makeFolder: (name: string, path: string) => Json = (name) => ({ name, item: [] }),
 ): void {
   const ensure = (path: string[]): Json[] => {
     let level = root;
-    for (const part of path) {
+    for (let depth = 0; depth < path.length; depth += 1) {
+      const part = path[depth];
+      const folderPath = path.slice(0, depth + 1).join("/");
       let folder = level.find(
         (item) => (Array.isArray(item.item) || Array.isArray(item.children))
           && item.name === part && item.request === undefined,
       );
       if (!folder) {
-        folder = makeFolder(part);
+        folder = makeFolder(part, folderPath);
         level.push(folder);
       }
       level = folderChildren(folder);
@@ -592,28 +594,40 @@ function postmanBody(body: BodySpec): Json | null {
 }
 
 /** 脚本 / 断言降级为注释，避免把本机脚本方言假装成可执行的 pm.* 代码。 */
-function postmanEvents(request: RequestDraft): Json[] {
+function postmanScriptEvents(preScript: string | undefined, postScript: string | undefined, assertions: RequestDraft["assertions"] = []): Json[] {
   const events: Json[] = [];
   const asComments = (text: string, note: string): string[] => [
     `// ${note}`,
     ...text.split(/\r?\n/).map((line) => `// ${line}`),
   ];
-  if (request.preScript?.trim()) {
+  if (preScript?.trim()) {
     events.push({
       listen: "prerequest",
-      script: { type: "text/javascript", exec: asComments(request.preScript.trim(), "Reqora 前置脚本（请人工核对后启用）") },
+      script: { type: "text/javascript", exec: asComments(preScript.trim(), "Reqora 前置脚本（请人工核对后启用）") },
     });
   }
-  if (request.postScript?.trim() || (request.assertions ?? []).length > 0) {
-    const lines = request.postScript?.trim()
-      ? asComments(request.postScript.trim(), "Reqora 后置脚本（请人工核对后启用）")
+  if (postScript?.trim() || assertions.length > 0) {
+    const lines = postScript?.trim()
+      ? asComments(postScript.trim(), "Reqora 后置脚本（请人工核对后启用）")
       : [];
-    for (const assertion of request.assertions ?? []) {
+    for (const assertion of assertions) {
       lines.push(`// pm.test 等价断言：${JSON.stringify(assertion)}`);
     }
     events.push({ listen: "test", script: { type: "text/javascript", exec: lines } });
   }
   return events;
+}
+
+function postmanEvents(request: RequestDraft): Json[] {
+  return postmanScriptEvents(request.preScript, request.postScript, request.assertions ?? []);
+}
+
+function postmanVariableList(rows: readonly KeyValue[] | undefined): Json[] {
+  return usableRows(rows).map((row) => ({
+    key: row.key,
+    value: row.value,
+    type: row.secret === true ? "secret" : "string",
+  }));
 }
 
 function renderPostmanCollection(safe: WorkspaceSnapshot, version: "2.1" | "2.0"): string {
@@ -630,7 +644,10 @@ function renderPostmanCollection(safe: WorkspaceSnapshot, version: "2.1" | "2.0"
           items.push(folder);
           return folder.item as Json[];
         })();
-    buildItemTree(target, collection, (request) => {
+    buildItemTree(
+      target,
+      collection,
+      (request) => {
       const headers: Json[] = headerRows(request).map((row) => ({
         key: row.key, value: row.value, type: "text", disabled: row.enabled === false,
       }));
@@ -659,7 +676,22 @@ function renderPostmanCollection(safe: WorkspaceSnapshot, version: "2.1" | "2.0"
       const events = postmanEvents(request);
       if (events.length > 0) item.event = events;
       return item;
-    });
+      },
+      (folderName, folderPath) => {
+        const node: Json = { name: folderName, item: [] };
+        const config = collection.folderConfigs?.[folderPath];
+        if (!config) return node;
+        const variables = postmanVariableList(config.variables);
+        if (variables.length > 0) node.variable = variables;
+        if (config.auth && config.auth.type !== "inherit") {
+          const auth = postmanAuth(shareableAuth(config.auth));
+          if (auth) node.auth = auth;
+        }
+        const events = postmanScriptEvents(config.preScript, config.postScript);
+        if (events.length > 0) node.event = events;
+        return node;
+      },
+    );
   }
 
   const root: Json = {
@@ -671,14 +703,17 @@ function renderPostmanCollection(safe: WorkspaceSnapshot, version: "2.1" | "2.0"
     },
     item: items,
   };
-  const variables = environmentRows(safe);
-  if (variables.length > 0) {
-    root.variable = variables.map((row) => ({
-      key: row.key,
-      value: row.value,
-      type: row.secret === true ? "secret" : "string",
-    }));
+  // Postman collection variables (`root.variable`) map to the collection scope.
+  // When exporting several collections as one Postman file, merge their
+  // collection variables in order (later collections win on duplicate keys).
+  const collectionVariables = new Map<string, KeyValue>();
+  for (const collection of collections) {
+    for (const row of usableRows(collection.variables)) {
+      collectionVariables.set(row.key, row);
+    }
   }
+  const variables = postmanVariableList([...collectionVariables.values()]);
+  if (variables.length > 0) root.variable = variables;
   return JSON.stringify(root, null, 2);
 }
 

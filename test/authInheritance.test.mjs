@@ -221,3 +221,88 @@ test("集合级鉴权同样参与上传脱敏", () => {
   assert.ok(!JSON.stringify(payload).includes("collection-live-token"));
   assert.equal(snapshot.collections[0].auth.token, "collection-live-token", "本地不受影响");
 });
+
+test("文件夹鉴权覆盖集合鉴权，并沿父 → 子路径继承与覆盖", () => {
+  const folderCollection = {
+    id: "c-folder",
+    name: "带文件夹的集合",
+    auth: { type: "bearer", token: "collection-token" },
+    folderConfigs: {
+      "内部": { auth: { type: "basic", username: "parent", password: "p" } },
+      "内部/管理": { auth: { type: "apiKey", key: "X-Admin", value: "admin", location: "header" } },
+      "公开": { auth: { type: "none" } },
+    },
+    items: [
+      { id: "rf-parent", folder: "内部", auth: { type: "inherit" } },
+      { id: "rf-child", folder: "内部/管理", auth: { type: "inherit" } },
+      { id: "rf-public", folder: "公开", auth: { type: "inherit" } },
+      { id: "rf-other", folder: "其他", auth: { type: "inherit" } },
+      { id: "rf-root", folder: "", auth: { type: "inherit" } },
+      { id: "rf-own", folder: "内部/管理", auth: { type: "none" } },
+    ],
+  };
+  const list = [folderCollection];
+  const authOf = (id) => resolveAuth({ id, auth: { type: "inherit" } }, list);
+  assert.deepEqual(authOf("rf-parent"), { type: "basic", username: "parent", password: "p" });
+  assert.deepEqual(authOf("rf-child"), {
+    type: "apiKey",
+    key: "X-Admin",
+    value: "admin",
+    location: "header",
+  });
+  assert.deepEqual(authOf("rf-public"), { type: "none" }, "文件夹显式 none 可关闭集合鉴权");
+  assert.deepEqual(authOf("rf-other"), { type: "bearer", token: "collection-token" });
+  assert.deepEqual(authOf("rf-root"), { type: "bearer", token: "collection-token" });
+  const own = folderCollection.items.find((item) => item.id === "rf-own");
+  assert.deepEqual(resolveAuth(own, list), { type: "none" }, "请求级显式鉴权仍优先于文件夹");
+});
+
+test("用例副本的文件夹鉴权跟随原接口所在文件夹", () => {
+  const folderCollection = {
+    id: "c-folder",
+    name: "带文件夹的集合",
+    auth: { type: "bearer", token: "collection-token" },
+    folderConfigs: {
+      "内部/管理": { auth: { type: "basic", username: "folder", password: "p" } },
+    },
+    items: [{ id: "r-child", folder: "内部/管理", auth: { type: "inherit" } }],
+  };
+  const caseItem = newCaseFromRequest(folderCollection.items[0]);
+  assert.deepEqual(
+    resolveRequestAuth(caseItem.request, [folderCollection], undefined, [caseItem]).auth,
+    { type: "basic", username: "folder", password: "p" },
+    "未传 ownerRequestId 时通过 cases 映射回原接口文件夹",
+  );
+  assert.deepEqual(
+    resolveRequestAuth(caseItem.request, [folderCollection], "r-child").auth,
+    { type: "basic", username: "folder", password: "p" },
+  );
+});
+
+test("folderConfigs 经 normalizeSnapshot 保留合法鉴权并在 inherit 时清除覆盖", () => {
+  const snapshot = normalizeSnapshot({
+    ...emptySnapshot(),
+    collections: [
+      {
+        id: "c1",
+        name: "c",
+        items: [],
+        folderConfigs: {
+          " A / B ": {
+            auth: { type: "bearer", token: "t" },
+            preScript: "before()",
+            postScript: "after()",
+            variables: [{ id: "v1", key: "tenant", value: "acme", enabled: true }],
+          },
+          "C": { auth: { type: "inherit" }, preScript: "  " },
+        },
+      },
+    ],
+  });
+  const configs = snapshot.collections[0].folderConfigs;
+  assert.ok(configs);
+  assert.deepEqual(configs["A/B"].auth, { type: "bearer", token: "t" });
+  assert.equal(configs["A/B"].preScript, "before()");
+  assert.equal(configs["A/B"].variables?.[0].key, "tenant");
+  assert.equal(configs["C"]?.auth, undefined, "inherit 存储为无覆盖，交给解析器回退");
+});

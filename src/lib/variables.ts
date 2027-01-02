@@ -1,8 +1,10 @@
 import type { KeyValue } from "../types.ts";
 import { DYNAMIC_VARIABLES } from "./dynamic.ts";
 import { pathVariableKeys, variablesFrom } from "./template.ts";
+import type { ScopedVariableSource, VariableScopeKind } from "./variableScopes.ts";
+import { VARIABLE_SCOPE_LABELS } from "./variableScopes.ts";
 
-export type VariableSource = "environment" | "path" | "dynamic";
+export type VariableSource = VariableScopeKind | "path" | "dynamic";
 
 export interface VariableSuggestion {
   /** Matched / displayed name, without the `{{ }}` wrapper. */
@@ -17,28 +19,47 @@ export interface VariableSuggestion {
 }
 
 export const VARIABLE_SOURCE_LABELS: Record<VariableSource, string> = {
-  environment: "环境变量",
+  ...VARIABLE_SCOPE_LABELS,
   path: "路径参数",
   dynamic: "动态变量",
 };
 
 /**
  * Everything the `{{` autocomplete can offer for the current request:
- * the active environment's variables, path variables discovered in the URL,
- * and the built-in dynamic tokens. Order matters — environment first, then
- * path parameters, then the (long) dynamic list.
+ * scoped variables (local → data → environment → collection → folder →
+ * global), path variables discovered in the URL, and the built-in dynamic
+ * tokens. Order matters — scoped variables first, then path parameters, then
+ * the (long) dynamic list.
  */
 export function collectVariableSuggestions(input: {
   environmentVariables?: KeyValue[];
   url?: string;
+  /** Optional pre-resolved scopes (see `resolveScopedVariables`). */
+  scoped?: ScopedVariableSource[];
 }): VariableSuggestion[] {
   const out: VariableSuggestion[] = [];
   const taken = new Set<string>();
 
-  const variables = variablesFrom(input.environmentVariables ?? []);
-  for (const [key, value] of Object.entries(variables)) {
-    taken.add(key);
-    out.push({ key, insert: `{{${key}}}`, source: "environment", value });
+  if (input.scoped?.length) {
+    for (const source of input.scoped) {
+      if (taken.has(source.key)) continue;
+      taken.add(source.key);
+      out.push({
+        key: source.key,
+        insert: `{{${source.key}}}`,
+        source: source.scope,
+        ...(source.secret ? {} : { value: source.value }),
+        detail: source.secret
+          ? `${VARIABLE_SCOPE_LABELS[source.scope]} · 私密，值已隐藏`
+          : VARIABLE_SCOPE_LABELS[source.scope],
+      });
+    }
+  } else {
+    const variables = variablesFrom(input.environmentVariables ?? []);
+    for (const [key, value] of Object.entries(variables)) {
+      taken.add(key);
+      out.push({ key, insert: `{{${key}}}`, source: "environment", value });
+    }
   }
 
   for (const key of pathVariableKeys(input.url ?? "")) {

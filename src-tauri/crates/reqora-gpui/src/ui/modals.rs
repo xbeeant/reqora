@@ -25,6 +25,12 @@ fn m(cx: &Cx<'_>, key: &str) -> String {
     cx.snap.modal_fields.get(key).cloned().unwrap_or_default()
 }
 
+/// Snapshot a modal field before a button closure: GPUI button callbacks own
+/// captured values, not the transient render context.
+fn m_static(snap: &crate::workspace::WorkspaceSnapshot, key: &str) -> String {
+    snap.modal_fields.get(key).cloned().unwrap_or_default()
+}
+
 fn m_bool(cx: &Cx<'_>, key: &str, default: bool) -> bool {
     cx.snap.modal_fields.get(key).map(|v| v == "true" || v == "1").unwrap_or(default)
 }
@@ -356,6 +362,99 @@ fn collection_auth_body(cx: &Cx<'_>) -> Div {
     col.child(row_actions(cx, div().child(primary_button(cx, "collection-auth-save", "保存鉴权", move || {
         Intent::CollectionOp(json!({ "op": "set-auth", "collectionId": cid.clone(), "auth": auth.clone() }))
     }))))
+}
+
+/// Folder-level auth / scripts / variables. Variables live in the unified
+/// variables modal; this dialog covers the folder override that requests
+/// inherit (`inherit` = fall back to the parent folder or collection).
+fn folder_config_body(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let collection_id = m(cx, "folder.ctx.collectionId");
+    let path = m(cx, "folder.ctx.path");
+    let collection = cx.snap.snapshot.get("collections").and_then(Value::as_array)
+        .and_then(|cols| cols.iter().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())));
+    let config = collection
+        .and_then(|col| col.get("folderConfigs").and_then(Value::as_object))
+        .and_then(|configs| configs.get(&path));
+    let current_auth = config.and_then(|config| config.get("auth"));
+    let auth_type = {
+        let value = m(cx, "folder.config.authType");
+        if value.is_empty() {
+            current_auth.and_then(|auth| auth.get("type")).and_then(Value::as_str).unwrap_or("inherit").to_string()
+        } else {
+            value
+        }
+    };
+    let mut col = div().flex().flex_col().gap(px(6.));
+    let mut chips = div().flex().items_center().gap(px(5.)).flex_wrap();
+    for (key, text) in [
+        ("inherit", "继承上级"),
+        ("none", "无"),
+        ("bearer", "Bearer"),
+        ("basic", "Basic"),
+        ("apiKey", "API Key"),
+    ] {
+        let key_owned = key;
+        chips = chips.child(chip(cx, text, auth_type == key, move || {
+            Intent::SetModalField("folder.config.authType".into(), key_owned.into())
+        }));
+    }
+    col = col.child(chips);
+    match auth_type.as_str() {
+        "bearer" => col = col.child(super::widgets::field(cx, "modal:folder.config.token", "Token 或 {{token}}")),
+        "basic" => col = col.child(super::widgets::field(cx, "modal:folder.config.username", "用户名"))
+            .child(super::widgets::field(cx, "modal:folder.config.password", "密码")),
+        "apiKey" => col = col.child(super::widgets::field(cx, "modal:folder.config.key", "Header / Query 名"))
+            .child(super::widgets::field(cx, "modal:folder.config.value", "值")),
+        _ => col = col.child(label("继承上级 = 未配置覆盖；显式「无」会关闭父级鉴权。", 10., p.ink_faint)),
+    }
+    col = col
+        .child(modal_field(
+            cx,
+            "folder.config.preScript",
+            "Pre-request 脚本（根 → 子文件夹 → 请求执行）",
+            "vars.set('baseUrl', 'https://api.example.com');",
+            Some(84.),
+        ))
+        .child(modal_field(
+            cx,
+            "folder.config.postScript",
+            "Post-response 脚本（请求 → 子文件夹 → 父文件夹执行）",
+            "test('状态 2xx', response.status >= 200 && response.status < 300);",
+            Some(84.),
+        ));
+    let auth_type_static = m_static(cx.snap, "folder.config.authType");
+    let token_static = m_static(cx.snap, "folder.config.token");
+    let username_static = m_static(cx.snap, "folder.config.username");
+    let password_static = m_static(cx.snap, "folder.config.password");
+    let key_static = m_static(cx.snap, "folder.config.key");
+    let value_static = m_static(cx.snap, "folder.config.value");
+    let pre_script_static = m_static(cx.snap, "folder.config.preScript");
+    let post_script_static = m_static(cx.snap, "folder.config.postScript");
+    let save = primary_button(cx, "folder-config-save", "保存文件夹配置", move || {
+        let mut auth = match auth_type_static.as_str() {
+            "none" => json!({ "type": "none" }),
+            "bearer" => json!({ "type": "bearer", "token": token_static.clone() }),
+            "basic" => json!({ "type": "basic", "username": username_static.clone(), "password": password_static.clone() }),
+            "apiKey" => json!({ "type": "apiKey", "key": key_static.clone(), "value": value_static.clone(), "location": "header" }),
+            _ => Value::Null,
+        };
+        if auth.get("type").and_then(Value::as_str) == Some("apiKey")
+            && value_static.trim().is_empty()
+            && !token_static.trim().is_empty()
+        {
+            auth["value"] = json!(token_static.clone());
+        }
+        Intent::CollectionOp(json!({
+            "op": "set-folder-config",
+            "collectionId": collection_id.clone(),
+            "path": path.clone(),
+            "auth": auth,
+            "preScript": pre_script_static.clone(),
+            "postScript": post_script_static.clone(),
+        }))
+    });
+    col.child(row_actions(cx, div().child(save)))
 }
 
 fn request_create_body(cx: &Cx<'_>) -> Div {
@@ -1447,6 +1546,7 @@ fn modal_overlay_inner(
         "confirm-delete-collection" => ("删除集合", "集合及接口移入回收站", 520., confirm_delete_collection_body(cx)),
         "collection-actions" => ("集合操作", "右键集合的快捷操作", 560., collection_actions_body(cx)),
         "collection-auth" => ("集合鉴权", "集合下的请求可选择继承此鉴权配置", 620., collection_auth_body(cx)),
+        "folder-config" => ("文件夹配置", "文件夹级鉴权与前 / 后置脚本，子文件夹与请求可继承", 640., folder_config_body(cx)),
         "request-create" => ("新建接口", "在集合下创建新请求并打开标签页", 520., request_create_body(cx)),
         "request-actions" => ("接口操作", "右键接口的快捷操作", 620., request_actions_body(cx)),
         "case-create" => ("新建用例", "由接口/草稿创建可重复执行的用例", 560., case_create_body(cx)),

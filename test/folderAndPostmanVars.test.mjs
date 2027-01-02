@@ -160,12 +160,12 @@ test("Postman ::name 写法归一化为 {{name}}", () => {
   assert.equal(result.collections[0].items[0].url, "{{baseUrl}}/api/v1/users");
 });
 
-test("已声明且有默认值的 :name 路径变量转为 {{name}} 并登记进环境", () => {
+test("已声明且有默认值的 :name 路径变量转为 {{name}} 并登记进集合变量", () => {
   const result = importPostman(POSTMAN_MIXED);
   const item = result.collections[0].items[1];
   assert.equal(item.url, "{{baseUrl}}/users/{{userId}}");
-  const env = result.environments[0];
-  assert.ok(env.variables.some((v) => v.key === "userId" && v.value === "42"));
+  const variables = result.collections[0].variables;
+  assert.ok(variables.some((v) => v.key === "userId" && v.value === "42"));
 });
 
 test("Postman 动态变量导入：仅毫秒时间戳改写，其余保留原生写法", () => {

@@ -61,16 +61,58 @@ export function collectionAuth(collection: Collection | undefined): AuthSpec {
   return auth && !isInheritAuth(auth) ? auth : NONE_AUTH;
 }
 
-/** Resolve a request's auth to a concrete variant. */
-export function resolveAuth(
-  request: Pick<RequestDraft, "id" | "auth">,
+/**
+ * Folder-level auth overrides, resolved from the deepest folder with an
+ * explicit (non-`inherit`) auth. A folder explicitly set to `none` disables
+ * collection auth for that subtree.
+ */
+export function folderAuth(
+  collection: Collection | undefined,
+  folder: string | undefined,
+): AuthSpec | undefined {
+  const configs = collection?.folderConfigs;
+  if (!configs || !folder) return undefined;
+  const segments = folder.split("/").map((segment) => segment.trim()).filter(Boolean);
+  let current: AuthSpec | undefined;
+  let path = "";
+  for (const segment of segments) {
+    path = path ? `${path}/${segment}` : segment;
+    const auth = configs[path]?.auth;
+    if (auth && !isInheritAuth(auth)) current = auth;
+  }
+  return current;
+}
+
+/** Folder of the interface (or the case copy's owner interface). */
+export function folderOfRequest(
+  request: Pick<RequestDraft, "id" | "folder">,
   collections: Collection[] | undefined,
   ownerRequestId?: string,
+): string {
+  for (const id of [request.id, ownerRequestId]) {
+    if (!id) continue;
+    for (const collection of collections ?? []) {
+      const item = (collection.items ?? []).find((candidate) => candidate.id === id);
+      if (item) return item.folder ?? request.folder ?? "";
+    }
+  }
+  return request.folder ?? "";
+}
+
+/** Resolve a request's auth to a concrete variant. */
+export function resolveAuth(
+  request: Pick<RequestDraft, "id" | "auth" | "folder">,
+  collections: Collection[] | undefined,
+  ownerRequestId?: string,
+  cases?: ApiCase[],
 ): AuthSpec {
   const auth = request.auth;
   if (!auth) return NONE_AUTH;
   if (!isInheritAuth(auth)) return auth;
-  return collectionAuth(findCollectionOfRequest(collections, request.id, ownerRequestId));
+  const owner = ownerRequestId ?? caseOwnerRequestId(request, cases);
+  const collection = findCollectionOfRequest(collections, request.id, owner);
+  const folder = folderOfRequest(request, collections, owner);
+  return folderAuth(collection, folder) ?? collectionAuth(collection);
 }
 
 /**
@@ -89,7 +131,7 @@ export function resolveRequestAuth(
   const owner =
     ownerRequestId ??
     (isInheritAuth(request.auth) ? caseOwnerRequestId(request, cases) : undefined);
-  const auth = resolveAuth(request, collections, owner);
+  const auth = resolveAuth(request, collections, owner, cases);
   return auth === request.auth ? request : { ...request, auth };
 }
 

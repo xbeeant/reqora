@@ -1180,6 +1180,7 @@ pub fn modal_field(cx: &Cx<'_>, key: &str, title: &str, placeholder: &str, heigh
 pub fn is_textarea_key(key: &str) -> bool {
     matches!(key,
         "import.text" | "env.import.text" | "curl.text" | "bulk.text" | "ai.prompt"
+        | "folder.config.preScript" | "folder.config.postScript"
         | "mock.rule.body" | "mock.rule.conditionsText" | "mock.rule.headersText"
         | "model.gen.sample" | "doc.create.body" | "step.dbSql"
         | "step.dbExtracts" | "step.dbAsserts" | "dataset.csv"

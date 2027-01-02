@@ -53,3 +53,46 @@ test("collection scripts fill in empty global slots", () => {
   assert.equal(merged.globalPreScript, collection.preScript);
   assert.equal(merged.globalPostScript, collection.postScript);
 });
+
+const folderCollection = {
+  ...collection,
+  folderConfigs: {
+    "用户": { preScript: "pre('parent');", postScript: "post('parent');" },
+    "用户/订单": { preScript: "pre('child');", postScript: "post('child');" },
+  },
+  items: [{ ...request, folder: "用户/订单" }],
+};
+const nestedRequest = folderCollection.items[0];
+
+test("withCollectionScripts runs collection → folder (root → leaf) pre and reverse post", () => {
+  const merged = withCollectionScripts(settings, nestedRequest, [folderCollection]);
+  const pre = merged.globalPreScript;
+  const post = merged.globalPostScript;
+  assert.ok(pre.indexOf("collection") < pre.indexOf("pre('parent')"));
+  assert.ok(pre.indexOf("pre('parent')") < pre.indexOf("pre('child')"));
+  assert.ok(pre.indexOf("pre('child')") < pre.indexOf("settings"));
+  assert.ok(post.indexOf("settings post") < post.indexOf("post('child')"));
+  assert.ok(post.indexOf("post('child')") < post.indexOf("post('parent')"));
+  assert.ok(post.indexOf("post('parent')") < post.indexOf("collection post"));
+});
+
+test("collectionScriptsFor reports contributing folder paths and inherits through case copies", () => {
+  const found = collectionScriptsFor(nestedRequest, [folderCollection]);
+  assert.deepEqual(found.folderPaths, ["用户", "用户/订单"]);
+  assert.match(found.pre, /pre\('child'\)/);
+
+  const copy = { ...nestedRequest, id: "case-copy-2", folder: "" };
+  const viaOwner = collectionScriptsFor(copy, [folderCollection], nestedRequest.id);
+  assert.match(viaOwner.pre, /pre\('child'\)/, "用例副本通过 ownerRequestId 继承原接口文件夹脚本");
+
+  // Deeper folder without scripts still inherits the parent folder's scripts.
+  const deep = { ...nestedRequest, folder: "用户/订单/明细" };
+  const inherited = collectionScriptsFor(deep, [folderCollection]);
+  assert.deepEqual(inherited.folderPaths, ["用户", "用户/订单"]);
+});
+
+test("no folder config means the original settings object is returned unchanged", () => {
+  const plain = { ...collection, preScript: "", postScript: "", items: [{ ...request, folder: "不存在" }] };
+  const merged = withCollectionScripts(settings, { ...request, folder: "不存在" }, [plain]);
+  assert.equal(merged, settings, "无任何集合/文件夹脚本时原样返回 settings");
+});

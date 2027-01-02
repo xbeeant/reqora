@@ -90,9 +90,17 @@ fn runtime() -> Result<&'static Runtime, String> {
             .map_err(|error| format!("保险库不可用: {error}"))?;
         let history = HistoryStore::new(&data_dir, vault)
             .map_err(|error| format!("历史库不可用: {error}"))?;
+        let mut cookies = CookieStore::default();
+        if let Ok(saved) = store.load_cookies() {
+            for cookie in saved {
+                if let Ok(cookie) = serde_json::from_value::<StoredCookie>(cookie) {
+                    let _ = cookies.restore(cookie);
+                }
+            }
+        }
         let http = HttpService {
             config,
-            cookies: Arc::new(Mutex::new(CookieStore::default())),
+            cookies: Arc::new(Mutex::new(cookies)),
         };
         let mcp = reqora_lib::service::mcp::McpManager::default();
         let grpc = Arc::new(reqora_lib::service::grpc::GrpcManager::default());
@@ -913,7 +921,13 @@ async fn send_spec_cancellable(spec: RequestSpec, _settings: &Value) -> Value {
     tokio::select! {
         biased;
         _ = token.wait() => error_response(&method, &url, "cancelled", "请求已取消"),
-        result = rt.http.execute(spec, "gpui") => match result {
+        result = async {
+            let outcome = rt.http.execute(spec, "gpui").await;
+            if let Ok(mut store) = rt.http.cookies.lock() {
+                store.retire_expired();
+            }
+            outcome
+        } => match result {
             Ok(payload) => serde_json::to_value(payload).unwrap_or_else(|_| error_response(&method, &url, "serialize", "响应序列化失败")),
             Err(error) => error_response(&method, &url, error.code(), &ErrorPayload::new(&error, "gpui").message),
         },
@@ -1819,10 +1833,21 @@ pub fn cookie_list() -> Value {
         .unwrap_or_default()
 }
 
+fn serialize_cookies(store: &CookieStore) -> Result<Value, String> {
+    let cookies = store.list();
+    serde_json::to_value(&cookies).map_err(|error| format!("Cookie 序列化失败: {error}"))
+}
+
 pub fn cookie_clear() {
     if let Ok(rt) = runtime()
         && let Ok(mut store) = rt.http.cookies.lock() {
             store.clear_all();
+            let read_result = rt.store.read().map(|guard| guard.save_cookies(&[]));
+            match read_result {
+                Err(_) => eprintln!("Cookie 清除失败: 工作区存储锁不可用"),
+                Ok(Err(error)) => eprintln!("Cookie 清除失败: {error}"),
+                Ok(Ok(())) => {}
+            }
         }
 }
 
@@ -1867,7 +1892,13 @@ pub fn cookie_set(payload: &Value) -> Result<Value, String> {
     store
         .upsert(cookie)
         .map_err(|error| safe_message(&error))?;
-    serde_json::to_value(store.list()).map_err(|error| format!("Cookie 序列化失败: {error}"))
+    let value = serialize_cookies(&store)?;
+    rt.store
+        .read()
+        .map_err(|_| "工作区存储锁不可用".to_string())?
+        .save_cookies(value.as_array().cloned().unwrap_or_default().as_slice())
+        .map_err(|error| format!("Cookie 持久化失败: {error}"))?;
+    Ok(value)
 }
 
 pub fn cookie_remove(payload: &Value) -> Result<Value, String> {
@@ -1893,7 +1924,13 @@ pub fn cookie_remove(payload: &Value) -> Result<Value, String> {
         .lock()
         .map_err(|_| "Cookie 罐当前不可用".to_string())?;
     store.remove(domain, path, name);
-    serde_json::to_value(store.list()).map_err(|error| format!("Cookie 序列化失败: {error}"))
+    let value = serialize_cookies(&store)?;
+    rt.store
+        .read()
+        .map_err(|_| "工作区存储锁不可用".to_string())?
+        .save_cookies(value.as_array().cloned().unwrap_or_default().as_slice())
+        .map_err(|error| format!("Cookie 持久化失败: {error}"))?;
+    Ok(value)
 }
 
 /// OpenAI-compatible chat completion through `reqora-lib::service::ai`.

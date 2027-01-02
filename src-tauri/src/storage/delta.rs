@@ -844,11 +844,15 @@ pub(crate) fn read_changed_entities(
                         serde_json::from_str(&auth).unwrap_or(Value::Null),
                     );
                 }
-                // 显式登记的空文件夹列表（Collection.folders）从 data payload 读回。
-                if let Some(list) = item.get("folders").cloned()
-                    && list.is_array() {
-                        folder.insert("folders".into(), list);
+                // 集合行 data payload 的扩展字段（空文件夹、集合变量、文件夹
+                // 配置、集合脚本）原样读回，与整份快照读取保持一致。
+                for key in ["folders", "variables", "folderConfigs", "preScript", "postScript"] {
+                    if let Some(value) = item.get(key).cloned()
+                        && !value.is_null()
+                    {
+                        folder.insert(key.into(), value);
                     }
+                }
                 folder.insert("items".into(), json!([]));
                 entities.push(DeltaEntity {
                     domain,

@@ -9,6 +9,7 @@ use crate::scenario_tools::{
     substitute_variables, MAX_DATASET_ROWS,
 };
 use crate::state::{DesktopSnapshot, Intent, OpenTab, SideView, Snapshot};
+use crate::variable_tools::{VariablePreview, VariableSource};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1497,70 +1498,253 @@ fn active_env_id(state: &WorkspaceSnapshot) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
-pub(crate) fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
-    let mut vars = BTreeMap::new();
-    let envs = state.snapshot.get("environments").and_then(Value::as_array);
-    let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
-    let active = envs.and_then(|list| {
-        list.iter()
-            .find(|env| env.get("id").and_then(Value::as_str) == active_id)
-            .or_else(|| list.first())
-    });
-    if let Some(env) = active {
-        for row in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
-            if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
-                continue;
-            }
-            let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
-            let value = row.get("value").and_then(Value::as_str).unwrap_or_default();
-            if !key.is_empty() {
-                vars.insert(key.to_string(), value.to_string());
+fn kv_rows<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn folder_chain(folder: &str) -> Vec<String> {
+    let normalized = crate::transfer::normalize_folder_path(folder);
+    let mut chain = Vec::new();
+    let mut current = String::new();
+    for segment in normalized.split('/').filter(|segment| !segment.is_empty()) {
+        if !current.is_empty() {
+            current.push('/');
+        }
+        current.push_str(segment);
+        chain.push(current.clone());
+    }
+    chain
+}
+
+fn find_collection_item<'a>(
+    snapshot: &'a Value,
+    request_id: &str,
+    fallback_folder: &str,
+) -> Option<(&'a Value, String)> {
+    if request_id.is_empty() {
+        return None;
+    }
+    for collection in snapshot.get("collections").and_then(Value::as_array).into_iter().flatten() {
+        for item in collection.get("items").and_then(Value::as_array).into_iter().flatten() {
+            if item.get("id").and_then(Value::as_str) == Some(request_id) {
+                let raw = item.get("folder").and_then(Value::as_str).unwrap_or(fallback_folder);
+                return Some((collection, crate::transfer::normalize_folder_path(raw)));
             }
         }
     }
-    if let Some(extra) = state.draft.get("variables").and_then(Value::as_object) {
+    None
+}
+
+/// Locate the owning collection and folder of a request draft. Case copies use
+/// a fresh request id, so fall back through `cases[].requestId`; inline
+/// scenario requests fall back to a unique collection that owns the folder.
+fn request_scope_location<'a>(
+    state: &'a WorkspaceSnapshot,
+    request: &Value,
+) -> (Option<&'a Value>, String) {
+    let id = request.get("id").and_then(Value::as_str).unwrap_or_default();
+    let fallback = crate::transfer::normalize_folder_path(
+        request.get("folder").and_then(Value::as_str).unwrap_or_default(),
+    );
+    if let Some(hit) = find_collection_item(&state.snapshot, id, &fallback) {
+        return (Some(hit.0), hit.1);
+    }
+    let owner = state
+        .snapshot
+        .get("cases")
+        .and_then(Value::as_array)
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| {
+                    case.get("request").and_then(|request| request.get("id")).and_then(Value::as_str)
+                        == Some(id)
+                })
+                .and_then(|case| case.get("requestId"))
+                .and_then(Value::as_str)
+        });
+    if let Some(owner) = owner
+        && let Some(hit) = find_collection_item(&state.snapshot, owner, &fallback)
+    {
+        return (Some(hit.0), hit.1);
+    }
+    if !fallback.is_empty() {
+        let mut owners: Vec<&Value> = Vec::new();
+        for collection in state.snapshot.get("collections").and_then(Value::as_array).into_iter().flatten() {
+            let listed = collection.get("folders").and_then(Value::as_array).is_some_and(|folders| {
+                folders.iter().any(|folder| {
+                    folder
+                        .as_str()
+                        .map(crate::transfer::normalize_folder_path)
+                        .as_deref()
+                        == Some(fallback.as_str())
+                })
+            });
+            let has_item = collection.get("items").and_then(Value::as_array).is_some_and(|items| {
+                items.iter().any(|item| {
+                    let folder = crate::transfer::normalize_folder_path(
+                        item.get("folder").and_then(Value::as_str).unwrap_or_default(),
+                    );
+                    folder == fallback || folder.starts_with(&format!("{fallback}/"))
+                })
+            });
+            if listed || has_item {
+                owners.push(collection);
+            }
+        }
+        if owners.len() == 1 {
+            return (Some(owners[0]), fallback);
+        }
+    }
+    (None, fallback)
+}
+
+fn merge_variable_rows(vars: &mut BTreeMap<String, String>, rows: &[Value]) {
+    for row in rows {
+        if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            continue;
+        }
+        let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = row.get("value").and_then(Value::as_str).unwrap_or_default();
+        vars.insert(key.to_string(), value.to_string());
+    }
+}
+
+fn merge_variable_previews(
+    previews: &mut BTreeMap<String, VariablePreview>,
+    rows: &[Value],
+    source: VariableSource,
+) {
+    for row in rows {
+        if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            continue;
+        }
+        let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
+        if key.is_empty() {
+            continue;
+        }
+        let secret = row.get("secret").and_then(Value::as_bool).unwrap_or(false);
+        let value = if secret {
+            String::new()
+        } else {
+            row.get("value").and_then(Value::as_str).unwrap_or_default().to_string()
+        };
+        previews.insert(
+            key.to_string(),
+            VariablePreview { key: key.to_string(), value, source },
+        );
+    }
+}
+
+fn active_environment(state: &WorkspaceSnapshot) -> Option<&Value> {
+    let envs = state.snapshot.get("environments").and_then(Value::as_array);
+    let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
+    envs.and_then(|list| {
+        list.iter()
+            .find(|env| env.get("id").and_then(Value::as_str) == active_id)
+            .or_else(|| list.first())
+    })
+}
+
+/// Resolve every variable scope for one request.
+///
+/// Precedence (low → high): global < folder chain < collection < active
+/// environment < request `variables` (iteration/data) < localVariables.
+pub(crate) fn scoped_variables(state: &WorkspaceSnapshot, request: &Value) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    merge_variable_rows(&mut vars, kv_rows(&state.snapshot, "globals"));
+    let (collection, folder) = request_scope_location(state, request);
+    if let Some(collection) = collection {
+        let configs = collection.get("folderConfigs").and_then(Value::as_object);
+        for path in folder_chain(&folder) {
+            if let Some(config) = configs.and_then(|map| map.get(&path)) {
+                merge_variable_rows(&mut vars, kv_rows(config, "variables"));
+            }
+        }
+        merge_variable_rows(&mut vars, kv_rows(collection, "variables"));
+    }
+    if let Some(env) = active_environment(state) {
+        merge_variable_rows(&mut vars, kv_rows(env, "variables"));
+    }
+    if let Some(extra) = request.get("variables").and_then(Value::as_object) {
         for (key, value) in extra {
             vars.insert(key.clone(), value.as_str().unwrap_or_default().to_string());
         }
     }
+    merge_variable_rows(&mut vars, kv_rows(&state.snapshot, "localVariables"));
     vars
+}
+
+/// Scoped autocomplete previews with winning scope + secret masking.
+pub(crate) fn scoped_variable_previews(
+    state: &WorkspaceSnapshot,
+    request: &Value,
+) -> Vec<VariablePreview> {
+    let mut map: BTreeMap<String, VariablePreview> = BTreeMap::new();
+    merge_variable_previews(&mut map, kv_rows(&state.snapshot, "globals"), VariableSource::Global);
+    let (collection, folder) = request_scope_location(state, request);
+    if let Some(collection) = collection {
+        let configs = collection.get("folderConfigs").and_then(Value::as_object);
+        for path in folder_chain(&folder) {
+            if let Some(config) = configs.and_then(|map| map.get(&path)) {
+                merge_variable_previews(&mut map, kv_rows(config, "variables"), VariableSource::Folder);
+            }
+        }
+        merge_variable_previews(&mut map, kv_rows(collection, "variables"), VariableSource::Collection);
+    }
+    if let Some(env) = active_environment(state) {
+        merge_variable_previews(&mut map, kv_rows(env, "variables"), VariableSource::Environment);
+    }
+    if let Some(extra) = request.get("variables").and_then(Value::as_object) {
+        for (key, value) in extra {
+            map.insert(
+                key.clone(),
+                VariablePreview {
+                    key: key.clone(),
+                    value: value.as_str().unwrap_or_default().to_string(),
+                    source: VariableSource::Data,
+                },
+            );
+        }
+    }
+    merge_variable_previews(
+        &mut map,
+        kv_rows(&state.snapshot, "localVariables"),
+        VariableSource::Local,
+    );
+    let mut out: Vec<VariablePreview> = map.into_values().collect();
+    out.sort_by_key(|preview| std::cmp::Reverse(preview.source.rank()));
+    out
+}
+
+pub(crate) fn request_variable_previews(state: &WorkspaceSnapshot) -> Vec<VariablePreview> {
+    scoped_variable_previews(state, &state.draft)
+}
+
+pub(crate) fn env_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, String> {
+    scoped_variables(state, &state.draft)
 }
 
 /// Environment values offered as autocomplete previews. Secret rows keep their
 /// key available for completion but never expose the stored value to the UI.
+#[cfg(test)]
 pub(crate) fn env_variable_previews(state: &WorkspaceSnapshot) -> Vec<(String, String)> {
-    let mut vars = BTreeMap::new();
-    let envs = state.snapshot.get("environments").and_then(Value::as_array);
-    let active_id = state.snapshot.get("activeEnvironmentId").and_then(Value::as_str);
-    let active = envs.and_then(|list| {
-        list.iter()
-            .find(|env| env.get("id").and_then(Value::as_str) == active_id)
-            .or_else(|| list.first())
-    });
-    if let Some(env) = active {
-        for row in env.get("variables").and_then(Value::as_array).into_iter().flatten() {
-            if !row.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
-                continue;
-            }
-            let key = row.get("key").and_then(Value::as_str).unwrap_or_default().trim();
-            if key.is_empty() {
-                continue;
-            }
-            let secret = row.get("secret").and_then(Value::as_bool).unwrap_or(false);
-            let value = if secret { "" } else { row.get("value").and_then(Value::as_str).unwrap_or_default() };
-            vars.insert(key.to_string(), value.to_string());
-        }
-    }
-    if let Some(extra) = state.draft.get("variables").and_then(Value::as_object) {
-        for (key, value) in extra {
-            vars.insert(key.clone(), value.as_str().unwrap_or_default().to_string());
-        }
-    }
-    vars.into_iter().collect()
+    request_variable_previews(state)
+        .into_iter()
+        .map(|preview| (preview.key, preview.value))
+        .collect()
 }
 
 fn recompute_preview(state: &mut WorkspaceSnapshot) {
-    let vars = env_variables(state);
+    let draft = state.draft.clone();
+    let vars = scoped_variables(state, &draft);
     let url = state.draft.get("url").and_then(Value::as_str).unwrap_or_default().to_string();
     let mut missing = Vec::new();
     let mut out = String::with_capacity(url.len());
@@ -2437,30 +2621,35 @@ fn record_history(
     }
 }
 
+/// Deepest folder-level auth override (root → leaf), ignoring `inherit`.
+fn folder_auth_for(collection: &Value, folder: &str) -> Option<Value> {
+    let configs = collection.get("folderConfigs").and_then(Value::as_object)?;
+    let mut found: Option<Value> = None;
+    for segment in folder_chain(folder) {
+        if let Some(auth) = configs
+            .get(&segment)
+            .and_then(|config| config.get("auth"))
+            .filter(|auth| auth.get("type").and_then(Value::as_str).is_some_and(|kind| kind != "inherit"))
+        {
+            found = Some(auth.clone());
+        }
+    }
+    found
+}
+
 pub(crate) fn collection_auth_for_draft(state: &WorkspaceSnapshot, draft: &Value) -> Value {
     let auth_type = draft.get("auth").and_then(|a| a.get("type")).and_then(Value::as_str).unwrap_or("none");
     if auth_type != "inherit" {
         return draft.clone();
     }
-    let id = draft.get("id").and_then(Value::as_str).unwrap_or_default();
-    let snap = &state.snapshot;
-    // Cases keep a copy of the interface request with a fresh id; map the copy
-    // back to its interface id through the case list (Web `caseOwnerRequestId`).
-    let owner_id = snap.get("cases").and_then(Value::as_array).and_then(|cases| {
-        cases.iter().find(|case| {
-            case.get("request").and_then(|request| request.get("id")).and_then(Value::as_str) == Some(id)
-        }).and_then(|case| case.get("requestId")).and_then(Value::as_str).map(str::to_string)
+    // Cases keep a copy of the interface request with a fresh id; folder and
+    // collection resolution maps back to the owning interface (same as Web
+    // `requestScopeLocation` / `caseOwnerRequestId`).
+    let (collection, folder) = request_scope_location(state, draft);
+    let inherited = collection.and_then(|col| {
+        folder_auth_for(col, &folder)
+            .or_else(|| col.get("auth").cloned())
     });
-    let collection_for = |request_id: &str| -> Option<Value> {
-        snap.get("collections").and_then(Value::as_array).and_then(|cols| {
-            cols.iter().find(|col| {
-                col.get("items").and_then(Value::as_array).map(|items| {
-                    items.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(request_id))
-                }).unwrap_or(false)
-            }).and_then(|col| col.get("auth")).cloned()
-        })
-    };
-    let inherited = collection_for(id).or_else(|| owner_id.as_deref().and_then(collection_for));
     match inherited {
         Some(auth) if auth.get("type").and_then(Value::as_str) != Some("inherit") => {
             let mut next = draft.clone();
@@ -3953,6 +4142,46 @@ fn apply_collection_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str())) {
                     col["auth"] = auth;
                 }
+            state.modal.clear();
+        }
+        "set-folder-config" => {
+            let collection_id = str_at("collectionId");
+            let raw_path = str_at("path");
+            let path = crate::transfer::normalize_folder_path(&raw_path);
+            if path.is_empty() {
+                return;
+            }
+            if let Some(cols) = state.snapshot.get_mut("collections").and_then(Value::as_array_mut)
+                && let Some(col) = cols.iter_mut().find(|col| col.get("id").and_then(Value::as_str) == Some(collection_id.as_str()))
+            {
+                let configs = field_mut(col, "folderConfigs", || json!({}));
+                if let Some(map) = configs.as_object_mut() {
+                    let auth = payload.get("auth").cloned().unwrap_or(Value::Null);
+                    let mut config = serde_json::Map::new();
+                    if let Some(auth) = auth.as_object().filter(|auth| auth.get("type").and_then(Value::as_str).is_some_and(|kind| kind != "inherit")) {
+                        config.insert("auth".into(), Value::Object(auth.clone()));
+                    }
+                    for key in ["preScript", "postScript"] {
+                        let value = payload.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+                        if value.trim().is_empty() {
+                            config.remove(key);
+                        } else {
+                            config.insert(key.into(), json!(value));
+                        }
+                    }
+                    if config.is_empty() {
+                        map.remove(&path);
+                    } else {
+                        config.insert("updatedAt".into(), json!(now_ms()));
+                        map.insert(path.clone(), Value::Object(config));
+                    }
+                    if map.is_empty()
+                        && let Some(obj) = col.as_object_mut() {
+                            obj.remove("folderConfigs");
+                        }
+                    toast(state, "ok", format!("已保存文件夹配置：{path}"));
+                }
+            }
             state.modal.clear();
         }
         "toggle-expand" => {
@@ -14365,5 +14594,120 @@ mod p1_p2_regression_tests {
                 .collect();
             assert_eq!(ids.len(), rows.len(), "duplicate row id in {rows:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_scope_tests {
+    use super::*;
+    use crate::state::Intent;
+
+    #[test]
+    fn folder_config_auth_overrides_collection_auth_and_scripts_round_trip() {
+        let mut state = WorkspaceSnapshot { snapshot: json!({
+            "collections": [{
+                "id": "c1",
+                "name": "集合",
+                "auth": { "type": "bearer", "token": "collection-token" },
+                "items": [
+                    { "id": "r-parent", "name": "父请求", "folder": "父", "auth": { "type": "inherit" } },
+                    { "id": "r-child", "name": "子请求", "folder": "父/子", "auth": { "type": "inherit" } },
+                    { "id": "r-none", "name": "关闭", "folder": "公开", "auth": { "type": "inherit" } },
+                ]
+            }],
+            "environments": [],
+            "settings": {},
+        }), ..Default::default() };
+        let set = |state: WorkspaceSnapshot, path: &str, auth: Value| -> WorkspaceSnapshot {
+            let payload = json!({
+                "op": "set-folder-config",
+                "collectionId": "c1",
+                "path": path,
+                "auth": auth,
+                "preScript": "pre(parent);",
+                "postScript": "post(parent);",
+            });
+            smol::block_on(apply(1, state, Intent::CollectionOp(payload)))
+        };
+        state = set(state, " 父 / 子 ", json!({ "type": "apiKey", "key": "X-Key", "value": "v", "location": "header" }));
+        let configs = state.snapshot["collections"][0]["folderConfigs"].as_object().unwrap();
+        assert_eq!(configs.len(), 1);
+        let config = &configs["父/子"];
+        assert_eq!(config["auth"]["key"], "X-Key");
+        assert_eq!(config["preScript"], "pre(parent);");
+        assert_eq!(config["postScript"], "post(parent);");
+
+        // Deepest folder auth wins over collection; explicit none disables it;
+        // unrelated folders still inherit the collection.
+        let parent = collection_auth_for_draft(&state, &json!({ "id": "r-parent", "folder": "父", "auth": { "type": "inherit" } }));
+        assert_eq!(parent["auth"]["type"], "bearer");
+        let child = collection_auth_for_draft(&state, &json!({ "id": "r-child", "folder": "父/子", "auth": { "type": "inherit" } }));
+        assert_eq!(child["auth"]["type"], "apiKey");
+        state = set(state, "公开", json!({ "type": "none" }));
+        let none = collection_auth_for_draft(&state, &json!({ "id": "r-none", "folder": "公开", "auth": { "type": "inherit" } }));
+        assert_eq!(none["auth"]["type"], "none");
+
+        // Saving `inherit` with scripts removed removes the override entirely;
+        // removing the last config also removes the `folderConfigs` object.
+        let clear = |state: WorkspaceSnapshot, path: &str| -> WorkspaceSnapshot {
+            let payload = json!({
+                "op": "set-folder-config",
+                "collectionId": "c1",
+                "path": path,
+                "auth": Value::Null,
+                "preScript": "",
+                "postScript": "",
+            });
+            smol::block_on(apply(1, state, Intent::CollectionOp(payload)))
+        };
+        state = clear(state, "父/子");
+        if let Some(configs) = state.snapshot["collections"][0].get("folderConfigs").and_then(Value::as_object) {
+            assert!(configs.get("父/子").is_none());
+        }
+        state = clear(state, "父");
+        state = clear(state, "公开");
+        assert!(state.snapshot["collections"][0].get("folderConfigs").is_none());
+    }
+
+    #[test]
+    fn scoped_variable_resolution_follows_folder_collection_env_data_local() {
+        let state = WorkspaceSnapshot { snapshot: json!({
+            "globals": [{ "id": "g1", "key": "host", "value": "global" }, { "id": "g2", "key": "onlyGlobal", "value": "g" }],
+            "localVariables": [{ "id": "l1", "key": "localOnly", "value": "l" }],
+            "collections": [{
+                "id": "c1",
+                "name": "集合",
+                "variables": [{ "id": "cv", "key": "host", "value": "collection" }],
+                "folderConfigs": {
+                    "父": { "variables": [{ "id": "fv", "key": "folderOnly", "value": "parent" }] },
+                    "父/子": { "variables": [{ "id": "cfv", "key": "host", "value": "folder-child" }] },
+                },
+                "items": [{ "id": "r1", "name": "r", "folder": "父/子" }]
+            }],
+            "environments": [{ "id": "e1", "name": "env", "variables": [{ "id": "ev", "key": "host", "value": "env" }] }],
+            "activeEnvironmentId": "e1",
+            "settings": {},
+        }), ..Default::default() };
+        let request = json!({ "id": "r1", "folder": "父/子" });
+        let mut vars = scoped_variables(&state, &request);
+        assert_eq!(vars.get("host").map(String::as_str), Some("env"));
+        assert_eq!(vars.get("folderOnly").map(String::as_str), Some("parent"));
+        assert_eq!(vars.get("onlyGlobal").map(String::as_str), Some("g"));
+
+        vars.insert("host".into(), "data".into());
+        let data_state = state.clone();
+        let mut with_data = data_state;
+        with_data.draft = request.clone();
+        assert_eq!(
+            scoped_variables(&with_data, &request).get("host").map(String::as_str),
+            Some("env"),
+            "request.variables is not stored in the draft by this helper"
+        );
+
+        let previews = scoped_variable_previews(&state, &request);
+        let host = previews.iter().find(|preview| preview.key == "host").unwrap();
+        assert_eq!(host.source, VariableSource::Environment);
+        assert_eq!(host.value, "env");
+        assert!(previews.iter().any(|preview| preview.key == "localOnly" && preview.source == VariableSource::Local));
     }
 }

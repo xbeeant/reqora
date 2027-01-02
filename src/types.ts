@@ -520,6 +520,19 @@ export interface DownloadResult {
   size: number;
 }
 
+/**
+ * Per-folder configuration (variables / auth / scripts). Keyed by the folder
+ * path (e.g. "用户/订单") inside `Collection.folderConfigs`. A folder inherits
+ * from its parent folders; deeper folders and the request itself win.
+ */
+export interface FolderConfig {
+  variables?: KeyValue[];
+  auth?: AuthSpec;
+  preScript?: string;
+  postScript?: string;
+  updatedAt?: number;
+}
+
 export interface Collection {
   id: string;
   name: string;
@@ -549,6 +562,16 @@ export interface Collection {
    */
   preScript?: string;
   postScript?: string;
+  /**
+   * Collection-scope variables. Precedence (low → high):
+   * global < folder < collection < environment < iteration/data < local.
+   */
+  variables?: KeyValue[];
+  /**
+   * Folder-scope configuration keyed by normalized folder path. Optional for
+   * backwards compatibility with existing snapshots.
+   */
+  folderConfigs?: Record<string, FolderConfig>;
 }
 
 export interface Environment {
@@ -946,6 +969,13 @@ export interface WorkspaceSnapshot {
   seeded: boolean;
   collections: Collection[];
   environments: Environment[];
+  /**
+   * Global-scope variables (lowest precedence). Optional for backwards
+   * compatibility with existing snapshots.
+   */
+  globals?: KeyValue[];
+  /** Local / session-scope variables (highest precedence). */
+  localVariables?: KeyValue[];
   activeEnvironmentId: string | null;
   history: HistoryEntry[];
   /** Single-interface test cases, flat list keyed by requestId. */

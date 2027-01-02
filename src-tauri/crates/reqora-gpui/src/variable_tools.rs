@@ -4,23 +4,53 @@
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VariableSource { Environment, Path, Dynamic }
+pub enum VariableSource { Global, Folder, Collection, Environment, Data, Local, Path, Dynamic }
 
 impl VariableSource {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Global => "全局变量",
+            Self::Folder => "文件夹变量",
+            Self::Collection => "集合变量",
             Self::Environment => "环境变量",
+            Self::Data => "数据 / 迭代变量",
+            Self::Local => "本地 / 会话变量",
             Self::Path => "路径参数",
             Self::Dynamic => "动态变量",
         }
     }
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Global => "global",
+            Self::Folder => "folder",
+            Self::Collection => "collection",
             Self::Environment => "environment",
+            Self::Data => "data",
+            Self::Local => "local",
             Self::Path => "path",
             Self::Dynamic => "dynamic",
         }
     }
+    /// Lowest → highest precedence. Path/dynamic are display-only.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Global => 0,
+            Self::Folder => 1,
+            Self::Collection => 2,
+            Self::Environment => 3,
+            Self::Data => 4,
+            Self::Local => 5,
+            Self::Path => 6,
+            Self::Dynamic => 7,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariablePreview {
+    pub key: String,
+    pub value: String,
+    pub source: VariableSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,23 +302,26 @@ fn path_variable_keys(url: &str) -> Vec<String> {
     keys
 }
 
-pub fn collect_variable_suggestions(
-    environment_variables: &[(String, String)],
+pub fn collect_scoped_variable_suggestions(
+    scopes: &[VariablePreview],
     url: &str,
 ) -> Vec<VariableSuggestion> {
     let mut out = Vec::new();
     let mut taken: HashSet<String> = HashSet::new();
-    for (key, value) in environment_variables {
-        let key = key.trim();
+    let mut ordered: Vec<&VariablePreview> = scopes.iter().collect();
+    // Highest precedence first; stable so equal-rank insertion order survives.
+    ordered.sort_by_key(|preview| std::cmp::Reverse(preview.source.rank()));
+    for preview in ordered {
+        let key = preview.key.trim();
         if key.is_empty() || !taken.insert(key.to_string()) {
             continue;
         }
         out.push(VariableSuggestion {
             key: key.to_string(),
             insert: format!("{{{{{key}}}}}"),
-            source: VariableSource::Environment,
-            value: Some(value.clone()),
-            detail: None,
+            source: preview.source,
+            value: Some(preview.value.clone()),
+            detail: Some(preview.source.label().to_string()),
         });
     }
     for key in path_variable_keys(url) {
@@ -319,6 +352,21 @@ pub fn collect_variable_suggestions(
         });
     }
     out
+}
+
+pub fn collect_variable_suggestions(
+    environment_variables: &[(String, String)],
+    url: &str,
+) -> Vec<VariableSuggestion> {
+    let scopes: Vec<VariablePreview> = environment_variables
+        .iter()
+        .map(|(key, value)| VariablePreview {
+            key: key.clone(),
+            value: value.clone(),
+            source: VariableSource::Environment,
+        })
+        .collect();
+    collect_scoped_variable_suggestions(&scopes, url)
 }
 
 pub fn filter_variable_suggestions(
