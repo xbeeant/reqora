@@ -16,6 +16,7 @@ pub enum SideView {
     Models,
     Docs,
     History,
+    OpenApi,
 }
 
 impl SideView {
@@ -24,6 +25,7 @@ impl SideView {
             Self::Apis => "apis", Self::Cases => "cases", Self::Scenarios => "scenarios",
             Self::Suites => "suites", Self::Models => "models", Self::Docs => "docs",
             Self::History => "history",
+            Self::OpenApi => "openapi",
         }
     }
 
@@ -36,6 +38,7 @@ impl SideView {
             Self::Models => "模型",
             Self::Docs => "文档",
             Self::History => "历史",
+            Self::OpenApi => "OpenAPI",
         }
     }
 }
@@ -390,6 +393,8 @@ pub enum Intent {
     ScenarioOp(serde_json::Value),
     SuiteOp(serde_json::Value),
     ModelOp(serde_json::Value),
+    /// OpenAPI specification designer mutations (info/servers/operation/schema/lint/export).
+    OpenApiOp(serde_json::Value),
     DocOp(serde_json::Value),
     /// Per-request API documentation edits (`ApiDocView`): update doc,
     /// param meta, response examples, response params, save example/case.
@@ -496,7 +501,7 @@ impl From<&str> for SideView {
         match value {
             "cases" => Self::Cases, "scenarios" => Self::Scenarios,
             "suites" => Self::Suites, "models" => Self::Models,
-            "docs" => Self::Docs, "history" => Self::History, _ => Self::Apis,
+            "docs" => Self::Docs, "history" => Self::History, "openapi" => Self::OpenApi, _ => Self::Apis,
         }
     }
 }

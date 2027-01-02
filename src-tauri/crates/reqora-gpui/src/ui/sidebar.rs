@@ -86,6 +86,7 @@ pub fn rail(cx: &Cx<'_>) -> Div {
         (SideView::Apis, IconName::Boxes, "apis", "core.view.apis"),
         (SideView::Cases, IconName::TestTube, "cases", "core.view.cases"),
         (SideView::Scenarios, IconName::ListChecks, "scenarios", "core.view.scenarios"),
+        (SideView::OpenApi, IconName::Braces, "openapi", "core.view.openapi"),
         (SideView::Models, IconName::Component, "models", "core.view.models"),
         (SideView::Docs, IconName::FileText, "docs", "core.view.docs"),
         (SideView::History, IconName::Clock, "history", "core.view.history"),
@@ -159,6 +160,7 @@ pub fn sidebar(cx: &Cx<'_>) -> Div {
         SideView::Cases => cases_list(cx),
         SideView::Scenarios => scenarios_list(cx),
         SideView::Suites => suites_list(cx),
+        SideView::OpenApi => openapi_designer_list(cx),
         SideView::Models => models_list(cx),
         SideView::Docs => docs_list(cx),
         SideView::History => history_list(cx),
@@ -725,6 +727,34 @@ fn suites_list(cx: &Cx<'_>) -> Div {
     let mut col = div().flex_1().min_h(px(0.)).flex().flex_col();
     col = col.child(list_header(cx, count_label, right));
     col.child(list_scroll(cx, body))
+}
+
+fn openapi_designer_list(cx: &Cx<'_>) -> Div {
+    let p = palette(cx.mode);
+    let nodes = crate::ui::openapi_designer_view::tree_nodes(&cx.snap.snapshot);
+    let node_count = nodes.len();
+    let selected = cx.snap.modal_fields.get("openapi.selected").map(String::as_str).unwrap_or("root");
+    let mut body = div().flex().flex_col().gap(px(1.)).py(px(4.));
+    for node in nodes {
+        let key = node.key.clone();
+        let mut intents = vec![Intent::OpenApiOp(serde_json::json!({ "op": "select", "key": key }))];
+        if node.kind == "operation" {
+            intents.push(Intent::SetModalField("oas.path".into(), node.path.clone()));
+            intents.push(Intent::SetModalField("oas.method".into(), node.method.to_ascii_uppercase()));
+            intents.push(Intent::SetModalField("oas.requestId".into(), node.request_id.clone().unwrap_or_default()));
+            intents.push(Intent::SetModalField("oas.summary".into(), node.detail.clone()));
+        }
+        let active = selected == node.key;
+        let indent = if node.kind == "operation" || node.kind == "schema" { 16. } else if node.kind == "path" { 8. } else { 2. };
+        let label_text = if node.kind == "operation" { format!("{}  {}", node.label, if node.detail.is_empty() { node.path.clone() } else { node.detail.clone() }) } else { node.label.clone() };
+        body = body.child(super::widgets::clickable_many(cx,
+            div().pl(px(8. + indent)).pr(px(6.)).py(px(4.)).rounded(px(4.)).flex().items_center()
+                .bg(if active { p.brand[0] } else { p.surface.alpha(0.) })
+                .child(label(label_text, 10., if active { p.brand[6] } else { p.ink_soft })),
+            move || intents.clone()));
+    }
+    let header = list_header(cx, format!("OpenAPI · {node_count} 节点"), div());
+    div().flex_1().min_h(px(0.)).flex().flex_col().child(header).child(list_scroll(cx, body))
 }
 
 fn models_list(cx: &Cx<'_>) -> Div {

@@ -9984,6 +9984,7 @@ async fn apply_inner(
         Intent::TransferOp(payload) => { apply_transfer_op(&mut state, &payload).await; }
         Intent::RevisionOp(payload) => { apply_revision_op(&mut state, &payload); }
         Intent::ModelOp(payload) => { apply_model_op(&mut state, &payload); }
+        Intent::OpenApiOp(payload) => { crate::openapi_designer::apply_op(&mut state, &payload); }
         Intent::DocOp(payload) => { apply_doc_op(&mut state, &payload); }
         Intent::ApiDocOp(payload) => { apply_api_doc_op(&mut state, &payload); }
         Intent::CaseOp(payload) => {

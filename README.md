@@ -210,7 +210,8 @@ bun run supply-chain                          # 依赖供应链检查
 - **GPUI 功能差异（相对原 Web 工作台）**：暂不提供云端行级同步（Sync Data / CRDT 自动同步 / Git→Server 转换）、组织与邀请 CRUD GUI（可用后端 API 与 `/admin/` 控制台）、场景定时调度（`scheduleInterval`）与 MCP Expose 配置面板（改用 `reqora mcp --config` / `reqora mcp --allow-write` 手动配置 AI 客户端）。
 - **更新方式**：不支持自动下载安装更新，只支持 Ed25519 版本检查（`REQORA_UPDATE_MANIFEST_URL`）；升级需从 Releases 下载新版本。
 
-- 鉴权暂不支持 NTLM / Hawk / OAuth 1.0；Digest 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
+- OpenAPI：侧栏「OpenAPI」打开可视化规范设计器（文档树、info/servers/operation/schema 编辑、必填与 lint 校验、3.0.3/3.1.0 导出）；支持 OpenAPI 3.0/3.1 导入导出。
+- 鉴权暂不支持 Hawk / OAuth 1.0；Digest 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
 - Cookie 管理器的新增、覆盖、删除、清空与自动捕获会跨重启持久化；Cookie 值经项目保险库 AES-GCM 加密后存入 SQLite。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
 - MQTT 当前仅支持 `mqtt://` / `mqtts://` 的 TCP/TLS 直连；MQTT over WebSocket（`ws://` / `wss://`）暂未实现，界面会明确拒绝而不是按 TCP 发送。

@@ -15,7 +15,7 @@
 
 工作量：S（约 0.5–1 人日）、M（约 2–4 人日）、L（约 1 周以上）。
 
-本轮实际落地的四项是：**P0 统一变量作用域**、**文件夹级 auth / 脚本配置**、**Cookie 加密跨重启持久化** 与 **CLI run-collection**。
+本轮实际落地的四项是：**P0 统一变量作用域**、**文件夹级 auth / 脚本配置**、**Cookie 加密跨重启持久化** 与 **CLI run-collection**。第三批继续在此之上补齐剩余 P1 免费能力。
 
 ## 一、请求与调试
 
@@ -104,7 +104,7 @@
 | cURL / HTTPie / Hurl | 导入、代码生成/运行 | 三种导入器、curl 代码生成、Node/Rust CLI 传输 | 已对齐 | — |
 | HAR / Insomnia / Bruno / HTTP 文件 / YAML | 多格式迁移 | `transfer/{har,insomnia,bruno,httpFile,yaml}.ts`、GPUI 导入；有各自单测 | 已对齐 | — |
 | ZIP / 多 workspace 打包导入 | Postman/Apifox 可导入导出包 | 仅单文件；ZIP 与多 workspace 包明确拒绝 | P2 | M |
-| OpenAPI 规范可视化设计器 | Apifox 核心：接口定义即文档并可整体编辑/校验 | Reqora 有请求→OpenAPI 导入导出、数据模型 JSON Schema 校验和接口文档，但没有完整 OpenAPI 文档树/规范级编辑与 lint | P1 | L |
+| OpenAPI 规范可视化设计器 | Apifox 核心：接口定义即文档并可整体编辑/校验 | **本轮补齐（第三批）**：GPUI「OpenAPI」设计器提供 info/servers/security/paths/components schemas 文档树与侧栏导航；operation/schema 增删改、info/servers 编辑；`openapi_designer.rs` lint（info/path/server 必填、operationId 重复、无 summary、path 参数 required、缺失 $ref 与 securityScheme 引用）；直接写回现有 `collections[].items` / `dataModels`（不另建请求真相源），`openapiSpec` 元数据持久化到项目 SQLite `meta`；支持 3.0.3/3.1.0 脱敏导出与导入回写 | 本轮关闭 P1 | — |
 | 数据模型 / JSON Schema | Apifox 数据模型 | `DataModel`、引用、请求/响应绑定、Mock 派生与校验测试 | 已对齐 | — |
 | Markdown/HTML 文档站 | 生成、浏览、搜索、代码样例 | `collectionDoc.ts`、`docSitePayload.ts`、本地 HTML/Markdown、章节与错误码 | 已对齐 | — |
 | 公开文档发布 | Postman 公开 Workspace；Apifox 分享文档 | Reqora 有本地导出与可选自托管发布记录；公开 Web 工作台已按 owner 决策删除 | 非商用不补（云端托管） | — |

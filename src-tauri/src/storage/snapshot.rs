@@ -738,6 +738,10 @@ pub(crate) fn store_snapshot(
         meta.push((key, serde_json::to_string(&value)
             .map_err(|error| AppError::Storage(format!("序列化 meta 失败: {error}")))?));
     }
+    if let Some(spec) = object.get("openapiSpec") {
+        meta.push(("openapiSpec", serde_json::to_string(spec)
+            .map_err(|error| AppError::Storage(format!("序列化 openapiSpec 失败: {error}")))?));
+    }
     if let Some(settings) = object.get("settings") {
         meta.push(("settings", serde_json::to_string(settings)
             .map_err(|error| AppError::Storage(format!("序列化 settings 失败: {error}")))?));
@@ -1131,6 +1135,9 @@ pub(crate) fn rebuild_snapshot(conn: &Connection) -> Result<Value, AppError> {
             "verifyTls": true
         })),
     );
+    if let Some(spec) = meta_value(conn, "openapiSpec")? {
+        snapshot.insert("openapiSpec".into(), spec);
+    }
     if let Some(theme) = meta_value(conn, "theme")?
         && !theme.is_null() {
             snapshot.insert("theme".into(), theme);

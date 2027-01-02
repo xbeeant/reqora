@@ -34,6 +34,7 @@ pub fn view_page(cx: &Cx<'_>) -> Div {
     match cx.view {
         SideView::Scenarios => scenarios_page(cx),
         SideView::Suites => suites_page(cx),
+        SideView::OpenApi => super::openapi_designer_view::page(cx),
         SideView::Models => models_page(cx),
         SideView::Docs => docs_page(cx),
         SideView::History => page_shell(cx, "运行历史", "本机加密 SQLite 历史库", div())

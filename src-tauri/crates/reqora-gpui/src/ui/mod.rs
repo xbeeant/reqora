@@ -36,6 +36,7 @@ pub mod editor;
 pub mod editor_subtabs;
 pub mod env_manager;
 pub mod import_export;
+pub mod openapi_designer_view;
 pub mod modals;
 pub mod protocols;
 pub mod response;
@@ -806,6 +807,15 @@ fn collect_input_specs(snap: &WorkspaceSnapshot) -> Vec<InputSpec> {
     }
     push!("find".into(), snap.find_query.clone(), false, true, InputBinding::Find);
     push!("search.input".into(), snap.search_query.clone(), false, true, InputBinding::Search);
+    for key in [
+        "oas.path", "oas.method", "oas.summary", "oas.operationId", "oas.folder", "oas.description",
+        "oas.operationExtra", "oas.schemaName", "oas.schemaText", "oas.infoTitle", "oas.infoVersion",
+        "oas.infoDescription", "oas.serverUrl",
+    ] {
+        let multiline = matches!(key, "oas.operationExtra" | "oas.schemaText");
+        let value = snap.modal_fields.get(key).cloned().unwrap_or_default();
+        push!(format!("modal:{key}"), value, multiline, true, InputBinding::Modal(key.to_string()));
+    }
     let settings = snap.snapshot.get("settings").cloned().unwrap_or_else(|| json!({}));
     for key in SETTING_INPUT_KEYS {
         let draft_key = format!("settingDraft.{key}");
@@ -906,6 +916,7 @@ pub fn view_display_label(cx: &Cx<'_>) -> String {
         SideView::Cases => cx.t("core.view.cases"),
         SideView::Scenarios => cx.t("core.view.scenarios"),
         SideView::Suites => cx.t("shell.suites"),
+        SideView::OpenApi => "OpenAPI".into(),
         SideView::Models => cx.t("core.view.models"),
         SideView::Docs => cx.t("core.view.docs"),
         SideView::History => cx.t("core.view.history"),
@@ -1510,6 +1521,7 @@ pub fn status_view_kind_label(snap: &WorkspaceSnapshot, view: SideView) -> Strin
         SideView::Cases => "用例",
         SideView::Scenarios => "测试场景",
         SideView::Suites => "测试套件",
+        SideView::OpenApi => "OpenAPI 设计器",
         SideView::Models => "数据模型",
         SideView::Docs => "接口文档",
         SideView::History => "执行历史",
@@ -2913,9 +2925,9 @@ mod visual_view_tests {
     #[test]
     fn view_tree_constructs_across_modes_views_tabs_and_overlays() {
         let snap = rich_snapshot();
-        const VIEWS: [SideView; 7] = [
+        const VIEWS: [SideView; 8] = [
             SideView::Apis, SideView::Cases, SideView::Scenarios, SideView::Suites,
-            SideView::Models, SideView::Docs, SideView::History,
+            SideView::OpenApi, SideView::Models, SideView::Docs, SideView::History,
         ];
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             for view in VIEWS {
@@ -3478,11 +3490,12 @@ mod visual_view_tests {
 
     #[test]
     fn every_view_and_panel_survives_extreme_data_at_narrow_and_wide_viewports() {
-        const VIEWS: [SideView; 7] = [
+        const VIEWS: [SideView; 8] = [
             SideView::Apis,
             SideView::Cases,
             SideView::Scenarios,
             SideView::Suites,
+            SideView::OpenApi,
             SideView::Models,
             SideView::Docs,
             SideView::History,

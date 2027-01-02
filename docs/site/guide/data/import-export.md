@@ -53,6 +53,16 @@ reqora export --all --out ./reqora-export --password '分享口令'
 
 产物包含 `exports/`、`assets/`、`evidence/` 和 `MANIFEST.json`；默认按稳定顺序输出并写入 SHA-256。
 
+## OpenAPI 可视化设计器
+
+侧栏左侧导航点击「OpenAPI」（大括号图标）进入规范设计器：
+
+- 左侧文档树展示 `info`、`servers`、`security`、paths 下的 operation 以及 `components.schemas`。
+- 点击接口节点可编辑 Path、HTTP 方法、summary、operationId、Tag、描述与高级 Operation JSON（`parameters`、`requestBody`、`responses`、`security`），保存直接更新工作区请求与接口文档；支持新增和删除接口。
+- 点击 Schema 节点可新增、编辑、重命名或删除组件模型，修改直接写入现有「数据模型」，不另起第二套数据源；重命名会同步更新模型内的 `model://` 引用。
+- Info 节点可修改 `info.title/version/description` 与 `servers`；规范级元数据随工作区保存在项目数据库。
+- 右下方实时显示 lint 诊断（必填字段、重复 operationId、缺失 summary、路径参数 required、悬空 `$ref`、未知 securityScheme 等）；顶部切换 3.0.3 / 3.1.0 后点击「导出」生成经统一脱敏的 OpenAPI JSON，可通过导入重新回写工作区。
+
 ## 脱敏
 
 所有导出经过统一脱敏出口。环境值通常置为占位符；鉴权只保留方案，不导出真实 token。加密文档站使用口令派生密钥，请把口令通过安全渠道单独发送。
