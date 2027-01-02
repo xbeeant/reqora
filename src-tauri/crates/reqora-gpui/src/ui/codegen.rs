@@ -1402,7 +1402,7 @@ mod tests {
         let curl_win = generate_code(&d, "curl-windows", &variables, None);
         assert!(curl_win.contains("\r\n  \""));
         let custom_rust = {
-            let mut dd = d.clone();
+            let mut dd = d;
             dd["method"] = json!("REPORT");
             generate_code(&dd, "rust-reqwest", &variables, None)
         };

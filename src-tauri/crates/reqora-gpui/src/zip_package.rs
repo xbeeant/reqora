@@ -643,7 +643,7 @@ mod tests {
         assert_eq!(entries[0].name, "ws/collection.json");
         assert_eq!(entries[0].data, br#"{"hello":"world","n":123}"#);
 
-        let mut bad_crc = zip_bytes.clone();
+        let mut bad_crc = zip_bytes;
         let cd = bad_crc.windows(4).position(|w| w == CDIR_SIG.to_le_bytes()).unwrap();
         bad_crc[cd + 16] ^= 0xff;
         assert!(read_zip_entries(&bad_crc).unwrap_err().contains("CRC32"));

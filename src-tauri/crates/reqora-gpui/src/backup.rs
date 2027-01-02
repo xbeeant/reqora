@@ -284,7 +284,7 @@ mod tests {
         let last = tampered.len() - 1;
         tampered[last] ^= 1;
         assert!(decrypt_backup_bytes(&tampered, "correct-horse-123").is_err());
-        let mut bad_header = enc.clone();
+        let mut bad_header = enc;
         bad_header[0] = b'X';
         assert!(decrypt_backup_bytes(&bad_header, "correct-horse-123").is_err());
         assert!(encrypt_backup_bytes(plain, "123").is_err());

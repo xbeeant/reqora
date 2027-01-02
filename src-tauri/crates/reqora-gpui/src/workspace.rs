@@ -1766,10 +1766,10 @@ pub(crate) fn codegen_variables(state: &WorkspaceSnapshot) -> BTreeMap<String, S
     sources.push(kv_rows(&state.snapshot, "localVariables"));
     for rows in sources {
         for row in rows {
-            if row.get("secret").and_then(Value::as_bool) == Some(true) {
-                if let Some(key) = row.get("key").and_then(Value::as_str) {
-                    vars.remove(key);
-                }
+            if row.get("secret").and_then(Value::as_bool) == Some(true)
+                && let Some(key) = row.get("key").and_then(Value::as_str)
+            {
+                vars.remove(key);
             }
         }
     }
@@ -2781,10 +2781,10 @@ async fn send_http_draft_inner(
     let effective = collection_auth_for_draft(state, &draft);
     let effective = apply_global_headers_to_draft(state, &effective);
     let settings = request_settings(&effective, &base_settings);
-    if let Some(proxy) = settings.get("proxyUrl").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) {
-        if let Err(error) = reqora_core::service::http::parse_proxy_url(proxy) {
-            return json!({ "ok": false, "status": 0, "error": error.to_string() });
-        }
+    if let Some(proxy) = settings.get("proxyUrl").and_then(Value::as_str).filter(|p| !p.trim().is_empty())
+        && let Err(error) = reqora_core::service::http::parse_proxy_url(proxy)
+    {
+        return json!({ "ok": false, "status": 0, "error": error.to_string() });
     }
     let live_stream = allow_live_stream
         && crate::engine::should_use_stream(&effective)
@@ -6680,10 +6680,10 @@ fn validate_settings_draft(state: &WorkspaceSnapshot) -> Result<(), String> {
             _ => {}
         }
     }
-    if let Some(raw) = state.modal_fields.get("settingDraft.proxyUrl").map(String::as_str) {
-        if !raw.trim().is_empty() {
-            reqora_core::service::http::parse_proxy_url(raw).map_err(|e| e.to_string())?;
-        }
+    if let Some(raw) = state.modal_fields.get("settingDraft.proxyUrl").map(String::as_str)
+        && !raw.trim().is_empty()
+    {
+        reqora_core::service::http::parse_proxy_url(raw).map_err(|e| e.to_string())?;
     }
     for (mib_key, bytes_key, _) in LIMIT_MIB_DRAFT {
         let Some(raw) = state
@@ -6875,7 +6875,7 @@ async fn apply_settings_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             let retention = state.modal_fields.get("backup.retention").and_then(|r| r.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(crate::backup::DEFAULT_RETENTION);
             let result = crate::engine::store_dir().and_then(|dir| {
                 let backup_dir = dir.join("backups");
-                crate::backup::create_encrypted_backup(&dir.join("workspace.db"), &backup_dir, &password, retention).map_err(|e| e)
+                crate::backup::create_encrypted_backup(&dir.join("workspace.db"), &backup_dir, &password, retention)
             });
             match result {
                 Ok((rec, bytes, rotated)) => {
@@ -11842,7 +11842,7 @@ mod tests {
         }));
         assert_eq!(state.draft["auth"]["accessToken"], "dev-at");
         assert_eq!(state.draft["auth"]["refreshToken"], "dev-rt");
-        assert!(state.modal_fields.get("oauth.deviceStatus").is_none());
+        assert!(!state.modal_fields.contains_key("oauth.deviceStatus"));
 
         // Error result surfaces message without overwriting existing token.
         state = smol::block_on(apply(3, state, Intent::OAuthBackgroundResult {

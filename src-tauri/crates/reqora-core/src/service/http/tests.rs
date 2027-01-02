@@ -330,7 +330,7 @@ async fn custom_method_is_sent_on_the_wire() {
         stream.write_all(b"HTTP/1.1 207 Multi-Status\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
         head
     });
-    let mut request = spec(format!("http://{addr}/dav").into());
+    let mut request = spec(format!("http://{addr}/dav"));
     request.method = "propfind".into();
     let response = service().execute(request, "rid-propfind").await.unwrap();
     assert_eq!(response.status, 207);
@@ -858,7 +858,7 @@ async fn socks5h_proxy_tunnels_http_connect_and_resolves_domain_remotely() {
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong").await.unwrap();
     });
     let (proxy_url, rx) = spawn_socks5_proxy().await;
-    let mut request = spec(format!("http://internal-only.test:{http_port}/via-socks").into());
+    let mut request = spec(format!("http://internal-only.test:{http_port}/via-socks"));
     request.proxy_url = Some(proxy_url);
     request.verify_tls = Some(true);
     let response = service().execute(request, "rid-socks5h").await.unwrap();
@@ -902,7 +902,7 @@ async fn socks5_scheme_connects_via_socks_handshake_when_not_loopback() {
     });
     let (proxy_url, rx) = spawn_socks5_proxy().await;
     let proxy_url = proxy_url.replacen("socks5h://", "socks5://", 1);
-    let mut request = spec(format!("http://{local_ip}:{http_port}/socks5").into());
+    let mut request = spec(format!("http://{local_ip}:{http_port}/socks5"));
     request.proxy_url = Some(proxy_url);
     request.timeout_secs = Some(5);
     let response = service().execute(request, "rid-socks5").await.unwrap();

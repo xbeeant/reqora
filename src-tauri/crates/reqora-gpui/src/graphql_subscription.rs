@@ -393,7 +393,7 @@ pub async fn run_ws_subscription(
     let (ws_stream, _) = tokio::time::timeout(std::time::Duration::from_secs(15), connect_fut)
         .await.map_err(|_| "GraphQL WebSocket 连接超时".to_string())??;
     let (mut sink, mut stream) = ws_stream.split();
-    sink.send(Message::Text(ws_init_message().into())).await.map_err(|e| format!("发送 connection_init 失败：{e}"))?;
+    sink.send(Message::Text(ws_init_message())).await.map_err(|e| format!("发送 connection_init 失败：{e}"))?;
     reducer.status = "initializing".into();
     on_progress(reducer.snapshot_json());
 
@@ -403,7 +403,7 @@ pub async fn run_ws_subscription(
         tokio::select! {
             _ = tick.tick() => {
                 if cancel.load(Ordering::SeqCst) {
-                    let _ = sink.send(Message::Text(ws_stop_message(sub_id).into())).await;
+                    let _ = sink.send(Message::Text(ws_stop_message(sub_id))).await;
                     let _ = sink.send(Message::Close(None)).await;
                     reducer.stop(now(), "用户停止订阅");
                     on_progress(reducer.snapshot_json());
@@ -414,7 +414,7 @@ pub async fn run_ws_subscription(
                 match frame {
                     Some(Ok(Message::Text(text))) => {
                         if let Some(reply) = reducer.handle_ws_frame(&text, now(), sub_id, &subscribe_msg) {
-                            let _ = sink.send(Message::Text(reply.into())).await;
+                            let _ = sink.send(Message::Text(reply)).await;
                         }
                         let done = matches!(serde_json::from_str::<Value>(text.trim()).ok().and_then(|v| v.get("type").and_then(Value::as_str).map(String::from)).as_deref(), Some("complete" | "error")) || reducer.status == "stopped";
                         on_progress(reducer.snapshot_json());
@@ -559,6 +559,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::result_large_err)]
     async fn ws_subscription_runs_end_to_end_against_local_graphql_ws_server() {
         use futures_util::{SinkExt, StreamExt};
         use tokio::net::TcpListener;

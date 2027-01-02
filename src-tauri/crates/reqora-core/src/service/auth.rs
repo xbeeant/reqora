@@ -1187,10 +1187,10 @@ pub fn parse_callback_url(raw: &str, expected_state: Option<&str>) -> Result<Cal
     };
     let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
     let state = get("state");
-    if let Some(expected) = non_empty(expected_state) {
-        if state.as_deref() != Some(expected) {
-            return Err(AppError::InvalidInput("回调 state 与发起授权时不一致，已拒绝以防 CSRF".into()));
-        }
+    if let Some(expected) = non_empty(expected_state)
+        && state.as_deref() != Some(expected)
+    {
+        return Err(AppError::InvalidInput("回调 state 与发起授权时不一致，已拒绝以防 CSRF".into()));
     }
     if let Some(err) = get("error") {
         return Err(AppError::InvalidInput(format!(
@@ -1265,7 +1265,7 @@ pub async fn serve_loopback_callback(
             let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found").await;
             continue;
         }
-        let raw_query = format!("{query}{}", query.is_empty().then_some("").unwrap_or(""));
+        let raw_query = format!("?{query}");
         let parsed = parse_callback_url(&raw_query, Some(expected_state));
         let (status, html) = match &parsed {
             Ok(_) => ("200 OK", "<html><body><h2>Reqora 授权完成</h2><p>可关闭此窗口并返回应用。</p></body></html>"),
