@@ -5009,6 +5009,7 @@ mod visual_view_tests {
                     variable_names: vec!["BASE".into()],
                     warnings: vec!["warning".into()],
                     error: None,
+                    package_files: None,
                 };
                 snap.modal_fields.insert(
                     "import.preview".into(),

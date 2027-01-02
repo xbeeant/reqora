@@ -103,7 +103,7 @@
 | OpenAPI/Swagger 导入/导出 | 3.0/3.1 常用子集、security scheme 往返 | 共享 TS/CLI 主链支持 JSON/YAML、servers/security/schema/example 并含 Digest；GPUI Rust 路径覆盖 paths/schema/example，但导入不映射 security、导出不生成 securitySchemes | P1（GPUI 缺口） | M |
 | cURL / HTTPie / Hurl | 导入、代码生成/运行 | 三种导入器、curl 代码生成、Node/Rust CLI 传输 | 已对齐 | — |
 | HAR / Insomnia / Bruno / HTTP 文件 / YAML | 多格式迁移 | `transfer/{har,insomnia,bruno,httpFile,yaml}.ts`、GPUI 导入；有各自单测 | 已对齐 | — |
-| ZIP / 多 workspace 打包导入 | Postman/Apifox 可导入导出包 | 仅单文件；ZIP 与多 workspace 包明确拒绝 | P2 | M |
+| ZIP / 多 workspace 打包导入 | Postman/Apifox 可导入导出包 | **本轮补齐（P2 批次）**：新增 `zip_package.rs`（纯 Rust store/deflate ZIP 读写，支持 Zip64/多卷/加密/符号链接拒绝）；防 zip-slip（拒绝 `..`、绝对路径、反斜杠逃逸、盘符、NUL）、防解压炸弹（条目数 512、单文件 16MiB、总解压 64MiB、压缩比 200:1 上限、CRC32 校验）；导入 ZIP 或多选文件时按顶层目录识别多 workspace 并保留集合结构新建集合、合并环境；GPUI 导入/导出弹窗新增「ZIP / 多文件 / 多 workspace 导入」与「导出 ZIP 工作区包」入口（导出逐集合 Postman v2.1 + 环境 + `reqora-pack.json` 并脱敏密钥） | 本轮关闭 P2 | — |
 | OpenAPI 规范可视化设计器 | Apifox 核心：接口定义即文档并可整体编辑/校验 | **本轮补齐（第三批）**：GPUI「OpenAPI」设计器提供 info/servers/security/paths/components schemas 文档树与侧栏导航；operation/schema 增删改、info/servers 编辑；`openapi_designer.rs` lint（info/path/server 必填、operationId 重复、无 summary、path 参数 required、缺失 $ref 与 securityScheme 引用）；直接写回现有 `collections[].items` / `dataModels`（不另建请求真相源），`openapiSpec` 元数据持久化到项目 SQLite `meta`；支持 3.0.3/3.1.0 脱敏导出与导入回写 | 本轮关闭 P1 | — |
 | 数据模型 / JSON Schema | Apifox 数据模型 | `DataModel`、引用、请求/响应绑定、Mock 派生与校验测试 | 已对齐 | — |
 | Markdown/HTML 文档站 | 生成、浏览、搜索、代码样例 | `collectionDoc.ts`、`docSitePayload.ts`、本地 HTML/Markdown、章节与错误码 | 已对齐 | — |
@@ -160,6 +160,7 @@
 - **OAuth 2.0 Device Flow / 浏览器回调增强（P2）**：RFC 8628 设备码轮询（pending / slow_down / access_denied / expired_token / 取消）、GPUI 验证码与验证链接展示、回环回调自动监听换 token、回调 URL state 校验与 fragment token 解析。
 - **代码生成语言广度（P2）**：从 10 个扩展至 22 个目标，TS 与 GPUI Rust 双端一致；密钥脱敏覆盖扩展鉴权占位与 `secret` 变量不展开。
 - **GraphQL Subscription（P2）**：一键从 GraphQL 草稿切换至 WS `graphql-transport-ws` 或 SSE 订阅，深度合并增量数据、维护时间线并支持手动停止与服务端 complete。
+- **ZIP / 多 workspace 打包导入导出（P2）**：安全 ZIP 读写与防 zip-slip/解压炸弹；支持 ZIP 包或多选文件导入并按目录保留多 workspace 集合结构，GPUI 可一键导出含多集合/环境的 ZIP 包（脱敏）。
 
 ### 仍优先建议
 

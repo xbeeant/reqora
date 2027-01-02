@@ -8790,7 +8790,7 @@ fn build_import_preview(content: &str, format_hint: &str) -> crate::transfer::Im
     let input_error = if trimmed.len() > 20 * 1024 * 1024 {
         Some("导入内容超过 20MB，请拆分后再试".to_string())
     } else if trimmed.starts_with("PK\u{3}") || trimmed.starts_with("PK\u{4}") {
-        Some("暂不支持 ZIP / OpenAPI 打包文件，请先解压后再导入".to_string())
+        Some("ZIP 压缩包请使用「选择文件」按钮导入".to_string())
     } else if trimmed.is_empty() {
         Some("导入内容不能为空".to_string())
     } else {
@@ -8844,15 +8844,72 @@ fn set_import_message(state: &mut WorkspaceSnapshot, kind: &str, message: String
     state.modal_fields.insert("import.messageKind".into(), kind.into());
 }
 
+fn stage_zip_preview(state: &mut WorkspaceSnapshot, files: Vec<(String, Vec<u8>)>, name: String) {
+    let encoded: Vec<(String, String)> = files.iter().map(|(n, b)| {
+        (n.clone(), base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b))
+    }).collect();
+    let parsed = crate::zip_package::parse_multi_files(files);
+    match parsed {
+        Ok(parsed) => {
+            let preview = crate::zip_package::preview_from_result("reqora-zip", encoded.len(), &parsed);
+            state.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap_or_default());
+            state.modal_fields.insert("import.pendingContent".into(), String::new());
+            state.modal_fields.insert("import.pendingName".into(), name);
+            state.modal_fields.insert("import.pendingZipFiles".into(), serde_json::to_string(&encoded).unwrap_or_default());
+            state.modal_fields.remove("import.message");
+            state.modal_fields.remove("import.messageKind");
+        }
+        Err(error) => {
+            let preview = crate::transfer::ImportPreview {
+                format: "reqora-zip".into(),
+                error: Some(error),
+                ..Default::default()
+            };
+            state.modal_fields.insert("import.preview".into(), serde_json::to_string(&preview).unwrap_or_default());
+            state.modal_fields.insert("import.pendingContent".into(), String::new());
+            state.modal_fields.remove("import.pendingZipFiles");
+        }
+    }
+}
+
 async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
     use crate::transfer::{ImportPreview, ImportTarget, NEW_COLLECTION, NEW_FOLDER};
     let op = payload.get("op").and_then(Value::as_str).unwrap_or_default().to_string();
     match op.as_str() {
         "pick-import-file" => {
             let hint = payload.get("format").and_then(Value::as_str).unwrap_or_default().to_string();
+            let multi = payload.get("multi").and_then(Value::as_bool).unwrap_or(false);
             let dialog = rfd::AsyncFileDialog::new()
-                .add_filter("支持的导入格式", &["json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru"]);
-            let Some(handle) = dialog.pick_file().await else { return; };
+                .add_filter("支持的导入格式（含 ZIP 压缩包）", &["json", "yaml", "yml", "har", "txt", "sh", "curl", "http", "rest", "hurl", "bru", "zip"]);
+            let handles = if multi {
+                dialog.pick_files().await.unwrap_or_default()
+            } else {
+                dialog.pick_file().await.into_iter().collect()
+            };
+            if handles.len() > 1 || handles.iter().any(|h| crate::zip_package::is_zip_bytes(&std::fs::read(h.path()).unwrap_or_default())) {
+                let mut files = Vec::new();
+                let mut total = 0u64;
+                for h in &handles {
+                    if let Ok(meta) = std::fs::metadata(h.path()) {
+                        total += meta.len();
+                    }
+                    if total > crate::zip_package::MAX_ZIP_BYTES as u64 * handles.len().min(4) as u64 {
+                        set_import_message(state, "error", "所选文件总大小超过上限，请分批导入".into());
+                        return;
+                    }
+                    if let Ok(bytes) = std::fs::read(h.path()) {
+                        files.push((h.file_name(), bytes));
+                    }
+                }
+                let label = if handles.len() > 1 {
+                    format!("{} 等 {} 个文件", handles.first().map(|h| h.file_name()).unwrap_or_default(), handles.len())
+                } else {
+                    handles.first().map(|h| h.file_name()).unwrap_or_default()
+                };
+                stage_zip_preview(state, files, label);
+                return;
+            }
+            let Some(handle) = handles.into_iter().next() else { return; };
             let name = handle.file_name();
             let path = handle.path().to_path_buf();
             if let Ok(meta) = std::fs::metadata(&path)
@@ -8897,6 +8954,7 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
         }
         "cancel-import" => {
             state.modal_fields.remove("import.preview");
+            state.modal_fields.remove("import.pendingZipFiles");
             state.modal_fields.remove("import.pendingContent");
             state.modal_fields.remove("import.pendingName");
             state.modal_fields.remove("import.message");
@@ -8916,6 +8974,34 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
                 let message = tr_state(state, "modals.importExport.parseError").replace("{error}", &error);
                 set_import_message(state, "error", message.clone());
                 state.error = Some(message);
+                return;
+            }
+            if let Some(raw_zip) = state.modal_fields.get("import.pendingZipFiles").cloned() {
+                let decoded: Vec<(String, String)> = serde_json::from_str(&raw_zip).unwrap_or_default();
+                let files: Vec<(String, Vec<u8>)> = decoded.into_iter().map(|(n, b)| {
+                    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).unwrap_or_default();
+                    (n, bytes)
+                }).collect();
+                match crate::zip_package::parse_multi_files(files) {
+                    Ok(parsed) => {
+                        let (next_snapshot, summary) = crate::zip_package::apply_package_import(&state.snapshot, &parsed);
+                        state.snapshot = next_snapshot;
+                        ensure_arrays(&mut state.snapshot);
+                        recompute_preview(state);
+                        state.modal_fields.remove("import.preview");
+                        state.modal_fields.remove("import.pendingContent");
+                        state.modal_fields.remove("import.pendingName");
+                        state.modal_fields.remove("import.pendingZipFiles");
+                        let message = format!("已导入 ZIP / 多文件包：{} 个集合、{} 个环境、{} 个新请求", parsed.collections.len(), parsed.environments.len(), summary.added_requests);
+                        set_import_message(state, "ok", message.clone());
+                        state.error = None;
+                        toast(state, "ok", message);
+                    }
+                    Err(error) => {
+                        set_import_message(state, "error", error.clone());
+                        state.error = Some(error);
+                    }
+                }
                 return;
             }
             let target_choice = state.modal_fields.get("import.targetCollection").cloned().unwrap_or_default();
@@ -9027,6 +9113,36 @@ async fn apply_transfer_op(state: &mut WorkspaceSnapshot, payload: &Value) {
             set_import_message(state, "ok", message.clone());
             state.error = None;
             toast(state, "ok", message);
+        }
+        "export-zip-pack" => {
+            let include_env = payload.get("includeEnvironments").and_then(Value::as_bool).unwrap_or(true);
+            match crate::zip_package::build_workspace_zip(&state.snapshot, include_env) {
+                Ok(zip_bytes) => {
+                    let dialog = rfd::AsyncFileDialog::new()
+                        .add_filter("Reqora 工作区 ZIP 包", &["zip"])
+                        .set_file_name("reqora-workspace-pack.zip")
+                        .save_file().await;
+                    if let Some(handle) = dialog {
+                        match std::fs::write(handle.path(), &zip_bytes) {
+                            Ok(()) => {
+                                let message = format!("已导出 ZIP 包 {}（{} 字节，密钥已脱敏）", handle.file_name(), zip_bytes.len());
+                                set_import_message(state, "ok", message.clone());
+                                state.error = None;
+                                state_toast_and_log(state, "ok", message);
+                            }
+                            Err(error) => {
+                                let message = format!("ZIP 包写入失败：{error}");
+                                state.modal_fields.insert("export.error".into(), message.clone());
+                                state.error = Some(message);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    state.modal_fields.insert("export.error".into(), error.clone());
+                    state.error = Some(error);
+                }
+            }
         }
         "export-run" => {
             let current_format = state.modal_fields.get("export.format").cloned().unwrap_or_default();
@@ -14432,6 +14548,34 @@ mod modal_p0_remediation_tests {
         assert_eq!(headers[0]["key"], "X-Tenant");
         assert_eq!(headers[0]["value"], "remote");
         assert_eq!(headers[0]["id"], "h1");
+    }
+
+    #[test]
+    fn zip_multi_workspace_package_stages_and_imports_via_transfer_op() {
+        let mut state = env_state();
+        state.snapshot["collections"] = json!([{ "id": "orig", "name": "原有", "items": [] }]);
+        state.snapshot["environments"] = json!([]);
+        let snapshot_in = json!({
+            "collections": [
+                { "id": "a", "name": "A集合", "items": [{ "name": "r1", "method": "GET", "url": "https://a.test/1" }] },
+                { "id": "b", "name": "B集合", "items": [{ "name": "r2", "method": "GET", "url": "https://b.test/2" }] }
+            ],
+            "environments": [{ "id": "e1", "name": "dev", "variables": [{ "key": "BASE", "value": "https://a.test" }] }]
+        });
+        let zip_bytes = crate::zip_package::build_workspace_zip(&snapshot_in, true).unwrap();
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &zip_bytes);
+        let encoded_files = serde_json::to_string(&vec![("pack.zip", b64)]).unwrap();
+        let files: Vec<(String, Vec<u8>)> = vec![("pack.zip".into(), zip_bytes)];
+        stage_zip_preview(&mut state, files, "pack.zip".into());
+        assert_eq!(state.modal_fields.get("import.pendingZipFiles").cloned().unwrap(), encoded_files);
+        let preview: crate::transfer::ImportPreview = serde_json::from_str(&state.modal_fields["import.preview"]).unwrap();
+        assert!(preview.error.is_none());
+        assert_eq!(preview.collection_names.len(), 2);
+
+        state = smol::block_on(apply(1, state, Intent::TransferOp(json!({ "op": "confirm-import" }))));
+        let names: Vec<&str> = state.snapshot["collections"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"原有") && names.contains(&"A集合") && names.contains(&"B集合"), "{names:?}");
+        assert!(!state.modal_fields.contains_key("import.pendingZipFiles"));
     }
 
     #[test]

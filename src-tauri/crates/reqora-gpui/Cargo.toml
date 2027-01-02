@@ -23,6 +23,8 @@ ring = { workspace = true }
 reqora = { path = "../.." }
 tauri = { version = "2", features = [] }
 libc = "0.2"
+flate2 = "1"
+crc32fast = "1"
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3"
