@@ -941,6 +941,7 @@ fn placeholder_auth(auth: &Value) -> Value {
         "bearer" => json!({ "type": "bearer", "token": "{{token}}" }),
         "basic" => json!({ "type": "basic", "username": "{{username}}", "password": "{{password}}" }),
         "digest" => json!({ "type": "digest", "username": "{{username}}", "password": "{{password}}" }),
+        "ntlm" => json!({ "type": "ntlm", "username": "{{username}}", "password": "{{password}}", "domain": "{{domain}}", "workstation": "" }),
         "apiKey" => json!({
             "type": "apiKey",
             "key": s(auth, "key"),
@@ -1306,6 +1307,7 @@ fn import_postman_auth(auth: &Map<String, Value>) -> Value {
         "bearer" => json!({ "type": "bearer", "token": pick("token") }),
         "basic" => json!({ "type": "basic", "username": pick("username"), "password": pick("password") }),
         "digest" => json!({ "type": "digest", "username": pick("username"), "password": pick("password") }),
+        "ntlm" => json!({ "type": "ntlm", "username": pick("username"), "password": pick("password"), "domain": pick("domain"), "workstation": pick("workstation") }),
         "apikey" => json!({
             "type": "apiKey",
             "key": pick("key"),
@@ -1392,6 +1394,8 @@ fn import_openapi(root: &Value, warnings: &mut Vec<String>) -> Result<ImportResu
             Some(format!("{scheme}://{host}{}", s(root, "basePath")))
         })
         .unwrap_or_default();
+    let schemes = root.get("components").and_then(|c| c.get("securitySchemes")).and_then(Value::as_object);
+    let root_security = root.get("security");
     let mut items = Vec::new();
     if let Some(paths) = root.get("paths").and_then(Value::as_object) {
         for (path, raw_item) in paths {
@@ -1428,6 +1432,25 @@ fn import_openapi(root: &Value, warnings: &mut Vec<String>) -> Result<ImportResu
                 }
                 req["headers"] = json!(headers);
                 req["query"] = json!(query);
+                let (auth, explicit) = crate::openapi_security::security_to_auth(
+                    operation.get("security").or(root_security),
+                    schemes,
+                    warnings,
+                    &format!("{method} {path}"),
+                );
+                if explicit || operation.get("security").is_some() || root_security.is_some() {
+                    req["auth"] = auth;
+                }
+                let mut op_doc = operation.clone();
+                if let Some(m) = op_doc.as_object_mut() { m.remove("requestBody"); }
+                req["openapiOperation"] = op_doc;
+                req["openapiResponses"] = operation.get("responses").cloned().unwrap_or_else(|| json!({ "200": { "description": "OK" } }));
+                if operation.get("operationId").is_some() || operation.get("summary").is_some() || operation.get("description").is_some() {
+                    let mut doc_obj = Map::new();
+                    if let Some(v) = operation.get("summary") { doc_obj.insert("summary".into(), v.clone()); }
+                    if let Some(v) = operation.get("description") { doc_obj.insert("description".into(), v.clone()); }
+                    req["doc"] = Value::Object(doc_obj);
+                }
                 if let Some(body) = operation.get("requestBody").and_then(Value::as_object)
                     && let Some(content) = body.get("content").and_then(Value::as_object)
                     && let Some((mime, media)) = content.iter().next()
@@ -1507,7 +1530,11 @@ fn import_openapi(root: &Value, warnings: &mut Vec<String>) -> Result<ImportResu
     }
     warnings.push(format!("OpenAPI 文档导入：{} 个接口，{} 个数据模型", items.len(), models.len()));
     Ok(ImportResult {
-        collections: vec![json!({ "name": title, "items": items })],
+        collections: vec![{
+            let mut col = json!({ "name": title, "items": items });
+            if let Some(sec) = root_security { col["openapiSecurity"] = sec.clone(); }
+            col
+        }],
         models,
         ..Default::default()
     })
@@ -2666,6 +2693,10 @@ fn postman_auth(req: &Value) -> Option<Value> {
         "digest" => Some(json!({ "type": "digest", "digest": [
             pair("username", s(&placeholder, "username")), pair("password", s(&placeholder, "password")),
         ] })),
+        "ntlm" => Some(json!({ "type": "ntlm", "ntlm": [
+            pair("username", s(&placeholder, "username")), pair("password", s(&placeholder, "password")),
+            pair("domain", s(&placeholder, "domain")), pair("workstation", s(&placeholder, "workstation")),
+        ] })),
         "apiKey" => Some(json!({ "type": "apikey", "apikey": [
             pair("key", s(&placeholder, "key")), pair("value", s(&placeholder, "value")),
             pair("in", s(&placeholder, "location")),
@@ -2821,6 +2852,7 @@ fn split_url_parts(url: &str) -> (Option<String>, String) {
 
 fn openapi_document(snapshot: &Value, version: &str) -> Value {
     let requests = all_requests(snapshot);
+    let mut security_schemes = Map::new();
     let collections = arr(snapshot, "collections");
     let title = if collections.len() == 1 && !s(&collections[0], "name").trim().is_empty() {
         s(&collections[0], "name").trim().to_string()
@@ -2856,6 +2888,24 @@ fn openapi_document(snapshot: &Value, version: &str) -> Value {
             tags.push(item.collection.clone());
         }
         operation.insert("tags".into(), json!(tags));
+        if let Some(op_meta) = req.get("openapiOperation").and_then(Value::as_object) {
+            for key in ["operationId", "summary", "description", "security"] {
+                if let Some(v) = op_meta.get(key) { operation.insert(key.into(), v.clone()); }
+            }
+        }
+        if !operation.contains_key("security") {
+            let mut owner_col = Value::Null;
+            for col in collections {
+                if arr(col, "items").iter().any(|item| s(item, "id") == s(req, "id")) {
+                    owner_col = col.clone();
+                    break;
+                }
+            }
+            let resolved_auth = crate::openapi_security::resolve_request_auth(req, &owner_col);
+            if let Some(sec) = crate::openapi_security::auth_to_security(&resolved_auth, &mut security_schemes) {
+                operation.insert("security".into(), sec);
+            }
+        }
         let mut parameters = Vec::new();
         let mut push_param = |name: &str, location: &str, value: &str| {
             if name.is_empty() {
@@ -2969,9 +3019,10 @@ fn openapi_document(snapshot: &Value, version: &str) -> Value {
             .unwrap_or_else(|| json!({ "type": "object" }));
         schemas.insert(name.to_string(), schema);
     }
-    if !schemas.is_empty() {
-        doc.insert("components".into(), json!({ "schemas": schemas }));
-    }
+    let mut components = Map::new();
+    if !schemas.is_empty() { components.insert("schemas".into(), Value::Object(schemas)); }
+    if !security_schemes.is_empty() { components.insert("securitySchemes".into(), Value::Object(security_schemes)); }
+    if !components.is_empty() { doc.insert("components".into(), Value::Object(components)); }
     Value::Object(doc)
 }
 

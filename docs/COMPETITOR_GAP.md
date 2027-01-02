@@ -15,7 +15,7 @@
 
 工作量：S（约 0.5–1 人日）、M（约 2–4 人日）、L（约 1 周以上）。
 
-本轮实际落地的四项是：**P0 统一变量作用域**、**文件夹级 auth / 脚本配置**、**Cookie 加密跨重启持久化** 与 **CLI run-collection**。第三批继续在此之上补齐剩余 P1 免费能力。
+本轮实际落地的四项是：**P0 统一变量作用域**、**文件夹级 auth / 脚本配置**、**Cookie 加密跨重启持久化** 与 **CLI run-collection**。第三批在此之上补齐 OpenAPI 设计器、GPUI securityScheme 映射、MQTT over WebSocket、NTLM/NTLMv2 与 PKCS#12 客户端证书。
 
 ## 一、请求与调试
 

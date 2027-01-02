@@ -2645,6 +2645,19 @@ fn push_openapi_operation(ctx: &mut OpenApiImport<'_>, path: &str, method: &str,
         "id": id, "name": name, "method": method.to_ascii_uppercase(), "url": url,
         "headers": headers, "query": query, "body": body, "auth": { "type": "none" },
     });
+    let schemes = root.get("components").and_then(|c| c.get("securitySchemes")).and_then(Value::as_object);
+    let mut sec_warnings = Vec::new();
+    let (auth, explicit) = crate::openapi_security::security_to_auth(
+        operation.get("security").or_else(|| root.get("security")),
+        schemes,
+        &mut sec_warnings,
+        &format!("{method} {path}"),
+    );
+    if explicit || operation.get("security").is_some() || root.get("security").is_some() {
+        entry["auth"] = auth;
+    }
+    entry["openapiOperation"] = operation.clone();
+    entry["openapiResponses"] = operation.get("responses").cloned().unwrap_or_else(|| json!({ "200": { "description": "OK" } }));
     if !path_variables.is_empty() { entry["pathVariables"] = Value::Array(path_variables); }
     if method.eq_ignore_ascii_case("get") || method.eq_ignore_ascii_case("head") {
         entry["body"] = json!({ "type": "none" });

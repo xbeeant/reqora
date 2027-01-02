@@ -18,7 +18,7 @@ title: 导入导出
 | --- | --- |
 | Postman Collection v2.x | 兼容 v2.1 / v2.0，可带入集合变量 |
 | Postman 环境文件 | 单独导入 `*.postman_environment.json` |
-| OpenAPI 3.x | JSON 与常见 YAML 子集；Swagger 2 仅尽力解析 |
+| OpenAPI 3.x | JSON 与常见 YAML 子集；Swagger 2 仅尽力解析；支持 securitySchemes 映射到 Basic/Bearer/Digest/API Key/OAuth2/mTLS 与全局/operation security 覆盖（operation 优先于全局，空数组 `security: []` 表示无鉴权），导出从请求/集合/文件夹继承后的鉴权生成 `securitySchemes` 与 `operation.security` |
 | HAR 1.2 | 从归档还原请求 |
 | Insomnia v4 / v5 | JSON 或 YAML |
 | cURL | 粘贴单条或多条命令 |

@@ -360,8 +360,8 @@ pub fn build_openapi_document(snapshot: &Value, version: &str) -> Value {
             op.insert("responses".into(), Value::Object(responses));
 
             if !op.contains_key("security") {
-                let auth = item.get("auth").unwrap_or(&Value::Null);
-                if let Some(sec) = item_security(auth, &mut security_schemes) {
+                let resolved_auth = crate::openapi_security::resolve_request_auth(item, col);
+                if let Some(sec) = crate::openapi_security::auth_to_security(&resolved_auth, &mut security_schemes) {
                     op.insert("security".into(), sec);
                 }
             }
@@ -394,20 +394,6 @@ pub fn build_openapi_document(snapshot: &Value, version: &str) -> Value {
 trait StrOr<'a> { fn if_empty(&'a self, fallback: &'a str) -> &'a str; }
 impl<'a> StrOr<'a> for &'a str { fn if_empty(&'a self, fallback: &'a str) -> &'a str { if self.is_empty() { fallback } else { self } } }
 
-
-fn item_security(auth: &Value, schemes: &mut Map<String, Value>) -> Option<Value> {
-    let kind = s(auth, "type");
-    let name: &str = match kind {
-        "none" | "" => return Some(json!([])),
-        "inherit" => return None,
-        "basic" => { schemes.entry("basicAuth").or_insert_with(|| json!({ "type": "http", "scheme": "basic" })); "basicAuth".into() },
-        "bearer" => { schemes.entry("bearerAuth").or_insert_with(|| json!({ "type": "http", "scheme": "bearer" })); "bearerAuth".into() },
-        "digest" => { schemes.entry("digestAuth").or_insert_with(|| json!({ "type": "http", "scheme": "digest" })); "digestAuth".into() },
-        "apiKey" => { schemes.entry("apiKeyAuth").or_insert_with(|| json!({ "type": "apiKey", "name": s(auth, "key"), "in": s(auth, "location") })); "apiKeyAuth".into() },
-        _ => return None,
-    };
-    Some(json!([{ name: [] }]))
-}
 
 fn infer_schema(value: &Value) -> Value {
     match value {

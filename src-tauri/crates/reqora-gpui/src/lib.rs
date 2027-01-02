@@ -20,3 +20,4 @@ pub mod i18n;
 pub mod instance_lock;
 pub mod redact;
 pub mod openapi_designer;
+pub mod openapi_security;
