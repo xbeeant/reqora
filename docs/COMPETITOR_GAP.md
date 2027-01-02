@@ -55,7 +55,7 @@
 | 断言模型 | 状态码、JSONPath、Header、耗时等 | 声明式断言与脚本测试并存；响应示例可生成断言 | 已对齐 | — |
 | 集合级脚本/鉴权 | 集合与文件夹均可配置 | **本轮补齐**：集合与文件夹 `auth` / `preScript` / `postScript` 可配置；CLI 按根 → 子文件夹 → 请求合并 pre，反向合并 post | 本轮关闭 P1 | — |
 | 文件夹级脚本/鉴权覆盖 | Postman/Apifox 常用分组能力 | **本轮补齐**：GPUI 文件夹「配置」入口、`set-folder-config`、inherit 覆盖与父子链继承测试 | 本轮关闭 P1 | — |
-| 脚本第三方模块生态 | Postman sandbox 包库较丰富 | 自建白名单 API + Node VM；不兼容全部 Postman `pm.*` / npm 包 | P2 | L |
+| 脚本第三方模块生态 | Postman sandbox 包库较丰富 | **本轮补齐基础层（P2 批次）**：共享 `WORKER_HELPERS_SOURCE`（桌面 Worker 与 CLI `node:vm` 同一份）内置白名单纯函数模块——`lodash`/`_`（get/set/unset/pick/omit/groupBy/keyBy/sortBy/orderBy/uniq/uniqBy/chunk/flatten/compact/difference/intersection/merge/cloneDeep/isEqual/map/filter/find/includes/sumBy/camelCase/escape 等，防 `__proto__` 污染）、`crypto`/`crypto-js`（纯 JS 同步 MD5/SHA1/SHA256 与 HMAC + randomBytes + WebCrypto subtle）、`cheerio` 与 XML 解析器（纯 JS 标签/属性/实体解析，支持标签、`.class`、`#id`、属性值比较、后代与 `>` 子选择器、逗号分组及 `.text()/.html()/.attr()/.each()/.find()/.filter()/.children()`）；支持 `require("lodash"/"cheerio"/"crypto"/"crypto-js"/"xml")` 白名单加载，显式拒绝 `fs`/`child_process`/`path`/任意 npm 包；同时补齐 Postman `pm.*` 核心兼容（`pm.test`、`pm.expect` Chai 风格链式断言、`pm.response.code/reason/responseTime/text()/json()/header()/to.have.status/to.be.ok()`、`pm.environment`/`pm.globals`/`pm.collectionVariables`/`pm.variables`/`pm.iterationData` 及 `pm.request`）；任意第三方 npm 包仍属 L 级超范围，不在本轮落地 | 部分关闭（内置纯函数模块与 `pm.*` 基础层本轮关闭 P2） | — |
 | 用例、场景、套件 | 支持用例/流程回归 | `ApiCase`、`TestScenario`、`TestSuite` 与条件/循环/提取/历史均有实现 | 已对齐 | — |
 | 数据驱动运行（CSV/JSON） | Collection Runner 可加载数据文件迭代 | `scenario.ts`（CSV 解析/序列化）、`scenarioRunner.ts`（多轮 dataset 执行）、`collectionRunner.ts`；dataset 单测与 CLI 报告每行结果 | 已对齐 | — |
 | 批量收集运行 | Postman Collection Runner | 本地集合执行器、CLI run-suite/scenario/case 已覆盖 | 已对齐 | — |
@@ -89,7 +89,7 @@
 | MQTT over WebSocket | Postman/Apifox 可经 WS 连接 broker | **本轮补齐（第三批）**：`mqtt.rs` 支持 `mqtt(s)` 与 `ws(s)` URL/scheme、默认端口与 path；WebSocket 以 `mqtt` 子协议建连并适配为 MQTT 字节流，保留原 TCP/TLS 会话循环；GPUI 面板可填完整 URL 或 WebSocket path；本地 mock broker 验证 CONNECT/SUBSCRIBE/PUBLISH/DISCONNECT 与事件 | 本轮关闭 P1 | — |
 | SOAP | XML envelope、Header、WSDL 辅助 | HTTP 上的 SOAP 投影、SOAPAction、WS-Security 与模板 | 部分对齐（无 WSDL 浏览器） | P2 | M |
 | 原始 TCP | Postman 无内置；Apifox 亦非核心 | `service/tcp.rs` 与 GPUI TCP 调试 | 超出对标 | — |
-| Socket.IO / Kafka | 并非免费核心 HTTP 能力 | 不支持；README 明确记录 | P2 | L |
+| Socket.IO / Kafka | 并非免费核心 HTTP 能力 | 不支持；README 明确记录；本次 P2 批次按任务要求明确保留不做（小众协议、L 级且非核心免费对标），保留后续单独评估 | P2（本次保留不做） | L |
 
 ## 五、集合、Mock、设计、文档和迁移
 
@@ -162,6 +162,9 @@
 - **GraphQL Subscription（P2）**：一键从 GraphQL 草稿切换至 WS `graphql-transport-ws` 或 SSE 订阅，深度合并增量数据、维护时间线并支持手动停止与服务端 complete。
 - **ZIP / 多 workspace 打包导入导出（P2）**：安全 ZIP 读写与防 zip-slip/解压炸弹；支持 ZIP 包或多选文件导入并按目录保留多 workspace 集合结构，GPUI 可一键导出含多集合/环境的 ZIP 包（脱敏）。
 - **一键整库加密备份与轮转（P2）**：PBKDF2 + AES-256-GCM 加密整库 `.rkb` 备份，按保留数轮转清理旧备份；GPUI 设置页支持备份/恢复入口，恢复前强校验密码、认证标签与 SQLite 完整性。
+- **脚本内置模块与 `pm.*` 兼容基础（P2，部分关闭）**：白名单纯函数 `lodash`/`crypto`/`crypto-js`/`cheerio`/XML 解析与 `pm.*` 核心 API 进入共享 `WORKER_HELPERS_SOURCE`；外部 npm 包与非白名单原生模块明确拒绝。
+
+> 本次明确保留不做：`Socket.IO` / `Kafka`（小众协议 P2 L 级，非核心免费对标）；AI 失败修复 / 自动测试生成（需真实 AI 端点与模型效果评估，无确定性离线验收口径）。
 
 ### 仍优先建议
 

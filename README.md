@@ -139,7 +139,7 @@ reqora export --all --out ./reqora-export    # 导出全部格式 + 测试资产
 reqora --help
 ```
 
-工作区优先级为 `--workspace` → `$REQORA_WORKSPACE` → 桌面端当前项目；脚本与桌面端共用同一份 helper 源码，在 `node:vm` 中执行；导出包默认确定性输出，在没有安装 Reqora 的机器上也能阅读。
+工作区优先级为 `--workspace` → `$REQORA_WORKSPACE` → 桌面端当前项目；脚本与桌面端共用同一份 helper 源码（内置白名单 `lodash`/`crypto`/`crypto-js`/`cheerio`/XML 模块与 `pm.*` 核心兼容 API），在 `node:vm` 中执行；导出包默认确定性输出，在没有安装 Reqora 的机器上也能阅读。
 
 **MCP 服务** —— 让 AI 直接操作本机工作台：
 
