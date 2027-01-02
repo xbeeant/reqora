@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:a7a1dd4d-c44f-4692-af0c-e8a02248cc7b",
+  "serialNumber": "urn:uuid:ac54ccc2-f53c-4ded-9dad-bf310eaf1d47",
   "version": 1,
   "metadata": {
-    "timestamp": "2027-01-01T15:48:50.588Z",
+    "timestamp": "2027-01-02T12:47:27.348Z",
     "tools": {
       "components": [
         {
@@ -39,7 +39,7 @@
       },
       {
         "name": "reqora:componentCount",
-        "value": "1249"
+        "value": "1267"
       },
       {
         "name": "reqora:audit:mode",
@@ -119,30 +119,6 @@
       "licenses": [
         {
           "expression": "MIT OR Apache-2.0"
-        }
-      ],
-      "properties": [
-        {
-          "name": "reqora:ecosystem",
-          "value": "npm"
-        },
-        {
-          "name": "reqora:source",
-          "value": "npm ls --all --json"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/@tauri-apps/api@2.13.0",
-      "group": "npm",
-      "name": "@tauri-apps/api",
-      "version": "2.13.0",
-      "purl": "pkg:npm/@tauri-apps/api@2.13.0",
-      "scope": "required",
-      "licenses": [
-        {
-          "expression": "Apache-2.0 OR MIT"
         }
       ],
       "properties": [
@@ -3038,78 +3014,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/lightningcss@1.33.0",
-      "group": "npm",
-      "name": "lightningcss",
-      "version": "1.33.0",
-      "purl": "pkg:npm/lightningcss@1.33.0",
-      "scope": "required",
-      "licenses": [
-        {
-          "expression": "MPL-2.0"
-        }
-      ],
-      "properties": [
-        {
-          "name": "reqora:ecosystem",
-          "value": "npm"
-        },
-        {
-          "name": "reqora:source",
-          "value": "npm ls --all --json"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/detect-libc@2.1.2",
-      "group": "npm",
-      "name": "detect-libc",
-      "version": "2.1.2",
-      "purl": "pkg:npm/detect-libc@2.1.2",
-      "scope": "required",
-      "licenses": [
-        {
-          "expression": "Apache-2.0"
-        }
-      ],
-      "properties": [
-        {
-          "name": "reqora:ecosystem",
-          "value": "npm"
-        },
-        {
-          "name": "reqora:source",
-          "value": "npm ls --all --json"
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/lightningcss-darwin-arm64@1.33.0",
-      "group": "npm",
-      "name": "lightningcss-darwin-arm64",
-      "version": "1.33.0",
-      "purl": "pkg:npm/lightningcss-darwin-arm64@1.33.0",
-      "scope": "required",
-      "licenses": [
-        {
-          "expression": "MPL-2.0"
-        }
-      ],
-      "properties": [
-        {
-          "name": "reqora:ecosystem",
-          "value": "npm"
-        },
-        {
-          "name": "reqora:source",
-          "value": "npm ls --all --json"
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:npm/rollup@4.71.1",
       "group": "npm",
       "name": "rollup",
@@ -3988,6 +3892,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/aead@0.6.1",
+      "group": "cargo",
+      "name": "aead",
+      "version": "0.6.1",
+      "purl": "pkg:cargo/aead@0.6.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/aes@0.9.4",
       "group": "cargo",
       "name": "aes",
@@ -3998,6 +3927,31 @@
         {
           "alg": "SHA-256",
           "content": "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/aes-gcm@0.11.1",
+      "group": "cargo",
+      "name": "aes-gcm",
+      "version": "0.11.1",
+      "purl": "pkg:cargo/aes-gcm@0.11.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
         }
       ],
       "properties": [
@@ -6913,6 +6867,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/cms@0.3.0-rc.2",
+      "group": "cargo",
+      "name": "cms",
+      "version": "0.3.0-rc.2",
+      "purl": "pkg:cargo/cms@0.3.0-rc.2",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d089eddc8a5c984d82fcf1427367a6fa0d019d5af04b6e3197e86c8989533b8d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/codespan-reporting@0.13.1",
       "group": "cargo",
       "name": "codespan-reporting",
@@ -8063,6 +8042,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/ctr@0.10.1",
+      "group": "cargo",
+      "name": "ctr",
+      "version": "0.10.1",
+      "purl": "pkg:cargo/ctr@0.10.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/ctutils@0.4.9",
       "group": "cargo",
       "name": "ctutils",
@@ -8263,6 +8267,56 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/der@0.8.3",
+      "group": "cargo",
+      "name": "der",
+      "version": "0.8.3",
+      "purl": "pkg:cargo/der@0.8.3",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/der_derive@0.8.0",
+      "group": "cargo",
+      "name": "der_derive",
+      "version": "0.8.0",
+      "purl": "pkg:cargo/der_derive@0.8.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "59600e2c2d636fde9b65e99cc6445ac770c63d3628195ff39932b8d6d7409903"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/deranged@0.5.9",
       "group": "cargo",
       "name": "deranged",
@@ -8323,6 +8377,31 @@
         {
           "alg": "SHA-256",
           "content": "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/des@0.9.0",
+      "group": "cargo",
+      "name": "des",
+      "version": "0.9.0",
+      "purl": "pkg:cargo/des@0.9.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
         }
       ],
       "properties": [
@@ -9763,6 +9842,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/flagset@0.4.7",
+      "group": "cargo",
+      "name": "flagset",
+      "version": "0.4.7",
+      "purl": "pkg:cargo/flagset@0.4.7",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/flate2@1.1.11",
       "group": "cargo",
       "name": "flate2",
@@ -10823,6 +10927,31 @@
         {
           "alg": "SHA-256",
           "content": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/ghash@0.6.0",
+      "group": "cargo",
+      "name": "ghash",
+      "version": "0.6.0",
+      "purl": "pkg:cargo/ghash@0.6.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
         }
       ],
       "properties": [
@@ -15788,6 +15917,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/md4@0.11.0",
+      "group": "cargo",
+      "name": "md4",
+      "version": "0.11.0",
+      "purl": "pkg:cargo/md4@0.11.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "bd76fb0fd6b2e4be62a73f8e0858ca97f81babcb1af322dcaca196f735f17f80"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/memchr@2.8.3",
       "group": "cargo",
       "name": "memchr",
@@ -18238,6 +18392,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/pem-rfc7468@1.0.0",
+      "group": "cargo",
+      "name": "pem-rfc7468",
+      "version": "1.0.0",
+      "purl": "pkg:cargo/pem-rfc7468@1.0.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a6305423e0e7738146434843d1694d621cce767262b2a86910beab705e4493d9"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/percent-encoding@2.3.2",
       "group": "cargo",
       "name": "percent-encoding",
@@ -18838,6 +19017,56 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/pkcs12@0.2.0-rc.0",
+      "group": "cargo",
+      "name": "pkcs12",
+      "version": "0.2.0-rc.0",
+      "purl": "pkg:cargo/pkcs12@0.2.0-rc.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9fd993500a1de8a428a2e6cc9a2ec942c99a801a88d58a24fb986c5ad3b767ca"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/pkcs5@0.8.1",
+      "group": "cargo",
+      "name": "pkcs5",
+      "version": "0.8.1",
+      "purl": "pkg:cargo/pkcs5@0.8.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "63d440a804ec8d6fafbb6b84471e013286658d373248927692ab3366686220ca"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/pkcs8@0.10.2",
       "group": "cargo",
       "name": "pkcs8",
@@ -19148,6 +19377,31 @@
         {
           "alg": "SHA-256",
           "content": "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/polyval@0.7.3",
+      "group": "cargo",
+      "name": "polyval",
+      "version": "0.7.3",
+      "purl": "pkg:cargo/polyval@0.7.3",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
         }
       ],
       "properties": [
@@ -20563,6 +20817,56 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/rc2@0.9.0",
+      "group": "cargo",
+      "name": "rc2",
+      "version": "0.9.0",
+      "purl": "pkg:cargo/rc2@0.9.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ceda21af1ae61033b63175653a1af86cae399d79cd03ca80ba347eb3a6c4a7fe"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/rc4@0.2.0",
+      "group": "cargo",
+      "name": "rc4",
+      "version": "0.2.0",
+      "purl": "pkg:cargo/rc4@0.2.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "840038b674daa9f7a7957440d937951d15c0143c056e631e529141fd780e0c92"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/read-fonts@0.37.0",
       "group": "cargo",
       "name": "read-fonts",
@@ -21588,6 +21892,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/salsa20@0.11.0",
+      "group": "cargo",
+      "name": "salsa20",
+      "version": "0.11.0",
+      "purl": "pkg:cargo/salsa20@0.11.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/same-file@1.0.6",
       "group": "cargo",
       "name": "same-file",
@@ -21798,6 +22127,31 @@
         {
           "alg": "SHA-256",
           "content": "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/scrypt@0.12.0",
+      "group": "cargo",
+      "name": "scrypt",
+      "version": "0.12.0",
+      "purl": "pkg:cargo/scrypt@0.12.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d87af57419b594aa23fa95f09f0e06d80d84ba01c26148c43844cad6ff4485f0"
         }
       ],
       "properties": [
@@ -22498,6 +22852,31 @@
         {
           "alg": "SHA-256",
           "content": "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/sha1@0.11.0",
+      "group": "cargo",
+      "name": "sha1",
+      "version": "0.11.0",
+      "purl": "pkg:cargo/sha1@0.11.0",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
         }
       ],
       "properties": [
@@ -23223,6 +23602,31 @@
         {
           "alg": "SHA-256",
           "content": "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/spki@0.8.1",
+      "group": "cargo",
+      "name": "spki",
+      "version": "0.8.1",
+      "purl": "pkg:cargo/spki@0.8.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
         }
       ],
       "properties": [
@@ -26098,6 +26502,31 @@
         {
           "alg": "SHA-256",
           "content": "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:cargo/universal-hash@0.6.1",
+      "group": "cargo",
+      "name": "universal-hash",
+      "version": "0.6.1",
+      "purl": "pkg:cargo/universal-hash@0.6.1",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
         }
       ],
       "properties": [
@@ -29638,6 +30067,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:cargo/x509-cert@0.3.2",
+      "group": "cargo",
+      "name": "x509-cert",
+      "version": "0.3.2",
+      "purl": "pkg:cargo/x509-cert@0.3.2",
+      "scope": "required",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f475459b263c01a885f4bae7ebff1d4a936bc24a82e0e96188e4c4c70b92704d"
+        }
+      ],
+      "properties": [
+        {
+          "name": "reqora:ecosystem",
+          "value": "cargo"
+        },
+        {
+          "name": "reqora:source",
+          "value": "src-tauri/Cargo.lock"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:cargo/xcb@1.7.1",
       "group": "cargo",
       "name": "xcb",
@@ -31167,7 +31621,6 @@
         "pkg:maven/org.springframework.boot/spring-boot-dependencies@4.1.2",
         "pkg:npm/@automerge/automerge@3.5.0",
         "pkg:npm/@biomejs/biome@2.6.9",
-        "pkg:npm/@tauri-apps/api@2.13.0",
         "pkg:npm/@types/node@22.20.5",
         "pkg:npm/rolldown@1.2.18",
         "pkg:npm/typescript@6.0.3",
@@ -31186,10 +31639,6 @@
     },
     {
       "ref": "pkg:npm/@biomejs/cli-darwin-arm64@2.6.9",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/@tauri-apps/api@2.13.0",
       "dependsOn": []
     },
     {
@@ -31761,7 +32210,6 @@
         "pkg:npm/esbuild@0.25.12",
         "pkg:npm/fdir@6.5.0",
         "pkg:npm/fsevents@2.3.3",
-        "pkg:npm/lightningcss@1.33.0",
         "pkg:npm/picomatch@4.0.7",
         "pkg:npm/postcss@8.5.32",
         "pkg:npm/rollup@4.71.1",
@@ -31961,21 +32409,6 @@
       "dependsOn": []
     },
     {
-      "ref": "pkg:npm/lightningcss@1.33.0",
-      "dependsOn": [
-        "pkg:npm/detect-libc@2.1.2",
-        "pkg:npm/lightningcss-darwin-arm64@1.33.0"
-      ]
-    },
-    {
-      "ref": "pkg:npm/detect-libc@2.1.2",
-      "dependsOn": []
-    },
-    {
-      "ref": "pkg:npm/lightningcss-darwin-arm64@1.33.0",
-      "dependsOn": []
-    },
-    {
       "ref": "pkg:npm/rollup@4.71.1",
       "dependsOn": [
         "pkg:npm/@rollup/rollup-darwin-arm64@4.71.1",
@@ -32170,7 +32603,15 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/aead@0.6.1",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/aes@0.9.4",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/aes-gcm@0.11.1",
       "dependsOn": []
     },
     {
@@ -32638,6 +33079,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/cms@0.3.0-rc.2",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/codespan-reporting@0.13.1",
       "dependsOn": []
     },
@@ -32822,6 +33267,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/ctr@0.10.1",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/ctutils@0.4.9",
       "dependsOn": []
     },
@@ -32854,6 +33303,14 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/der@0.8.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/der_derive@0.8.0",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/deranged@0.5.9",
       "dependsOn": []
     },
@@ -32863,6 +33320,10 @@
     },
     {
       "ref": "pkg:cargo/derive_more-impl@2.1.1",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/des@0.9.0",
       "dependsOn": []
     },
     {
@@ -33094,6 +33555,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/flagset@0.4.7",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/flate2@1.1.11",
       "dependsOn": []
     },
@@ -33263,6 +33728,10 @@
     },
     {
       "ref": "pkg:cargo/getrandom@0.4.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/ghash@0.6.0",
       "dependsOn": []
     },
     {
@@ -34058,6 +34527,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/md4@0.11.0",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/memchr@2.8.3",
       "dependsOn": []
     },
@@ -34450,6 +34923,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/pem-rfc7468@1.0.0",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/percent-encoding@2.3.2",
       "dependsOn": []
     },
@@ -34546,6 +35023,14 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/pkcs12@0.2.0-rc.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/pkcs5@0.8.1",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/pkcs8@0.10.2",
       "dependsOn": []
     },
@@ -34595,6 +35080,10 @@
     },
     {
       "ref": "pkg:cargo/polycool@0.4.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/polyval@0.7.3",
       "dependsOn": []
     },
     {
@@ -34822,6 +35311,14 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/rc2@0.9.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/rc4@0.2.0",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/read-fonts@0.37.0",
       "dependsOn": []
     },
@@ -34986,6 +35483,10 @@
       "dependsOn": []
     },
     {
+      "ref": "pkg:cargo/salsa20@0.11.0",
+      "dependsOn": []
+    },
+    {
       "ref": "pkg:cargo/same-file@1.0.6",
       "dependsOn": []
     },
@@ -35019,6 +35520,10 @@
     },
     {
       "ref": "pkg:cargo/scopeguard@1.2.0",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/scrypt@0.12.0",
       "dependsOn": []
     },
     {
@@ -35131,6 +35636,10 @@
     },
     {
       "ref": "pkg:cargo/sha1@0.10.7",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/sha1@0.11.0",
       "dependsOn": []
     },
     {
@@ -35247,6 +35756,10 @@
     },
     {
       "ref": "pkg:cargo/spki@0.7.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/spki@0.8.1",
       "dependsOn": []
     },
     {
@@ -35707,6 +36220,10 @@
     },
     {
       "ref": "pkg:cargo/unicode-width@0.2.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/universal-hash@0.6.1",
       "dependsOn": []
     },
     {
@@ -36271,6 +36788,10 @@
     },
     {
       "ref": "pkg:cargo/x11rb-protocol@0.13.2",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:cargo/x509-cert@0.3.2",
       "dependsOn": []
     },
     {

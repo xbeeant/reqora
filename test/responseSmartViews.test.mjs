@@ -46,7 +46,7 @@ test("Rust side instruments DNS, connect and wire messages", () => {
   assert.match(http, /wire_request\(/);
   assert.match(http, /wire_response\(/);
   assert.match(http, /ttfb_ms = started\.elapsed\(\)/);
-  assert.match(http, /timings\.finish\(/);
+  assert.match(http, /timings\s*\.finish\(/);
 
   const timing = source("../src-tauri/crates/reqora-core/src/service/timing.rs");
   assert.match(timing, /impl Resolve for TimedResolver/);

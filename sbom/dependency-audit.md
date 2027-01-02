@@ -1,6 +1,6 @@
 # Reqora 依赖审计报告
 
-- 生成时间：2027-01-01T15:49:21.981Z
+- 生成时间：2027-01-02T12:48:37.603Z
 - 运行模式：--ci
 - 项目版本：0.0.4
 - SBOM 文件：`sbom/reqora-0.0.4.cdx.json`（CycloneDX 1.6）
@@ -25,34 +25,34 @@
 
 | 生态 | 来源 | 组件数 | 说明 |
 | --- | --- | ---: | --- |
-| npm | npm ls --all --json | 149 | npm ls 报告 4 条 problems（已记录，不视为失败）；已排除 105 个未安装/无版本的可选或平台特定依赖占位节点；npm ls 退出码 1（存在 problems），仍按安装树采集 |
-| cargo | src-tauri/Cargo.lock | 1095 | 共 1099 个 [[package]]，其中 4 个本地工作区包已排除，纳入 1095 个第三方 crate |
+| npm | npm ls --all --json | 145 | npm ls 报告 3 条 problems（已记录，不视为失败）；已排除 96 个未安装/无版本的可选或平台特定依赖占位节点；npm ls 退出码 1（存在 problems），仍按安装树采集 |
+| cargo | src-tauri/Cargo.lock | 1117 | 共 1121 个 [[package]]，其中 4 个本地工作区包已排除，纳入 1117 个第三方 crate |
 | maven | server/build.gradle.kts（仅声明侧） | 5 | Gradle 离线解析树不可用（exitCode=null, spawnSync ./gradlew EACCES）；Maven 侧仅使用声明侧坐标，非完整传递依赖 |
-| **合计** | — | **1249** | CycloneDX `components[]` 去重后数量 |
+| **合计** | — | **1267** | CycloneDX `components[]` 去重后数量 |
 
 - npm 声明侧：`package.json` 共 6 个直接依赖（dependencies + devDependencies）。
 - Maven 声明侧：`server/build.gradle.kts` 共 18 个坐标，Spring Boot 插件版本 4.1.2；声明侧共 18 个坐标；其中 10 个版本由 BOM 管理。
 - **Maven 侧为「仅声明侧，非完整传递依赖」**：Gradle 离线解析树不可用，未采集 BOM 管理的传递依赖版本。
 - Rust 本地工作区包（不作为第三方组件）：reqora@0.0.4、reqora-core@0.0.4、reqora-gpui@0.0.4、reqora-send@0.0.4。
-- 项目本体 → 直接依赖的依赖关系：41 条 ref；`dependencies[]` 共 1250 条。
+- 项目本体 → 直接依赖的依赖关系：40 条 ref；`dependencies[]` 共 1268 条。
 
 ## 3. 审计工具执行结果（全部留痕）
 
 | 工具 | 版本 | 状态 | 退出码 / HTTP 状态 | 耗时(ms) | advisory 数 | CRITICAL | HIGH | MODERATE | LOW | UNKNOWN | 命令 |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| npm audit | 10.9.3 | ok | 0 | 3863 | 0 | 0 | 0 | 0 | 0 | 0 | `npm install --package-lock-only --ignore-scripts --no-audit --registry=https://registry.npmjs.org ; npm audit --json --registry=https://registry.npmjs.org（均在临时目录 reqora-supply-chain-bzDPs4）` |
-| bun audit | 1.3.6 | unavailable | 1 | 230 | 0 | 0 | 0 | 0 | 0 | 0 | `bun audit --json --omit=dev` |
-| OSV | api.osv.dev/v1 (querybatch + vulns) | ok | HTTP 200 | 27284 | 26 | 0 | 0 | 13 | 0 | 13 | `POST https://api.osv.dev/v1/querybatch ; GET https://api.osv.dev/v1/vulns/*` |
+| npm audit | 10.9.3 | ok | 0 | 33955 | 0 | 0 | 0 | 0 | 0 | 0 | `npm install --package-lock-only --ignore-scripts --no-audit --registry=https://registry.npmjs.org ; npm audit --json --registry=https://registry.npmjs.org（均在临时目录 reqora-supply-chain-9Gt7gI）` |
+| bun audit | 1.3.6 | unavailable | 1 | 170 | 0 | 0 | 0 | 0 | 0 | 0 | `bun audit --json --omit=dev` |
+| OSV | api.osv.dev/v1 (querybatch + vulns) | ok | HTTP 200 | 36100 | 26 | 0 | 0 | 13 | 0 | 13 | `POST https://api.osv.dev/v1/querybatch ; GET https://api.osv.dev/v1/vulns/*` |
 | cargo audit | 未安装 | skipped | — | 0 | 0 | 0 | 0 | 0 | 0 | 0 | `cargo audit --json（未执行：未安装）` |
 
 状态含义：`ok` = 成功执行并取得可靠结果；`failed` = 执行但结果无效；`unavailable` = 工具/服务不可用；`skipped` = 按约束或 --offline 未执行。**后三者一律不提供「0 漏洞」结论。**
 
 各工具说明：
 
-- **npm audit**（ok，2027-01-01T15:48:50.589Z）：执行成功，未发现 advisory 细节：metadata.vulnerabilities={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
-- **bun audit**（unavailable，2027-01-01T15:48:54.454Z）：工具不可用：exitCode=1；镜像 bulk advisory 端点不支持（404）；未获得任何 advisory，不记为 0 漏洞 细节：error: audit request failed (status 404)
-- **OSV**（ok，2027-01-01T15:49:21.970Z）：全部 13 批查询成功，命中 23 个 advisory id，已取详情 23 个 细节：querybatch 13 批（每批 ≤100）：成功 13，失败 0（HTTP API 无进程退出码，列中记录 HTTP 状态）；命中组件 16 个、去重 id 23 个
-- **cargo audit**（skipped，2027-01-01T15:49:21.970Z）：cargo-audit 未安装；按约束不联网安装，跳过。Rust 侧漏洞改由 OSV（RustSec）覆盖（CI 由 taiki-e/install-action@cargo-audit 预装） 细节：error: no such command: `audit`
+- **npm audit**（ok，2027-01-02T12:47:27.353Z）：执行成功，未发现 advisory 细节：metadata.vulnerabilities={"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}
+- **bun audit**（unavailable，2027-01-02T12:48:01.313Z）：工具不可用：exitCode=1；镜像 bulk advisory 端点不支持（404）；未获得任何 advisory，不记为 0 漏洞 细节：error: audit request failed (status 404)
+- **OSV**（ok，2027-01-02T12:48:37.584Z）：全部 13 批查询成功，命中 23 个 advisory id，已取详情 23 个 细节：querybatch 13 批（每批 ≤100）：成功 13，失败 0（HTTP API 无进程退出码，列中记录 HTTP 状态）；命中组件 16 个、去重 id 23 个
+- **cargo audit**（skipped，2027-01-02T12:48:37.585Z）：cargo-audit 未安装；按约束不联网安装，跳过。Rust 侧漏洞改由 OSV（RustSec）覆盖（CI 由 taiki-e/install-action@cargo-audit 预装） 细节：error: no such command: `audit`
 
 ### 3.1 工具不可用（如实记录，不计入通过也不计入漏洞）
 
