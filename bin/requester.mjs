@@ -57,6 +57,11 @@ export const NODE_FALLBACK_DIFFERENCES = Object.freeze([
     nodeFetch: "走 JS 侧 applyAuthQueryAsync presign，实现不同",
   },
   {
+    capability: "digest",
+    desktop: "reqora-core 读取 401 WWW-Authenticate 后按 RFC 7616 重试",
+    nodeFetch: "不实现 Digest 挑战重试，带 Digest 认证的请求会保留未认证 401",
+  },
+  {
     capability: "bodyTypes",
     desktop: "ENGINE_BODIES 全集",
     nodeFetch: "仅 SUPPORTED_BODIES 子集",

@@ -11,7 +11,7 @@ import {
 } from "../bin/requester.mjs";
 
 const REQUIRED = [
-  "proxy", "tls", "cookies", "mtls", "sigv4", "bodyTypes", "dbSteps", "wire",
+  "proxy", "tls", "cookies", "mtls", "sigv4", "digest", "bodyTypes", "dbSteps", "wire",
 ];
 
 test("能力差异清单覆盖 P0 要求的全部维度", () => {

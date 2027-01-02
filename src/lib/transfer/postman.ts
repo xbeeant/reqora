@@ -349,6 +349,8 @@ function parsePostmanAuth(auth: Record<string, unknown> | null, warnings?: strin
   if (type === "bearer") return { type: "bearer", token: pick(auth.bearer, "token") };
   if (type === "basic")
     return { type: "basic", username: pick(auth.basic, "username"), password: pick(auth.basic, "password") };
+  if (type === "digest")
+    return { type: "digest", username: pick(auth.digest, "username"), password: pick(auth.digest, "password") };
   if (type === "apikey") {
     const loc = pick(auth.apikey, "in");
     return {
@@ -359,7 +361,7 @@ function parsePostmanAuth(auth: Record<string, unknown> | null, warnings?: strin
     };
   }
   if (type === "noauth" || type === "") return null;
-  warnings?.push("未识别的鉴权方案（OAuth2 / AWS SigV4 / mTLS 等）：已降级为 none，密钥不会写入工作区");
+  warnings?.push("未识别的鉴权方案：已降级为 none，密钥不会写入工作区");
   return null; // 未知类型宽容处理：视为未配置
 }
 

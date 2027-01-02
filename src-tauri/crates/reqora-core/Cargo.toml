@@ -33,6 +33,7 @@ serde_json = { workspace = true }
 # [workspace.dependencies] 声明，保证桌面壳与 CLI 传输行为不漂移。
 reqwest = { workspace = true }
 sha2 = { workspace = true }
+md-5 = { workspace = true }
 hmac = { workspace = true }
 hex = { workspace = true }
 tokio = { workspace = true }

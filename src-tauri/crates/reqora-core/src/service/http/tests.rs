@@ -1,5 +1,6 @@
 use super::*;
 use crate::service::sse::SseParser;
+use md5::Digest as _;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -75,6 +76,79 @@ fn service() -> HttpService {
         config: Config::defaults(),
         cookies: Arc::new(Mutex::new(crate::service::cookies::CookieStore::default())),
     }
+}
+
+fn digest_challenge_server() -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let response = if attempt == 0 {
+                "HTTP/1.1 401 Unauthorized\r\n\
+                 WWW-Authenticate: Digest realm=\"reqora\", nonce=\"abc123\", qop=\"auth\", algorithm=MD5, opaque=\"opaque-1\"\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            } else {
+                let authorization = request
+                    .lines()
+                    .find_map(|line| {
+                        line.strip_prefix("authorization: ")
+                            .or_else(|| line.strip_prefix("Authorization: "))
+                    })
+                    .unwrap_or("");
+                assert!(authorization.starts_with("Digest "));
+                assert!(authorization.contains(r#"username="digest-user""#));
+                assert!(authorization.contains(r#"realm="reqora""#));
+                assert!(authorization.contains("opaque=\"opaque-1\""));
+                let cnonce = authorization
+                    .split("cnonce=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap();
+                let ha1 = hex::encode(md5::Md5::digest(b"digest-user:reqora:digest-pass"));
+                let ha2 = hex::encode(md5::Md5::digest(b"GET:/protected"));
+                let expected = hex::encode(md5::Md5::digest(
+                    format!("{ha1}:abc123:00000001:{cnonce}:auth:{ha2}").as_bytes(),
+                ));
+                assert!(
+                    authorization.contains(&format!(r#"response="{expected}""#)),
+                    "Digest response did not match: {authorization}"
+                );
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    .to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (format!("http://{address}"), handle)
+}
+
+#[tokio::test]
+async fn digest_auth_retries_after_401_and_sends_computed_header() {
+    let (base, server) = digest_challenge_server();
+    let mut request = spec(format!("{base}/protected"));
+    request.auth = AuthSpec::Digest {
+        username: "{{digestUser}}".into(),
+        password: "{{digestPass}}".into(),
+    };
+    request
+        .variables
+        .insert("digestUser".into(), "digest-user".into());
+    request
+        .variables
+        .insert("digestPass".into(), "digest-pass".into());
+
+    let response = service().execute(request, "digest-1").await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "ok");
+    assert!(response.raw_request.starts_with("GET /protected HTTP/1.1"));
+    assert!(response.raw_request.contains("authorization: Digest "));
+    assert!(!response.raw_request.contains("digest-pass"));
+    server.join().unwrap();
 }
 
 #[tokio::test]

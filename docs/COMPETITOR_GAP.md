@@ -1,0 +1,167 @@
+# Reqora vs Postman / Apifox 免费能力差距审计
+
+> 审计基线：`f2d4d95`（master，2027-01-02），并计入本轮工作树中的实现。
+> 范围：Postman / Apifox 的免费或非商用能力；SSO、RBAC、组织计费、审计、云端团队空间、私有化管理后台与企业配额不纳入补齐范围。
+> 证据口径：只把 Rust 引擎、共享 TS 逻辑、GPUI 界面、CLI/MCP 入口或自动化测试中可验证的行为记为“已具备”；产品文档单独声明不计入。
+
+## 判定标准
+
+| 等级 | 含义 | 处理原则 |
+| --- | --- | --- |
+| P0 | 免费版基础高频能力；缺失会直接阻断常见 API 调试/回归工作流 | 本轮最优先 |
+| P1 | 重要但通常可通过替代路径绕过，或集中在特定协议/团队流程 | 本轮在 P0 之后择优落地 |
+| P2 | 锦上添花、小众协议或生态扩展 | 后续迭代 |
+| 非商用不补 | 属于组织/企业采购能力，明显超出个人与本地团队免费工作流 | 只登记，不实现 |
+
+工作量：S（约 0.5–1 人日）、M（约 2–4 人日）、L（约 1 周以上）。
+
+本轮实际落地的两项是 **Digest 认证**（原 P1，现关闭）和 **Cookie 管理器手动增删改**（原 P1，保留跨重启持久化为后续项）。
+
+## 一、请求与调试
+
+| 能力项 | Postman / Apifox 免费版表现 | Reqora 现状（代码/测试/界面） | 差距等级 | 工作量 |
+| --- | --- | --- | --- | --- |
+| 标准 HTTP 方法编辑 | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，并允许自定义方法 | 支持 7 个标准方法；Rust `parse_method` 明确拒绝其他方法 | P2 | S |
+| URL、Query、Header、路径参数 | 统一表格、启停、变量替换 | `RequestSpec`、`editor.rs`、`template.rs` 与 HTTP 集成测试均覆盖 | 已对齐 | — |
+| JSON/Raw/表单/文件/二进制/GraphQL Body | 全部常用 Body 类型 | `BodySpec` 七种形态；多部件文件、GQL variables 有 Rust 集成测试 | 已对齐 | — |
+| 请求级超时、重定向、TLS、Cookie、代理、HTTP 版本 | 请求与全局均可覆盖 | GPUI 请求设置页覆盖；`http.rs` 直连执行并测 HTTP/1.1/2/3 参数 | 已对齐 | — |
+| Cookie 自动捕获与会话共享 | 域/路径/Secure/过期规则；跨请求共享 | `cookies.rs` 实现 RFC 6265 匹配，重定向链共享；19 个单测 | 已对齐 | — |
+| Cookie 管理器手动增删改 | 可视化查看、编辑、删除、清空 | **本轮补齐**：`CookieStore::upsert/remove`、GPUI Cookie 管理器、校验非法名称/路径/控制字符 | 本轮关闭 P1 | — |
+| Cookie 跨重启持久化 | 桌面客户端退出后仍保留 | 当前 CookieStore 为进程内存态；本轮只补手动管理，不落盘 | P1 | M |
+| HTTP(S) 代理 | 支持 HTTP/HTTPS 代理；SOCKS 视客户端版本 | `reqwest::Proxy::all` + 全局/请求覆盖；显式拒绝非法 URL | 已对齐 | — |
+| SOCKS 代理 | 免费版可配置 SOCKS5 | Cargo 未启用 reqwest socks；UI 只解释为 HTTP(S) 代理 | P2 | S |
+| TLS 验签开关与自签证书调试 | 支持关闭验签 | `verify_tls` 贯穿请求规格、客户端和设置页 | 已对齐 | — |
+| 客户端证书 mTLS（PEM） | 支持证书/私钥/CA | `AuthSpec::Mtls`、请求编辑器、PEM 校验与 PEM 拼接测试 | 已对齐 | — |
+| PKCS#12 / PFX 客户端证书 | Postman 可导入 PFX | 字段接收但明确提示先转 PEM；未实现解码 | P1 | M |
+| Basic / Bearer / API Key | 全支持 | Rust/TS 归一化、请求头/查询参数注入、导入导出与安全摘要均覆盖 | 已对齐 | — |
+| Digest 认证 | 支持 MD5/SHA-256 挑战响应 | **本轮补齐**：Rust 读取 401 `WWW-Authenticate` 后重试；MD5/SHA-256/SHA-512-256、`-sess`、qop=auth；RFC 7616 向量 + 本地 401 集成测试；GPUI 编辑器与 Postman/OpenAPI 映射 | 本轮关闭 P1 | — |
+| NTLM | Postman 免费版支持 NTLM/NTLMv2 | 未实现；README 与认证页明确列为边界 | P1 | M |
+| Hawk / OAuth 1.0 | Postman 提供；使用面较窄 | 未实现 | P2 | M |
+| OAuth 2.0 | 授权码/PKCE、客户端凭证、密码、隐式；可管理 token | Reqora 四种 grant、PKCE S256、token 刷新/持久字段、GPUI 授权操作与 Rust token 请求均有测试 | 已对齐 | — |
+| OAuth 2.0 Device Flow / 浏览器回调增强 | Postman/Apifox 提供常见 IdP 流程 | 当前没有 device code flow；回调 UI 较基础 | P2 | M |
+| AWS SigV4 | Header 签名、查询预签名、session token | `auth.rs` + TS 镜像 + CLI/GPUI 编辑器；RFC/已知向量和双向实现测试 | 已对齐 | — |
+
+## 二、变量、脚本与测试
+
+| 能力项 | Postman / Apifox 免费版表现 | Reqora 现状 | 差距等级 | 工作量 |
+| --- | --- | --- | --- | --- |
+| 环境变量 | 命名环境、当前环境切换、导入导出 | `Environment`、环境管理器、私有值、环境对比/合并与 CLI 变量表 | 已对齐 | — |
+| 动态变量 | 时间、随机数、UUID、姓名/地址/网络等 | `dynamic.ts` 与 Rust `dynamic.rs` 覆盖大量变量，并有双实现 golden 测试 | 已对齐 | — |
+| 全局变量 | Postman globals；Apifox 全局变量/目录 | 只有环境、路径、动态变量和脚本临时变量；没有独立 Global 作用域 | **P0** | L |
+| 集合/文件夹/本地作用域变量 | global < collection < folder < environment < local 的继承与覆盖 | 只有环境和单次运行变量；集合没有 `variables`，文件夹无作用域 | **P0** | L |
+| 变量自动补全 | 全作用域可见、来源提示 | 已有环境/路径/动态补全，但缺全局/集合/文件夹来源 | P1（随作用域补齐） | M |
+| Pre-request 脚本 | JS 沙箱、请求改写、变量 API | `scripts.ts`、GPUI 脚本编辑器、CLI `node:vm` 超时沙箱 | 已对齐 | — |
+| Post-response 脚本与测试 | JS 测试、断言、变量提取 | `test/assert/assertVar/log` 类 API、脚本结果和错误隔离 | 已对齐 | — |
+| 断言模型 | 状态码、JSONPath、Header、耗时等 | 声明式断言与脚本测试并存；响应示例可生成断言 | 已对齐 | — |
+| 集合级脚本/鉴权 | 集合与文件夹均可配置 | 集合级 auth/pre/post script 与继承已实现；文件夹级未实现 | P1 | M |
+| 文件夹级脚本/鉴权覆盖 | Postman/Apifox 常用分组能力 | 文件夹目前主要是路径与空文件夹登记，没有独立配置实体 | P1 | L |
+| 脚本第三方模块生态 | Postman sandbox 包库较丰富 | 自建白名单 API + Node VM；不兼容全部 Postman `pm.*` / npm 包 | P2 | L |
+| 用例、场景、套件 | 支持用例/流程回归 | `ApiCase`、`TestScenario`、`TestSuite` 与条件/循环/提取/历史均有实现 | 已对齐 | — |
+| 数据驱动运行（CSV/JSON） | Collection Runner 可加载数据文件迭代 | `scenario.ts`（CSV 解析/序列化）、`scenarioRunner.ts`（多轮 dataset 执行）、`collectionRunner.ts`；dataset 单测与 CLI 报告每行结果 | 已对齐 | — |
+| 批量收集运行 | Postman Collection Runner | 本地集合执行器、CLI run-suite/scenario/case 已覆盖 | 已对齐 | — |
+
+## 三、响应查看与效率工具
+
+| 能力项 | Postman / Apifox 免费版表现 | Reqora 现状 | 差距等级 | 工作量 |
+| --- | --- | --- | --- | --- |
+| 响应 Pretty/Tree/Raw 与搜索 | 文本/JSON 高亮、查找、折叠 | `response.rs`、虚拟响应体、JSON 搜索/参数树/大响应分页 | 已对齐 | — |
+| Headers / Cookie / 耗时 / 大小 | 全量查看 | Response 11 个标签、Set-Cookie 与阶段计时；大响应落盘 | 已对齐 | — |
+| 原始请求/响应 | 可检查报文 | `wire_request` / `wire_response` 重构并展示，非网络抓包但有测试约束 | 已对齐 | — |
+| 保存响应示例 | 保存为 Example 并供文档/Mock 使用 | `ResponseExample`、保存去重、文档/Mock 绑定 | 已对齐 | — |
+| 响应对比 | 两次响应/Baseline 对比 | `diff.rs`、`responseDiff.ts`，文本行 diff + JSON 字段 diff | 已对齐 | — |
+| 代码生成 | Postman 20+ 语言/框架 | Reqora 10 个目标（curl/fetch/axios/node/python/go/php/ruby/csharp/java）+ 自定义模板 | P2（语言广度） | S |
+| 代码生成密钥安全 | 可生成真实值或变量 | 生成器不写入 OAuth2/SigV4/mTLS/Digest 密钥，只输出占位提示 | 已对齐 | — |
+| 命令面板/全局搜索/快捷键 | Postman 命令面板；Apifox 快捷搜索 | `globalShortcuts.ts`、`searchQuery.ts`、GPUI 全局搜索与快捷键文档 | 已对齐 | — |
+| 历史、过滤和重放 | 请求历史与搜索 | 独立加密 SQLite 执行历史、分页摘要、响应快照与重放 | 已对齐 | — |
+| 修订历史 | Postman 保存版本；Apifox 修订 | `RequestRevision`、每接口上限、修订 diff/恢复 | 已对齐 | — |
+
+## 四、协议能力
+
+| 能力项 | Postman / Apifox 免费版表现 | Reqora 现状 | 差距等级 | 工作量 |
+| --- | --- | --- | --- | --- |
+| HTTP/HTTPS | 核心能力 | `reqora-core/src/service/http.rs`，桌面/CLI/MCP 共用 | 已对齐 | — |
+| GraphQL over HTTP | 查询、变量、schema 辅助 | GraphQL Body、variables 校验、内省/schema 工具与导入导出 | 已对齐 | — |
+| GraphQL Subscription | 通过 WebSocket/SSE 订阅 | 可手建 WS/SSE，但 GraphQL 订阅未做成端到端专用流程 | P2 | M |
+| SSE | 流式帧、事件解析、重连/停止 | `sse.rs`、GPUI SSE 时间线、取消与落盘测试 | 已对齐 | — |
+| WebSocket | 建连、收发、时间线、Header/鉴权 | `service/ws.rs`、GPUI 协议面板、会话与事件测试 | 已对齐 | — |
+| gRPC | Unary/流式、proto/反射、TLS | `service/grpc.rs` 编译/反射/调用/流、GPUI 面板和测试 | 已对齐 | — |
+| MQTT TCP/TLS | 发布/订阅/QoS | `service/mqtt.rs` + GPUI 面板；测试覆盖 TCP/TLS 与限制 | 已对齐 | — |
+| MQTT over WebSocket | Postman/Apifox 可经 WS 连接 broker | 仅 `mqtt(s)://` 直连；`ws(s)://` 明确拒绝 | P1 | M |
+| SOAP | XML envelope、Header、WSDL 辅助 | HTTP 上的 SOAP 投影、SOAPAction、WS-Security 与模板 | 部分对齐（无 WSDL 浏览器） | P2 | M |
+| 原始 TCP | Postman 无内置；Apifox 亦非核心 | `service/tcp.rs` 与 GPUI TCP 调试 | 超出对标 | — |
+| Socket.IO / Kafka | 并非免费核心 HTTP 能力 | 不支持；README 明确记录 | P2 | L |
+
+## 五、集合、Mock、设计、文档和迁移
+
+| 能力项 | Postman / Apifox 免费版表现 | Reqora 现状 | 差距等级 | 工作量 |
+| --- | --- | --- | --- | --- |
+| 集合、文件夹、树形管理 | 原生集合/文件夹 | `collections/items/folder`、空文件夹、拖拽/树工具与测试 | 已对齐 | — |
+| 集合级鉴权继承 | 支持 | `collection_auth_for_draft`、`resolveAuth`、多入口继承测试 | 已对齐 | — |
+| 本地 Mock 服务 | Postman Mock Server 有云端配额；Apifox 本地/云端 | 本地 Axum Mock、响应示例、JSON Schema 生成、条件/Header/延时与日志 | 已对齐（云端非范围） | — |
+| Mock 条件路由 | 按 query/header/body/cookie 匹配 | `mock.rs` 规则模型、GPUI 编辑与 mock header/log 测试 | 已对齐 | — |
+| Postman 导入/导出 | Collection v2.0/2.1、环境 | `transfer/postman.ts` + GPUI `transfer.rs`；变量、auth、body、folder 与往返测试 | 已对齐 | — |
+| OpenAPI/Swagger 导入/导出 | 3.0/3.1 常用子集、security scheme 往返 | 共享 TS/CLI 主链支持 JSON/YAML、servers/security/schema/example 并含 Digest；GPUI Rust 路径覆盖 paths/schema/example，但导入不映射 security、导出不生成 securitySchemes | P1（GPUI 缺口） | M |
+| cURL / HTTPie / Hurl | 导入、代码生成/运行 | 三种导入器、curl 代码生成、Node/Rust CLI 传输 | 已对齐 | — |
+| HAR / Insomnia / Bruno / HTTP 文件 / YAML | 多格式迁移 | `transfer/{har,insomnia,bruno,httpFile,yaml}.ts`、GPUI 导入；有各自单测 | 已对齐 | — |
+| ZIP / 多 workspace 打包导入 | Postman/Apifox 可导入导出包 | 仅单文件；ZIP 与多 workspace 包明确拒绝 | P2 | M |
+| OpenAPI 规范可视化设计器 | Apifox 核心：接口定义即文档并可整体编辑/校验 | Reqora 有请求→OpenAPI 导入导出、数据模型 JSON Schema 校验和接口文档，但没有完整 OpenAPI 文档树/规范级编辑与 lint | P1 | L |
+| 数据模型 / JSON Schema | Apifox 数据模型 | `DataModel`、引用、请求/响应绑定、Mock 派生与校验测试 | 已对齐 | — |
+| Markdown/HTML 文档站 | 生成、浏览、搜索、代码样例 | `collectionDoc.ts`、`docSitePayload.ts`、本地 HTML/Markdown、章节与错误码 | 已对齐 | — |
+| 公开文档发布 | Postman 公开 Workspace；Apifox 分享文档 | Reqora 有本地导出与可选自托管发布记录；公开 Web 工作台已按 owner 决策删除 | 非商用不补（云端托管） | — |
+| SDK/接口代码示例 | Apifox 自动生成多语言 SDK | Reqora TypeScript/Python SDK 导出及响应代码生成 | 部分对齐 | P2（语言覆盖） |
+
+## 六、自动化、持久化与 AI
+
+| 能力项 | Postman / Apifox 免费版表现 | Reqora 现状 | 差距等级 | 工作量 |
+| --- | --- | --- | --- | --- |
+| 命令行运行器 | Newman / Apifox CLI | `bin/reqora.mjs` run-case/scenario/suite，证据、JUnit、JSON 报告 | 已对齐（本地工作区） | — |
+| 直接运行导入的 collection 文件 | `newman run collection.json` 无需先建工作区 | 当前 CLI 以 Reqora 工作区为主体，没有 Newman 式“导入文件并直接跑”的一次性入口 | P1 | M |
+| CI 门禁与证据 | CLI 失败码、JUnit/JSON、报告 | `reqora.run.v1`、JUnit/JSON、evidence gate、CI 单测 | 已对齐 | — |
+| 负载/基准测试 | Postman Collection Runner 可迭代；专用压测多在商业/外部工具 | `bench.rs`、`loadtest.mjs`、并发延迟分位/吞吐与 GPUI 面板 | 已对齐 | — |
+| 本地持久化 | 桌面本地数据与导出 | 每项目 SQLite、快照恢复、64 MiB 可配置上限、行级 Git 同步 | 已对齐 | — |
+| 凭据保险库与隐私 | Postman Vault 部分能力属付费；Apifox 本地凭据 | AES-256-GCM、OS Keychain、私密变量、统一脱敏、静态加密测试 | 已对齐 | — |
+| 备份/恢复 | 导出集合/环境 | `export --all`、完整快照恢复/损坏恢复测试；缺一键“整库备份轮转” | P2 | S |
+| AI 自然语言生成请求 | 免费额度、不同厂商 | OpenAI 兼容端点 + 草稿确认流；AI 计划/工具页 | 已对齐 | — |
+| AI 读取/执行/诊断 API | Postman AI Agent 商业功能为主 | 26 个 MCP 工具，读默认、写需显式 allow-write、敏感值脱敏 | 已对齐（本地 MCP） | — |
+| AI 失败修复/自动测试生成 | Postman/Apifox AI 提供生成用例 | Reqora 可生成请求并按示例生成断言，但无多轮失败归因后的自动修复工作流 | P2 | M |
+| 版本/修订/同步 | 云端版本或 Git | 本地修订 + Git-native 文件同步；不做行级云同步 GUI | 已对齐（本地） | — |
+
+## 七、非商用能力（只登记，不实现）
+
+| 能力项 | Postman / Apifox 商业表现 | Reqora 决策 |
+| --- | --- | --- |
+| SSO / SAML / SCIM | 企业身份与自动开通 | 非商用不补 |
+| RBAC、成员角色、项目权限 | 组织级细粒度授权 | 非商用不补 |
+| 团队计费、席位、配额、账单 | SaaS 组织治理 | 非商用不补 |
+| 审计日志与合规导出 | 企业安全审计 | 非商用不补 |
+| 云端团队协作空间/实时评论 | 托管团队资产 | 非商用不补；Reqora 保留本地/Git 协作 |
+| 私有化部署管理后台 | 企业部署运维 | 非商用不补；可选自托管服务不等于企业管理后台 |
+| 企业 API 治理、强制规范与集中策略 | Postman Governance 等 | 非商用不补 |
+| 组织级监控告警与大规模调度 | 企业运营 SLA | 非商用不补；个人可由 CI/cron 调 CLI |
+| 企业级私有包/密钥分发中心 | 组织基础设施 | 非商用不补 |
+
+## 八、本轮结论
+
+### 已关闭
+
+- **Digest 认证（P1）**：从“不支持”变为可自动处理 401 挑战的完整 HTTP Digest 客户端；覆盖 RFC 7616 常用算法、`qop=auth`、变量替换、GPUI 编辑、Postman/OpenAPI 迁移和 Node 降级诊断。
+- **Cookie 手动管理（P1）**：在自动 Cookie Jar 之上增加手动新增/覆盖/删除、域名/路径规范化、Host-only/Secure 标记及注入防护。
+
+### 仍优先建议
+
+1. **全局/集合/文件夹/本地变量作用域（P0）**：这是当前最明显的免费核心缺口；应先建立统一 resolver 和优先级测试，再补环境/集合管理 UI、CLI 序列化与导入导出。
+2. **文件夹级 auth/script 配置（P1）**：与上项共享继承模型设计，建议同批落地。
+3. **Cookie 跨重启持久化（P1）**：应复用项目保险库或加密 SQLite，避免明文 `cookies.json`。
+4. **OpenAPI 设计器与规范校验（P1）**：保留现有导入/导出，增量建立 operation/schema 编辑和 lint，不要另起第二套请求真相源。
+5. **NTLM（P1）**：主要影响企业内网 API；若 owner 确认目标用户不覆盖 Windows/IIS 内网，可降级为 P2。
+6. **CLI 可直接运行导入文件（P1）**：服务 Newman/独立 CI 用户，复用现有 collection runner 与证据格式即可。
+
+## 审计证据索引
+
+- 请求发送、Proxy/TLS/重定向/HTTP 版本、Cookie、Digest：`src-tauri/crates/reqora-core/src/service/{http,auth,cookies}.rs` 及相邻测试。
+- GPUI 编辑与响应界面：`src-tauri/crates/reqora-gpui/src/ui/{editor,editor_subtabs,response,protocols}.rs`。
+- CLI/MCP 执行与诊断：`bin/{requester,reqora,mcpServer}.mjs`。
+- 变量、脚本、断言、数据驱动：`src/lib/{template,dynamic,scripts,collectionRunner,collectionScripts,scenarioRunner}.ts`、`src/lib/assertionFromExample.ts`；对应 `test/`。
+- 导入导出与代码生成：`src/lib/transfer/*`、`src/lib/exportFormats.ts`、`src/lib/codegen.ts`、`src-tauri/crates/reqora-gpui/src/transfer.rs`。
+- 本地存储、历史和保险库：`src-tauri/src/{storage,service/history,service/vault,projects}.rs`。
+- 协议服务：`src-tauri/src/service/{ws,grpc,mqtt,tcp}.rs`、`src-tauri/crates/reqora-core/src/service/{sse,mock}.rs`。

@@ -119,6 +119,15 @@ pub enum AuthSpec {
         #[serde(default)]
         password: String,
     },
+    /// RFC 7616 HTTP Digest authentication. The challenge is negotiated from
+    /// the first 401 response, so no static Authorization header is stored on
+    /// the request.
+    Digest {
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
     ApiKey {
         #[serde(default)]
         key: String,

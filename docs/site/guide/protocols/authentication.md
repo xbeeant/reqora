@@ -21,6 +21,7 @@ title: 鉴权
 | 继承集合 | — | 使用所属集合的默认方案 |
 | Bearer | token、tokenPrefix | 默认前缀 `Bearer`，可调整 |
 | Basic | username、password | 发送前按 Basic 规则编码 |
+| Digest | username、password | 首次收到 401 后按 `WWW-Authenticate` 挑战重试；支持 MD5 / SHA-256 / SHA-512-256 与 `qop=auth` |
 | API Key | key、value、location | 可放入 Header 或 Query |
 | OAuth 2.0 | 客户端、令牌地址、作用域等 | 获取并注入访问令牌 |
 | AWS SigV4 | 访问键、密钥、区域、服务 | 发送前计算签名 |
@@ -36,8 +37,11 @@ password: {{password}}
 
 把真实值放入环境变量；标记为「私密」的值不会离开本机。导出、文档站和 MCP 默认脱敏，不要把生产凭据写进集合说明。
 
+响应区的「Cookies」标签展示本次 `Set-Cookie` 与共享 Cookie 罐，可手动新增、覆盖、删除或清空 Cookie。手动输入会按 Domain + Path + Name 去重；Secure 随请求协议匹配，Host-only Cookie 不会发送给子域。
+
 ## 边界
 
-- 当前不支持 Digest、NTLM、Hawk 和 OAuth 1.0。
+- 当前不支持 NTLM、Hawk 和 OAuth 1.0。
+- Digest 不支持 `auth-int`、`userhash=true` 或未知算法；服务端需要提供标准 Digest 挑战。
 - PKCS#12 证书要先转换为 PEM。
 - Windows 暂无原生钥匙串集成；多用户机器不要保存生产凭据。

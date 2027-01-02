@@ -74,6 +74,22 @@ test("sha256Hex 与 node:crypto 一致（含空串与 Uint8Array）", async () =
   assert.equal(await sha256Hex("你好 SigV4"), createHash("sha256").update("你好 SigV4").digest("hex"));
 });
 
+test("Digest 认证默认值、校验与摘要不泄露密码", async () => {
+  assert.deepEqual(defaultAuth("digest"), { type: "digest", username: "", password: "" });
+  const invalid = validateAuth({ type: "digest", username: "", password: "" });
+  assert.ok(invalid.some((message) => message.includes("用户名")));
+  assert.ok(invalid.some((message) => message.includes("密码")));
+
+  const configured = { type: "digest", username: "alice", password: NO_LEAK };
+  assert.deepEqual(validateAuth(configured), []);
+  assert.equal(authLabel(configured), "Digest 认证");
+  assert.match(authSummary(configured), /Digest.*alice/);
+  assert.ok(!authSummary(configured).includes(NO_LEAK));
+  // Challenge negotiation happens in reqora-core; the JS fallback must not
+  // invent a static Basic/Bearer header and leak the password there.
+  assert.deepEqual(await applyAuthHeaders(configured, {}), {});
+});
+
 test("generatePkcePair 的 verifier/challenge 满足 S256 与 base64url 规范", async () => {
   const { verifier, challenge, method } = await generatePkcePair();
   assert.equal(method, "S256");

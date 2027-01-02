@@ -677,6 +677,7 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                 ("inherit".to_string(), t("request.editor.auth.option.inherit")),
                 ("bearer".to_string(), "Bearer Token".to_string()),
                 ("basic".to_string(), "Basic Auth".to_string()),
+                ("digest".to_string(), t("request.editor.auth.option.digest")),
                 ("apiKey".to_string(), "API Key".to_string()),
                 ("oauth2".to_string(), "OAuth 2.0".to_string()),
                 ("awsSigV4".to_string(), "AWS SigV4".to_string()),
@@ -700,6 +701,12 @@ pub fn editor_tab_body(cx: &Cx<'_>) -> Div {
                     col = col.child(div().flex().items_start().gap(px(12.))
                         .child(auth_field(cx, &t("request.editor.auth.basic.username"), "auth.username", "username"))
                         .child(auth_field(cx, &t("request.editor.auth.basic.password"), "auth.password", "password")));
+                }
+                "digest" => {
+                    col = col.child(div().flex().items_start().gap(px(12.))
+                        .child(auth_field(cx, &t("request.editor.auth.basic.username"), "auth.username", "username"))
+                        .child(auth_field(cx, &t("request.editor.auth.basic.password"), "auth.password", "password")))
+                        .child(hint_card(t("request.editor.auth.digest.help"), &p));
                 }
                 "apiKey" => {
                     let location = auth_str("location");

@@ -24,8 +24,11 @@ async function invoke<T>(command: string, args?: Record<string, unknown>): Promi
 }
 
 async function createChannel<T>(): Promise<{ onmessage: unknown }> {
-  const { Channel } = await import("@tauri-apps/api/core");
-  return new Channel<T>();
+  const moduleName: string = "@tauri-apps/api/core";
+  const { Channel } = (await import(moduleName)) as {
+    Channel: new () => { onmessage: (message: T) => void };
+  };
+  return new Channel();
 }
 
 import type {

@@ -21,7 +21,7 @@ use reqwest::header::{
 };
 use reqwest::multipart::{Form, Part};
 use reqwest::redirect::Policy;
-use reqwest::{Client, Method, Url};
+use reqwest::{Client, Method, RequestBuilder, Url};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -123,10 +123,25 @@ fn mtls_config(auth: &AuthSpec) -> crate::service::auth::MtlsConfig {
     }
 }
 
+fn digest_config(auth: &AuthSpec) -> Option<crate::service::auth::DigestConfig> {
+    match auth {
+        AuthSpec::Digest { username, password } => {
+            Some(crate::service::auth::DigestConfig {
+                username: username.clone(),
+                password: password.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
 fn is_extended_auth(auth: &AuthSpec) -> bool {
     matches!(
         auth,
-        AuthSpec::OAuth2 { .. } | AuthSpec::AwsSigV4 { .. } | AuthSpec::Mtls { .. }
+        AuthSpec::OAuth2 { .. }
+            | AuthSpec::AwsSigV4 { .. }
+            | AuthSpec::Mtls { .. }
+            | AuthSpec::Digest { .. }
     )
 }
 
@@ -276,6 +291,202 @@ pub struct OpenedResponse {
     pub response: reqwest::Response,
 }
 
+fn request_target(url: &Url) -> String {
+    let mut target = url.path().to_string();
+    if target.is_empty() {
+        target.push('/');
+    }
+    if let Some(query) = url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    target
+}
+
+/// Build one wire attempt from the stable prepared inputs. Digest auth uses
+/// this twice: once to obtain the 401 challenge and once with the computed
+/// Authorization header.
+fn build_outgoing_request(
+    client: &Client,
+    prepared: &Prepared,
+    effects: &AuthEffects,
+    base_headers: &HeaderMap,
+    cookie_enabled: bool,
+    cookies: &Arc<Mutex<CookieStore>>,
+    digest_authorization: Option<&str>,
+) -> Result<(RequestBuilder, String), AppError> {
+    let mut header_map = base_headers.clone();
+    if let Some(value) = digest_authorization {
+        header_map.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(value)
+                .map_err(|_| AppError::InvalidInput("Digest 认证头含非法字符".into()))?,
+        );
+    }
+
+    let mut request = client.request(prepared.method.clone(), prepared.url.clone());
+    match &prepared.body {
+        BodySpec::None => {}
+        BodySpec::Json { content } => {
+            if !header_map.contains_key(CONTENT_TYPE) {
+                header_map.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/json; charset=utf-8"),
+                );
+            }
+            request = request.body(content.clone());
+        }
+        BodySpec::Raw {
+            content,
+            content_type,
+        } => {
+            if !content_type.trim().is_empty() && !header_map.contains_key(CONTENT_TYPE) {
+                let value = HeaderValue::from_str(content_type)
+                    .map_err(|_| AppError::InvalidInput("Content-Type 不合法".into()))?;
+                header_map.insert(CONTENT_TYPE, value);
+            }
+            request = request.body(content.clone());
+        }
+        BodySpec::FormUrlEncoded { items } => {
+            let pairs: Vec<(String, String)> = items
+                .iter()
+                .filter(|item| item.enabled && !item.key.trim().is_empty())
+                .map(|item| (item.key.clone(), item.value.clone()))
+                .collect();
+            request = request.form(&pairs);
+        }
+        BodySpec::FormData { items } => {
+            // multipart 的 boundary 由 reqwest 生成；用户手写的 Content-Type
+            // （如不带 boundary 的 multipart/form-data，或从 JSON 请求遗留的
+            // application/json）若覆盖它，服务端会解析不到任何 part，表现为
+            // “请求参数接收不到”。这里让 reqwest 生成的类型与 boundary 生效。
+            header_map.remove(CONTENT_TYPE);
+            let mut form = Form::new();
+            for part in items
+                .iter()
+                .filter(|item| item.enabled && !item.key.trim().is_empty())
+            {
+                if part.file {
+                    let bytes = decode_base64(&part.value)?;
+                    let mut part_builder = Part::bytes(bytes);
+                    if !part.file_name.trim().is_empty() {
+                        part_builder = part_builder.file_name(part.file_name.trim().to_string());
+                    }
+                    if !part.content_type.trim().is_empty() {
+                        part_builder = part_builder.mime_str(part.content_type.trim()).map_err(
+                            |_| AppError::InvalidInput("文件 Part 的 Content-Type 不合法".into()),
+                        )?;
+                    }
+                    form = form.part(part.key.trim().to_string(), part_builder);
+                } else {
+                    form = form.text(part.key.trim().to_string(), part.value.clone());
+                }
+            }
+            // reqwest sets the multipart boundary Content-Type automatically.
+            request = request.multipart(form);
+        }
+        BodySpec::Binary { data, content_type, .. } => {
+            let bytes = decode_base64(data)?;
+            if !content_type.trim().is_empty() && !header_map.contains_key(CONTENT_TYPE) {
+                let value = HeaderValue::from_str(content_type.trim())
+                    .map_err(|_| AppError::InvalidInput("Content-Type 不合法".into()))?;
+                header_map.insert(CONTENT_TYPE, value);
+            }
+            request = request.body(bytes);
+        }
+        BodySpec::GraphQL { query, variables } => {
+            let payload = graphql_payload(query, variables)?;
+            if !header_map.contains_key(CONTENT_TYPE) {
+                header_map.insert(
+                    CONTENT_TYPE,
+                    HeaderValue::from_static("application/json; charset=utf-8"),
+                );
+            }
+            request = request.body(payload);
+        }
+    }
+
+    // AWS SigV4 is applied to the final body/header shape for this attempt.
+    if let Some(cfg) = &effects.sigv4 {
+        if !header_map.contains_key(HOST)
+            && let Some(host) = prepared.url.host_str()
+        {
+            let host_value = match prepared.url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            };
+            if let Ok(parsed) = HeaderValue::from_str(&host_value) {
+                header_map.insert(HOST, parsed);
+            }
+        }
+        let body_bytes = fallback_body(&prepared.body).unwrap_or_default();
+        let payload_hash = if cfg.unsigned_payload {
+            "UNSIGNED-PAYLOAD".to_string()
+        } else {
+            crate::service::auth::sha256_hex(&body_bytes)
+        };
+        let outcome = crate::service::auth::sigv4_outcome(
+            cfg,
+            prepared.method.as_str(),
+            &prepared.url,
+            &header_map,
+            &payload_hash,
+        )?;
+        for (key, value) in &outcome.headers {
+            let name = HeaderName::from_bytes(key.as_bytes())
+                .map_err(|_| AppError::InvalidInput("SigV4 头名称不合法".into()))?;
+            let parsed = HeaderValue::from_str(value)
+                .map_err(|_| AppError::InvalidInput("SigV4 头含非法字符".into()))?;
+            header_map.insert(name, parsed);
+        }
+        if !outcome.query.is_empty() {
+            request = request.query(&outcome.query);
+        }
+    }
+    request = request.headers(header_map.clone());
+
+    // Capture the request before `send()` consumes the builder. `try_clone`
+    // is None for streaming bodies (multipart); in that case fall back to the
+    // header map and note the omitted body explicitly.
+    let raw_request = {
+        let built = request.try_clone().and_then(|item| item.build().ok());
+        let mut snapshot_headers = built
+            .as_ref()
+            .map(|item| item.headers())
+            .unwrap_or(&header_map)
+            .clone();
+        if cookie_enabled
+            && !snapshot_headers.contains_key(COOKIE)
+            && let Some(value) = cookies
+                .lock()
+                .ok()
+                .and_then(|store| store.cookie_header(prepared.url.as_str()))
+            && let Ok(parsed) = HeaderValue::from_str(&value)
+        {
+            snapshot_headers.insert(COOKIE, parsed);
+        }
+        let body = built
+            .as_ref()
+            .and_then(|item| item.body())
+            .and_then(|item| item.as_bytes())
+            .map(|bytes| bytes.to_vec())
+            .or_else(|| fallback_body(&prepared.body));
+        let mut text = wire_request(
+            prepared.method.as_str(),
+            &prepared.url,
+            &snapshot_headers,
+            &format!("Reqora/{}", env!("CARGO_PKG_VERSION")),
+            "gzip, deflate, br, zstd",
+            body.as_deref(),
+        );
+        if matches!(prepared.body, BodySpec::FormData { .. }) && body.is_none() {
+            text.push_str("\r\n<<multipart body generated by reqwest; boundary omitted>>\r\n");
+        }
+        text
+    };
+    Ok((request, raw_request))
+}
+
 impl HttpService {
     /// Buffered fallback kept for the unit tests: bounded streamed read that
     /// never buffers the whole body with `bytes().await`. The real IPC path
@@ -341,7 +552,7 @@ impl HttpService {
         }
         // OAuth 2.0 may perform a network round-trip (token / refresh).
         let effects = resolve_auth_effects(&prepared.auth).await?;
-        let recorder = TimingRecorder::new();
+        let mut recorder = TimingRecorder::new();
         let cookie_enabled = spec.use_cookies.unwrap_or(true);
         let client = build_client(
             &prepared,
@@ -372,170 +583,64 @@ impl HttpService {
             );
         }
 
-        let mut request = client.request(prepared.method.clone(), prepared.url.clone());
-        match &prepared.body {
-            BodySpec::None => {}
-            BodySpec::Json { content } => {
-                if !header_map.contains_key(CONTENT_TYPE) {
-                    header_map.insert(
-                        CONTENT_TYPE,
-                        HeaderValue::from_static("application/json; charset=utf-8"),
-                    );
-                }
-                request = request.body(content.clone());
-            }
-            BodySpec::Raw {
-                content,
-                content_type,
-            } => {
-                if !content_type.trim().is_empty() && !header_map.contains_key(CONTENT_TYPE) {
-                    let value = HeaderValue::from_str(content_type)
-                        .map_err(|_| AppError::InvalidInput("Content-Type 不合法".into()))?;
-                    header_map.insert(CONTENT_TYPE, value);
-                }
-                request = request.body(content.clone());
-            }
-            BodySpec::FormUrlEncoded { items } => {
-                let pairs: Vec<(String, String)> = items
-                    .iter()
-                    .filter(|item| item.enabled && !item.key.trim().is_empty())
-                    .map(|item| (item.key.clone(), item.value.clone()))
-                    .collect();
-                request = request.form(&pairs);
-            }
-            BodySpec::FormData { items } => {
-                // multipart 的 boundary 由 reqwest 生成；用户手写的 Content-Type
-                // （如不带 boundary 的 multipart/form-data，或从 JSON 请求遗留的
-                // application/json）若覆盖它，服务端会解析不到任何 part，表现为
-                // “请求参数接收不到”。这里让 reqwest 生成的类型与 boundary 生效。
-                header_map.remove(CONTENT_TYPE);
-                let mut form = Form::new();
-                for part in items
-                    .iter()
-                    .filter(|item| item.enabled && !item.key.trim().is_empty())
-                {
-                    if part.file {
-                        let bytes = decode_base64(&part.value)?;
-                        let mut part_builder = Part::bytes(bytes);
-                        if !part.file_name.trim().is_empty() {
-                            part_builder = part_builder.file_name(part.file_name.trim().to_string());
-                        }
-                        if !part.content_type.trim().is_empty() {
-                            part_builder = part_builder.mime_str(part.content_type.trim()).map_err(
-                                |_| AppError::InvalidInput("文件 Part 的 Content-Type 不合法".into()),
-                            )?;
-                        }
-                        form = form.part(part.key.trim().to_string(), part_builder);
-                    } else {
-                        form = form.text(part.key.trim().to_string(), part.value.clone());
-                    }
-                }
-                // reqwest sets the multipart boundary Content-Type automatically.
-                request = request.multipart(form);
-            }
-            BodySpec::Binary { data, content_type, .. } => {
-                let bytes = decode_base64(data)?;
-                if !content_type.trim().is_empty() && !header_map.contains_key(CONTENT_TYPE) {
-                    let value = HeaderValue::from_str(content_type.trim())
-                        .map_err(|_| AppError::InvalidInput("Content-Type 不合法".into()))?;
-                    header_map.insert(CONTENT_TYPE, value);
-                }
-                request = request.body(bytes);
-            }
-            BodySpec::GraphQL { query, variables } => {
-                let payload = graphql_payload(query, variables)?;
-                if !header_map.contains_key(CONTENT_TYPE) {
-                    header_map
-                        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
-                }
-                request = request.body(payload);
+        let digest = digest_config(&prepared.auth);
+        let (request, mut raw_request) = build_outgoing_request(
+            &client,
+            &prepared,
+            &effects,
+            &header_map,
+            cookie_enabled,
+            &self.cookies,
+            None,
+        )?;
+        let mut started = Instant::now();
+        let mut response = request.send().await.map_err(classify)?;
+        let mut ttfb_ms = started.elapsed().as_millis() as u64;
+
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && let Some(cfg) = &digest
+        {
+            let challenges = response
+                .headers()
+                .get_all(reqwest::header::WWW_AUTHENTICATE)
+                .iter()
+                .filter_map(|value| value.to_str().ok().map(str::to_string))
+                .collect::<Vec<_>>();
+            let target = request_target(&prepared.url);
+            if let Some(authorization) =
+                crate::service::auth::digest_authorization(
+                    cfg,
+                    prepared.method.as_str(),
+                    &target,
+                    &challenges,
+                )?
+            {
+                // Build a fresh client + timing recorder for the authenticated
+                // attempt so the response timing starts at the real send and
+                // the raw-request snapshot contains the final Digest header.
+                recorder = TimingRecorder::new();
+                let client = build_client(
+                    &prepared,
+                    &recorder,
+                    spec.http_version.as_deref().unwrap_or("auto"),
+                    &effects,
+                    cookie_enabled.then(|| Arc::clone(&self.cookies)),
+                )?;
+                let (request, captured) = build_outgoing_request(
+                    &client,
+                    &prepared,
+                    &effects,
+                    &header_map,
+                    cookie_enabled,
+                    &self.cookies,
+                    Some(&authorization),
+                )?;
+                raw_request = captured;
+                started = Instant::now();
+                response = request.send().await.map_err(classify)?;
+                ttfb_ms = started.elapsed().as_millis() as u64;
             }
         }
-        // AWS SigV4 must be the LAST auth step: the signature covers the final
-        // header set (Content-Type / Cookie / Accept-Encoding included) and
-        // the body hash. Query presigning is appended through RequestBuilder.
-        if let Some(cfg) = &effects.sigv4 {
-            if !header_map.contains_key(HOST)
-                && let Some(host) = prepared.url.host_str()
-            {
-                let host_value = match prepared.url.port() {
-                    Some(port) => format!("{host}:{port}"),
-                    None => host.to_string(),
-                };
-                if let Ok(parsed) = HeaderValue::from_str(&host_value) {
-                    header_map.insert(HOST, parsed);
-                }
-            }
-            let body_bytes = fallback_body(&prepared.body).unwrap_or_default();
-            let payload_hash = if cfg.unsigned_payload {
-                "UNSIGNED-PAYLOAD".to_string()
-            } else {
-                crate::service::auth::sha256_hex(&body_bytes)
-            };
-            let outcome = crate::service::auth::sigv4_outcome(
-                cfg,
-                prepared.method.as_str(),
-                &prepared.url,
-                &header_map,
-                &payload_hash,
-            )?;
-            for (key, value) in &outcome.headers {
-                let name = HeaderName::from_bytes(key.as_bytes())
-                    .map_err(|_| AppError::InvalidInput("SigV4 头名称不合法".into()))?;
-                let parsed = HeaderValue::from_str(value)
-                    .map_err(|_| AppError::InvalidInput("SigV4 头含非法字符".into()))?;
-                header_map.insert(name, parsed);
-            }
-            if !outcome.query.is_empty() {
-                request = request.query(&outcome.query);
-            }
-        }
-        request = request.headers(header_map.clone());
-
-        // Capture the request before `send()` consumes the builder. `try_clone`
-        // is None for streaming bodies (multipart); in that case we fall back to
-        // the header map we just built and note the omitted body explicitly.
-        let raw_request = {
-            let built = request.try_clone().and_then(|item| item.build().ok());
-            let mut snapshot_headers = built
-                .as_ref()
-                .map(|item| item.headers())
-                .unwrap_or(&header_map)
-                .clone();
-            if cookie_enabled
-                && !snapshot_headers.contains_key(COOKIE)
-                && let Some(value) = self
-                    .cookies
-                    .lock()
-                    .ok()
-                    .and_then(|store| store.cookie_header(prepared.url.as_str()))
-                && let Ok(parsed) = HeaderValue::from_str(&value)
-            {
-                snapshot_headers.insert(COOKIE, parsed);
-            }
-            let body = built
-                .as_ref()
-                .and_then(|item| item.body())
-                .and_then(|item| item.as_bytes())
-                .map(|bytes| bytes.to_vec())
-                .or_else(|| fallback_body(&prepared.body));
-            let mut text = wire_request(
-                prepared.method.as_str(),
-                &prepared.url,
-                &snapshot_headers,
-                &format!("Reqora/{}", env!("CARGO_PKG_VERSION")),
-                "gzip, deflate, br, zstd",
-                body.as_deref(),
-            );
-            if matches!(prepared.body, BodySpec::FormData { .. }) && body.is_none() {
-                text.push_str("\r\n<<multipart body generated by reqwest; boundary omitted>>\r\n");
-            }
-            text
-        };
-
-        let started = Instant::now();
-        let response = request.send().await.map_err(classify)?;
-        let ttfb_ms = started.elapsed().as_millis() as u64;
         let protocol = protocol_label(response.version());
         let https = prepared.url.scheme() == "https";
 
@@ -699,7 +804,10 @@ fn prepare(spec: &RequestSpec, config: &Config) -> Result<Prepared, AppError> {
     }
 
     let auth = match &spec.auth {
-        AuthSpec::OAuth2 { .. } | AuthSpec::AwsSigV4 { .. } | AuthSpec::Mtls { .. } => {
+        AuthSpec::OAuth2 { .. }
+        | AuthSpec::AwsSigV4 { .. }
+        | AuthSpec::Mtls { .. }
+        | AuthSpec::Digest { .. } => {
             serde_json::from_value(
                 serde_json::to_value(&spec.auth).unwrap_or(serde_json::Value::Null),
             )
@@ -926,7 +1034,10 @@ fn graphql_payload(query: &str, variables: &str) -> Result<String, AppError> {
 
 fn apply_auth(auth: &AuthSpec, headers: &mut HeaderMap) -> Result<(), AppError> {
     match auth {
-        AuthSpec::OAuth2 { .. } | AuthSpec::AwsSigV4 { .. } | AuthSpec::Mtls { .. } => {}
+        AuthSpec::OAuth2 { .. }
+        | AuthSpec::AwsSigV4 { .. }
+        | AuthSpec::Mtls { .. }
+        | AuthSpec::Digest { .. } => {}
 
         AuthSpec::None => {}
         AuthSpec::Bearer { token } => {

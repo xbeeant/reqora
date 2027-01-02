@@ -22,6 +22,8 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
+use crate::error::AppError;
+
 /// Hard cap so a hostile server cannot grow the jar forever.
 const MAX_COOKIES: usize = 500;
 
@@ -119,6 +121,91 @@ impl CookieStore {
 
     pub fn clear_all(&mut self) {
         self.cookies.clear();
+    }
+
+    /// Add or replace a cookie from the manual cookie manager.
+    ///
+    /// Identity is the RFC 6265 triple `(domain, path, name)`. Invalid values
+    /// are rejected before they can reach a request header.
+    pub fn upsert(&mut self, mut cookie: StoredCookie) -> Result<StoredCookie, AppError> {
+        cookie.domain = cookie
+            .domain
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        cookie.name = cookie.name.trim().to_string();
+        cookie.path = cookie.path.trim().to_string();
+        if cookie.path.is_empty() {
+            cookie.path = "/".to_string();
+        }
+        if cookie.domain.is_empty()
+            || cookie.domain.contains(['/', ';', '\r', '\n'])
+            || cookie.domain.chars().any(char::is_whitespace)
+        {
+            return Err(AppError::InvalidInput("Cookie 域名不合法".into()));
+        }
+        if cookie.name.is_empty()
+            || !cookie
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+        {
+            return Err(AppError::InvalidInput(
+                "Cookie 名称只能包含 RFC 6265 token 字符".into(),
+            ));
+        }
+        if !cookie.path.starts_with('/') {
+            return Err(AppError::InvalidInput("Cookie 路径必须以 / 开头".into()));
+        }
+        if cookie
+            .value
+            .bytes()
+            .any(|byte| byte == b';' || byte < 0x20 || byte == 0x7f)
+        {
+            return Err(AppError::InvalidInput(
+                "Cookie 值不能包含分号、换行或控制字符".into(),
+            ));
+        }
+        if let Some(expires_at_ms) = cookie.expires_at_ms
+            && expires_at_ms <= now_ms()
+        {
+            return Err(AppError::InvalidInput(
+                "Cookie 过期时间必须晚于当前时间".into(),
+            ));
+        }
+
+        self.cookies.retain(|existing| {
+            !(existing.domain == cookie.domain
+                && existing.path == cookie.path
+                && existing.name == cookie.name)
+        });
+        self.cookies.retain(|existing| match existing.expires_at_ms {
+            Some(at) => at > now_ms(),
+            None => true,
+        });
+        if self.cookies.len() >= MAX_COOKIES {
+            self.cookies.remove(0);
+        }
+        self.cookies.push(cookie.clone());
+        Ok(cookie)
+    }
+
+    /// Remove one cookie by identity; returns whether it existed.
+    pub fn remove(&mut self, domain: &str, path: &str, name: &str) -> bool {
+        let domain = domain
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase();
+        let path = if path.trim().is_empty() {
+            "/"
+        } else {
+            path.trim()
+        };
+        let before = self.cookies.len();
+        self.cookies.retain(|cookie| {
+            !(cookie.domain == domain && cookie.path == path && cookie.name == name.trim())
+        });
+        self.cookies.len() != before
     }
 
     /// Capture `Set-Cookie` values from one response. `final_url` is the URL
@@ -515,5 +602,86 @@ mod tests {
         let refs: Vec<String> = set.clone();
         store.capture("http://a.test/x", &refs);
         assert_eq!(store.list().len(), MAX_COOKIES);
+    }
+
+    #[test]
+    fn manual_upsert_normalizes_replaces_and_removes() {
+        let mut store = CookieStore::default();
+        let saved = store
+            .upsert(StoredCookie {
+                domain: ".Example.TEST".into(),
+                host_only: false,
+                path: "".into(),
+                name: "sid".into(),
+                value: "old".into(),
+                secure: true,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        assert_eq!(saved.domain, "example.test");
+        assert_eq!(saved.path, "/");
+        assert_eq!(
+            store.cookie_header("https://api.example.test/me").as_deref(),
+            Some("sid=old")
+        );
+        assert!(store.cookie_header("http://api.example.test/me").is_none());
+
+        store
+            .upsert(StoredCookie {
+                domain: "example.test".into(),
+                host_only: false,
+                path: "/".into(),
+                name: "sid".into(),
+                value: "new".into(),
+                secure: false,
+                expires_at_ms: None,
+            })
+            .unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(
+            store.cookie_header("http://api.example.test/me").as_deref(),
+            Some("sid=new")
+        );
+        assert!(store.remove(".EXAMPLE.test", "", "sid"));
+        assert!(store.list().is_empty());
+        assert!(!store.remove("example.test", "/", "sid"));
+    }
+
+    #[test]
+    fn manual_upsert_rejects_values_that_could_corrupt_headers() {
+        let mut store = CookieStore::default();
+        let base = StoredCookie {
+            domain: "example.test".into(),
+            host_only: true,
+            path: "/".into(),
+            name: "sid".into(),
+            value: "ok".into(),
+            secure: false,
+            expires_at_ms: None,
+        };
+        for bad in [
+            StoredCookie {
+                name: "bad name".into(),
+                ..base.clone()
+            },
+            StoredCookie {
+                path: "relative".into(),
+                ..base.clone()
+            },
+            StoredCookie {
+                value: "x\r\nInjected: yes".into(),
+                ..base.clone()
+            },
+            StoredCookie {
+                domain: "example.test/path".into(),
+                ..base
+            },
+        ] {
+            assert!(matches!(
+                store.upsert(bad),
+                Err(AppError::InvalidInput(_))
+            ));
+        }
+        assert!(store.list().is_empty());
     }
 }

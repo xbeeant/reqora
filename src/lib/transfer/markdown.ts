@@ -78,6 +78,8 @@ function mdAuthLine(auth: AuthSpec): string {
       return "- 鉴权：Bearer，Header `Authorization: Bearer {{token}}`（值请自行填写）";
     case "basic":
       return `- 鉴权：Basic，用户名 \`${auth.username || "{{username}}"}\`、密码 \`{{password}}\`（值请自行填写）`;
+    case "digest":
+      return `- 鉴权：Digest，用户名 \`${auth.username || "{{username}}"}\`、密码 \`{{password}}\`（发送时自动响应 401 挑战）`;
     case "apiKey":
       return auth.location === "header"
         ? `- 鉴权：API Key，Header \`${auth.key}: {{apiKey}}\`（值请自行填写）`

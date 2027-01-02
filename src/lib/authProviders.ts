@@ -20,15 +20,16 @@ export type AuthType =
   | "inherit"
   | "bearer"
   | "basic"
+  | "digest"
   | "apiKey"
   | "oauth2"
   | "awsSigV4"
   | "mtls";
 
 // 与 types.ts 共享同一份 wire 类型；纯类型导入，运行时零依赖。
-import type { AwsSigV4Auth, MtlsAuth, OAuth2Auth, OAuth2Grant } from "../types.ts";
+import type { AwsSigV4Auth, DigestAuth, MtlsAuth, OAuth2Auth, OAuth2Grant } from "../types.ts";
 import { setOwn } from "./ownProperties.ts";
-export type { AwsSigV4Auth, MtlsAuth, OAuth2Auth, OAuth2Grant };
+export type { AwsSigV4Auth, DigestAuth, MtlsAuth, OAuth2Auth, OAuth2Grant };
 
 export interface SigV4Options {
   method: string;
@@ -228,7 +229,7 @@ export async function sha256Hex(data: string | Uint8Array): Promise<string> {
 /* -------------------------------------------------------------------------- */
 
 const AUTH_TYPES: AuthType[] = [
-  "none", "inherit", "bearer", "basic", "apiKey", "oauth2", "awsSigV4", "mtls",
+  "none", "inherit", "bearer", "basic", "digest", "apiKey", "oauth2", "awsSigV4", "mtls",
 ];
 
 /** 返回该类型的完整默认对象（含所有必填字段）。 */
@@ -240,6 +241,8 @@ export function defaultAuth(type: AuthType): any {
       return { type: "bearer", token: "", tokenPrefix: "Bearer" };
     case "basic":
       return { type: "basic", username: "", password: "" };
+    case "digest":
+      return { type: "digest", username: "", password: "" };
     case "apiKey":
       return { type: "apiKey", key: "", value: "", location: "header" };
     case "oauth2":
@@ -327,6 +330,10 @@ export function validateAuth(auth: any): string[] {
       required(errors, auth.token ?? auth.value, "Bearer 令牌");
       break;
     case "basic":
+      required(errors, auth.username, "用户名");
+      required(errors, auth.password, "密码");
+      break;
+    case "digest":
       required(errors, auth.username, "用户名");
       required(errors, auth.password, "密码");
       break;
@@ -418,6 +425,7 @@ export function authLabel(auth: any): string {
     case "inherit": return "继承上级";
     case "bearer": return "Bearer Token";
     case "basic": return "Basic 认证";
+    case "digest": return "Digest 认证";
     case "apiKey": return "API Key";
     case "oauth2": return "OAuth 2.0";
     case "awsSigV4": return "AWS SigV4";
@@ -437,6 +445,8 @@ export function authSummary(auth: any): string {
       return "Bearer Token 认证";
     case "basic":
       return `Basic 认证（用户名：${auth.username || "未设置"}）`;
+    case "digest":
+      return `Digest 认证（用户名：${auth.username || "未设置"}）`;
     case "apiKey": {
       const loc = String(auth.location ?? auth.in ?? auth.addTo ?? "header").toLowerCase();
       return `API Key 认证（${loc === "query" ? "查询参数" : "请求头"} ${auth.key ?? auth.name ?? ""}）`;
@@ -886,6 +896,7 @@ export async function applyAuthHeaders(
     case "none":
     case "inherit":
     case "mtls":
+    case "digest":
       break;
     case "bearer": {
       const token = auth.token ?? auth.value ?? auth.bearer ?? "";

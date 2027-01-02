@@ -2984,6 +2984,8 @@ async fn run_protocol(state: &mut WorkspaceSnapshot, kind: &str, payload: &Value
             crate::engine::mqtt_op(&normalized).await
         }
         "cookie-list" => Ok(crate::engine::cookie_list()),
+        "cookie-set" => crate::engine::cookie_set(payload),
+        "cookie-remove" => crate::engine::cookie_remove(payload),
         "cookie-clear" => {
             crate::engine::cookie_clear();
             Ok(json!({ "ok": true, "cleared": true }))

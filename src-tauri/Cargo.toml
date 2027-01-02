@@ -59,6 +59,9 @@ reqwest = { version = "0.12", default-features = false, features = [
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+# Legacy RFC 2617 Digest challenges still default to MD5; newer servers may
+# negotiate SHA-256 / SHA-512-256 through the same code path.
+md-5 = "0.11"
 tokio = { version = "1", features = ["time", "net", "io-util", "sync", "macros", "process"] }
 # Same trait versions reqwest 0.12 uses for ClientBuilder::connector_layer.
 tower-layer = "0.3"

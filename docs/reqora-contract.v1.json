@@ -225,6 +225,23 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "digest"
+            },
+            "username": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "apiKey"
             },
             "key": {

@@ -11,9 +11,10 @@ use base64::{
 use hmac::{Hmac, Mac};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use http::header::AUTHORIZATION;
+use md5::{Digest as Md5Digest, Md5};
 use reqwest::Url;
 use ring::rand::{SecureRandom, SystemRandom};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512_256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -94,12 +95,259 @@ pub struct OAuth2TokenState {
     pub expires_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DigestConfig {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone)]
+struct DigestChallenge {
+    realm: String,
+    nonce: String,
+    opaque: Option<String>,
+    algorithm: String,
+    qop: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // 基础工具
 // ---------------------------------------------------------------------------
 
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(Sha256::digest(data))
+}
+
+fn digest_hash(algorithm: &str, data: &[u8]) -> Result<String, AppError> {
+    let base = algorithm
+        .strip_suffix("-SESS")
+        .unwrap_or(algorithm)
+        .to_ascii_uppercase();
+    match base.as_str() {
+        "MD5" => Ok(hex::encode(Md5::digest(data))),
+        "SHA-256" => Ok(hex::encode(Sha256::digest(data))),
+        "SHA-512-256" => Ok(hex::encode(Sha512_256::digest(data))),
+        other => Err(AppError::InvalidInput(format!(
+            "Digest 挑战使用了不支持的算法: {other}"
+        ))),
+    }
+}
+
+fn digest_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn parse_digest_challenge(header: &str) -> Result<Option<DigestChallenge>, AppError> {
+    let lower = header.to_ascii_lowercase();
+    let Some(start) = lower.find("digest ") else {
+        return Ok(None);
+    };
+    let input = &header[start + "digest ".len()..];
+    let bytes = input.as_bytes();
+    let mut index = 0usize;
+    let mut fields = BTreeMap::new();
+    while index < bytes.len() {
+        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t' | b',') {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let key_start = index;
+        while index < bytes.len()
+            && bytes[index] != b'='
+            && !matches!(bytes[index], b' ' | b'\t' | b',')
+        {
+            index += 1;
+        }
+        let key = input[key_start..index].trim().to_ascii_lowercase();
+        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t') {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'=') || key.is_empty() {
+            return Err(AppError::InvalidInput(
+                "WWW-Authenticate Digest 挑战格式无效".into(),
+            ));
+        }
+        index += 1;
+        while index < bytes.len() && matches!(bytes[index], b' ' | b'\t') {
+            index += 1;
+        }
+        let value = if bytes.get(index) == Some(&b'"') {
+            index += 1;
+            let mut out = String::new();
+            let mut escaped = false;
+            while index < bytes.len() {
+                let byte = bytes[index];
+                index += 1;
+                if escaped {
+                    out.push(byte as char);
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    break;
+                } else {
+                    out.push(byte as char);
+                }
+            }
+            if escaped || bytes.get(index.wrapping_sub(1)) != Some(&b'"') {
+                return Err(AppError::InvalidInput(
+                    "WWW-Authenticate Digest 挑战引号未闭合".into(),
+                ));
+            }
+            out
+        } else {
+            let value_start = index;
+            while index < bytes.len() && bytes[index] != b',' {
+                index += 1;
+            }
+            input[value_start..index].trim().to_string()
+        };
+        fields.insert(key, value);
+        while index < bytes.len() && bytes[index] != b',' {
+            index += 1;
+        }
+    }
+
+    let realm = fields
+        .remove("realm")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::InvalidInput("Digest 挑战缺少 realm".into()))?;
+    let nonce = fields
+        .remove("nonce")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::InvalidInput("Digest 挑战缺少 nonce".into()))?;
+    if fields
+        .get("userhash")
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        return Err(AppError::InvalidInput(
+            "暂不支持 Digest userhash 挑战".into(),
+        ));
+    }
+    let algorithm = fields
+        .get("algorithm")
+        .cloned()
+        .unwrap_or_else(|| "MD5".to_string())
+        .to_ascii_uppercase();
+    let qop = match fields.get("qop") {
+        Some(raw) => {
+            let available = raw
+                .split(',')
+                .map(|item| item.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            if !available.iter().any(|item| item == "auth") {
+                return Err(AppError::InvalidInput(
+                    "Digest 挑战未提供 qop=auth，暂不支持 auth-int".into(),
+                ));
+            }
+            Some("auth".to_string())
+        }
+        None => None,
+    };
+    Ok(Some(DigestChallenge {
+        realm,
+        nonce,
+        opaque: fields.remove("opaque"),
+        algorithm,
+        qop,
+    }))
+}
+
+/// Build the RFC 7616 Authorization header for a 401 Digest challenge.
+///
+/// The caller sends the request once without credentials, then retries with
+/// this header. Returning `Ok(None)` means no Digest challenge was present.
+pub fn digest_authorization(
+    cfg: &DigestConfig,
+    method: &str,
+    uri: &str,
+    www_authenticate: &[String],
+) -> Result<Option<String>, AppError> {
+    let rng = SystemRandom::new();
+    let mut random = [0u8; 16];
+    rng.fill(&mut random)
+        .map_err(|_| AppError::Internal("生成 Digest cnonce 失败".into()))?;
+    digest_authorization_with_cnonce(
+        cfg,
+        method,
+        uri,
+        www_authenticate,
+        &hex::encode(random),
+    )
+}
+
+fn digest_authorization_with_cnonce(
+    cfg: &DigestConfig,
+    method: &str,
+    uri: &str,
+    www_authenticate: &[String],
+    cnonce: &str,
+) -> Result<Option<String>, AppError> {
+    let Some(challenge) = www_authenticate
+        .iter()
+        .map(|header| parse_digest_challenge(header))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .next()
+    else {
+        return Ok(None);
+    };
+    if cfg.username.is_empty() {
+        return Err(AppError::InvalidInput("Digest 认证缺少用户名".into()));
+    }
+
+    let nc = "00000001";
+    let method = method.trim().to_ascii_uppercase();
+    let uri = if uri.is_empty() { "/" } else { uri };
+    let is_sess = challenge.algorithm.ends_with("-SESS");
+
+    let plain_ha1 = format!(
+        "{}:{}:{}",
+        cfg.username, challenge.realm, cfg.password
+    );
+    let ha1 = digest_hash(&challenge.algorithm, plain_ha1.as_bytes())?;
+    let ha1 = if is_sess {
+        digest_hash(
+            &challenge.algorithm,
+            format!("{ha1}:{}:{cnonce}", challenge.nonce).as_bytes(),
+        )?
+    } else {
+        ha1
+    };
+    let ha2 = digest_hash(
+        &challenge.algorithm,
+        format!("{method}:{uri}").as_bytes(),
+    )?;
+    let response_source = match &challenge.qop {
+        Some(qop) => format!(
+            "{ha1}:{}:{nc}:{cnonce}:{qop}:{ha2}",
+            challenge.nonce
+        ),
+        None => format!("{ha1}:{}:{ha2}", challenge.nonce),
+    };
+    let response = digest_hash(&challenge.algorithm, response_source.as_bytes())?;
+
+    let mut fields = vec![
+        format!("username={}", digest_quote(&cfg.username)),
+        format!("realm={}", digest_quote(&challenge.realm)),
+        format!("nonce={}", digest_quote(&challenge.nonce)),
+        format!("uri={}", digest_quote(uri)),
+        format!("response={}", digest_quote(&response)),
+        format!("algorithm={}", challenge.algorithm),
+    ];
+    if let Some(qop) = &challenge.qop {
+        fields.push(format!("qop={qop}"));
+        fields.push(format!("nc={nc}"));
+        fields.push(format!("cnonce={}", digest_quote(cnonce)));
+    }
+    if let Some(opaque) = &challenge.opaque {
+        fields.push(format!("opaque={}", digest_quote(opaque)));
+    }
+    Ok(Some(format!("Digest {}", fields.join(", "))))
 }
 
 /// 生成 PKCE 对：`(verifier, base64url_no_pad(Sha256(verifier)))`。

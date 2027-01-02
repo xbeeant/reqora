@@ -8,7 +8,7 @@
 use reqora_core::config::Config;
 use reqora_core::error::{AppError, ErrorPayload};
 use reqora_core::models::RequestSpec;
-use reqora_core::service::cookies::CookieStore;
+use reqora_core::service::cookies::{CookieStore, StoredCookie};
 use reqora_core::service::http::HttpService;
 use reqora_lib::embedded::{MqttBridge, WsBridge};
 use reqora_lib::paths::app_data_dir;
@@ -1824,6 +1824,76 @@ pub fn cookie_clear() {
         && let Ok(mut store) = rt.http.cookies.lock() {
             store.clear_all();
         }
+}
+
+pub fn cookie_set(payload: &Value) -> Result<Value, String> {
+    let rt = runtime()?;
+    let cookie = StoredCookie {
+        domain: payload
+            .get("domain")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        host_only: payload
+            .get("hostOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        path: payload
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("/")
+            .to_string(),
+        name: payload
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        value: payload
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        secure: payload
+            .get("secure")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        expires_at_ms: payload.get("expiresAtMs").and_then(Value::as_u64),
+    };
+    let mut store = rt
+        .http
+        .cookies
+        .lock()
+        .map_err(|_| "Cookie 罐当前不可用".to_string())?;
+    store
+        .upsert(cookie)
+        .map_err(|error| safe_message(&error))?;
+    serde_json::to_value(store.list()).map_err(|error| format!("Cookie 序列化失败: {error}"))
+}
+
+pub fn cookie_remove(payload: &Value) -> Result<Value, String> {
+    let rt = runtime()?;
+    let domain = payload
+        .get("domain")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let path = payload
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("/");
+    let name = payload
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if name.trim().is_empty() {
+        return Err("删除 Cookie 需要名称".into());
+    }
+    let mut store = rt
+        .http
+        .cookies
+        .lock()
+        .map_err(|_| "Cookie 罐当前不可用".to_string())?;
+    store.remove(domain, path, name);
+    serde_json::to_value(store.list()).map_err(|error| format!("Cookie 序列化失败: {error}"))
 }
 
 /// OpenAI-compatible chat completion through `reqora-lib::service::ai`.

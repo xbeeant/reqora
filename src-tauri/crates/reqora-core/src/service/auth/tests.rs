@@ -343,3 +343,85 @@ async fn oauth2_implicit_requires_prior_auth() {
         Err(AppError::InvalidInput(_))
     ));
 }
+
+#[test]
+fn digest_matches_rfc_7616_sha256_vector() {
+    let cfg = DigestConfig {
+        username: "Mufasa".into(),
+        password: "Circle of Life".into(),
+    };
+    let challenge = concat!(
+        r#"Digest realm="http-auth@example.org", qop="auth, auth-int", "#,
+        r#"algorithm=SHA-256, nonce="7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", "#,
+        r#"opaque="FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS""#
+    );
+    let header = digest_authorization_with_cnonce(
+        &cfg,
+        "GET",
+        "/dir/index.html",
+        &[challenge.to_string()],
+        "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ",
+    )
+    .unwrap()
+    .unwrap();
+    assert!(header.starts_with("Digest "));
+    assert!(
+        header.contains(
+            r#"response="753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1""#
+        )
+    );
+    assert!(header.contains("qop=auth"));
+    assert!(header.contains("nc=00000001"));
+    assert!(header.contains(r#"uri="/dir/index.html""#));
+}
+
+#[test]
+fn digest_selects_digest_from_combined_challenge_and_escapes_values() {
+    let cfg = DigestConfig {
+        username: "user\"name".into(),
+        password: "secret".into(),
+    };
+    let challenges = vec![
+        r#"Basic realm="fallback""#.to_string(),
+        r#"Digest realm="a \"quoted\" realm", nonce="n,1", algorithm=MD5, qop=auth"#.to_string(),
+    ];
+    let header = digest_authorization_with_cnonce(
+        &cfg,
+        "POST",
+        "/v1/items?x=1",
+        &challenges,
+        "cnonce",
+    )
+    .unwrap()
+    .unwrap();
+    assert!(header.contains(r#"username="user\"name""#));
+    assert!(header.contains(r#"realm="a \"quoted\" realm""#));
+    assert!(header.contains(r#"nonce="n,1""#));
+    assert!(header.contains("algorithm=MD5"));
+}
+
+#[test]
+fn digest_rejects_unsupported_or_incomplete_challenges() {
+    let cfg = DigestConfig {
+        username: "u".into(),
+        password: "p".into(),
+    };
+    let unsupported_algorithm = vec![
+        r#"Digest realm="r", nonce="n", algorithm=SHA-1, qop=auth"#.to_string(),
+    ];
+    assert!(matches!(
+        digest_authorization(&cfg, "GET", "/", &unsupported_algorithm),
+        Err(AppError::InvalidInput(message)) if message.contains("不支持的算法")
+    ));
+
+    let missing_nonce = vec![r#"Digest realm="r", qop=auth"#.to_string()];
+    assert!(matches!(
+        digest_authorization(&cfg, "GET", "/", &missing_nonce),
+        Err(AppError::InvalidInput(message)) if message.contains("缺少 nonce")
+    ));
+
+    assert_eq!(
+        digest_authorization(&cfg, "GET", "/", &["Basic realm=\"x\"".into()]).unwrap(),
+        None
+    );
+}

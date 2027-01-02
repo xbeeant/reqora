@@ -277,7 +277,9 @@ fn prepare(spec: &RequestSpec) -> Result<(String, Vec<(String, String)>), AppErr
                 headers.push(("Authorization".into(), format!("Bearer {token}")));
             }
         }
-        AuthSpec::AwsSigV4 { .. } | AuthSpec::Mtls { .. } => {}
+        AuthSpec::AwsSigV4 { .. }
+        | AuthSpec::Mtls { .. }
+        | AuthSpec::Digest { .. } => {}
         AuthSpec::None => {}
         AuthSpec::Bearer { token } => {
             let token = sub(token, &spec.variables, &mut missing);

@@ -172,6 +172,8 @@ function authFallbackNote(auth: RequestDraft["auth"]): string {
       return `AWS SigV4：--aws-sigv4 "aws:amz:${auth.region}:${auth.service}"，密钥已省略`;
     case "mtls":
       return "mTLS：--cert <client.pem> --key <client.key>，证书与私钥已省略";
+    case "digest":
+      return "Digest：--digest --user <username>:<password>（用户名与密码已省略）";
     default:
       return "";
   }

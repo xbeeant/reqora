@@ -127,12 +127,19 @@ export interface MtlsAuth {
   serverName?: string;
 }
 
+export interface DigestAuth {
+  type: "digest";
+  username: string;
+  password: string;
+}
+
 export type HttpVersion = "auto" | "http1" | "http2" | "http3";
 
 export type AuthSpec =
   | OAuth2Auth
   | AwsSigV4Auth
   | MtlsAuth
+  | DigestAuth
   | { type: "none" }
   /**
    * Frontend-only marker: use `Collection.auth` for this request. It MUST be

@@ -7773,6 +7773,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "md-5 0.11.0",
  "reqwest 0.12.28",
  "ring",
  "rusqlite",

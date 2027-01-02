@@ -45,6 +45,61 @@ test("detectFormat 识别 postman / openapi / 未知", () => {
   assert.equal(detectFormat("   "), "unknown");
 });
 
+test("Digest 认证在 Postman 与 OpenAPI 之间无损映射", () => {
+  const postman = JSON.stringify({
+    info: {
+      name: "Digest API",
+      schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    },
+    item: [{
+      name: "Protected",
+      request: {
+        method: "GET",
+        url: "https://api.example.test/protected",
+        auth: {
+          type: "digest",
+          digest: [
+            { key: "username", value: "alice" },
+            { key: "password", value: "{{password}}" },
+          ],
+        },
+      },
+    }],
+  });
+  const imported = importPostman(postman);
+  assert.deepEqual(imported.collections[0].items[0].auth, {
+    type: "digest",
+    username: "alice",
+    password: "{{password}}",
+  });
+
+  const exported = JSON.parse(exportOpenApi(snapshot(imported.collections)));
+  assert.deepEqual(exported.components.securitySchemes.digestAuth, {
+    type: "http",
+    scheme: "digest",
+  });
+
+  const openapi = JSON.stringify({
+    openapi: "3.1.0",
+    info: { title: "Digest", version: "1" },
+    components: {
+      securitySchemes: { digest: { type: "http", scheme: "digest" } },
+    },
+    security: [{ digest: [] }],
+    paths: {
+      "/protected": {
+        get: { responses: { 200: { description: "ok" } } },
+      },
+    },
+  });
+  const fromOpenApi = importOpenApi(openapi);
+  assert.deepEqual(fromOpenApi.collections[0].items[0].auth, {
+    type: "digest",
+    username: "",
+    password: "",
+  });
+});
+
 // ------------------------------------------------------------ importPostman ----
 
 const POSTMAN = JSON.stringify({

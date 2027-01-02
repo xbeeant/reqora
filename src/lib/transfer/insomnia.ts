@@ -284,6 +284,7 @@ function insomniaAuth(raw: unknown, fallback: AuthSpec | null, warnings: string[
   if (type === "" || type === "none") return fallback ?? { type: "none" };
   if (type === "bearer") return { type: "bearer", token: asString(rec.token) };
   if (type === "basic") return { type: "basic", username: asString(rec.username), password: asString(rec.password) };
+  if (type === "digest") return { type: "digest", username: asString(rec.username), password: asString(rec.password) };
   if (type === "apikey" || type === "api_key" || type === "api-key") {
     const addTo = asString(rec.addTo ?? rec.location).toLowerCase();
     return {

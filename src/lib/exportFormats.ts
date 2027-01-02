@@ -529,6 +529,14 @@ function postmanAuth(auth: AuthSpec): Json | null {
           { key: "password", value: auth.password, type: "string" },
         ],
       };
+    case "digest":
+      return {
+        type: "digest",
+        digest: [
+          { key: "username", value: auth.username, type: "string" },
+          { key: "password", value: auth.password, type: "string" },
+        ],
+      };
     case "apiKey":
       return {
         type: "apikey",

@@ -22,6 +22,18 @@ export const zh = {
   "response.cookies.jarHint":
     "发送一个会返回 Set-Cookie 的请求后，Cookie 会出现在这里并随后续同域请求自动携带（可在设置中关闭）。",
   "response.cookies.session": "会话",
+  "response.cookies.manager": "Cookie 管理器",
+  "response.cookies.managerHint": "手动新增或覆盖 Cookie；相同 Domain + Path + Name 会替换旧值。",
+  "response.cookies.addUpdate": "添加 / 更新",
+  "response.cookies.secure": "Secure",
+  "response.cookies.hostOnly": "仅主机",
+  "response.cookies.jarContents": "Cookie 罐内容",
+  "response.cookies.readJar": "读取罐",
+  "response.cookies.emptyHint": "Cookie 罐为空。响应中的 Set-Cookie 会自动写入；也可点击「读取罐」查看当前会话。",
+  "response.cookies.expires": "到期 {stamp}",
+  "response.cookies.httpOrHttps": "HTTP/HTTPS",
+  "response.cookies.domainScoped": "域 Cookie",
+  "response.common.delete": "删除",
 
   // image preview
   "response.image.sniffed": "按文件签名识别（Content-Type 未声明图片）",
@@ -263,6 +275,18 @@ export const en = {
   "response.cookies.jarHint":
     "Send a request that returns Set-Cookie and the cookies will appear here, carried automatically for later same-domain requests (can be turned off in settings).",
   "response.cookies.session": "Session",
+  "response.cookies.manager": "Cookie manager",
+  "response.cookies.managerHint": "Add or replace a cookie manually; the same Domain + Path + Name replaces the old value.",
+  "response.cookies.addUpdate": "Add / update",
+  "response.cookies.secure": "Secure",
+  "response.cookies.hostOnly": "Host only",
+  "response.cookies.jarContents": "Cookie jar",
+  "response.cookies.readJar": "Read jar",
+  "response.cookies.emptyHint": "The cookie jar is empty. Set-Cookie responses are captured automatically; click Read jar to inspect this session.",
+  "response.cookies.expires": "Expires {stamp}",
+  "response.cookies.httpOrHttps": "HTTP/HTTPS",
+  "response.cookies.domainScoped": "Domain cookie",
+  "response.common.delete": "Delete",
 
   // image preview
   "response.image.sniffed": "Detected by file signature (Content-Type did not declare an image)",

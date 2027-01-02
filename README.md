@@ -209,7 +209,8 @@ bun run supply-chain                          # 依赖供应链检查
 - **GPUI 功能差异（相对原 Web 工作台）**：暂不提供云端行级同步（Sync Data / CRDT 自动同步 / Git→Server 转换）、组织与邀请 CRUD GUI（可用后端 API 与 `/admin/` 控制台）、场景定时调度（`scheduleInterval`）与 MCP Expose 配置面板（改用 `reqora mcp --config` / `reqora mcp --allow-write` 手动配置 AI 客户端）。
 - **更新方式**：不支持自动下载安装更新，只支持 Ed25519 版本检查（`REQORA_UPDATE_MANIFEST_URL`）；升级需从 Releases 下载新版本。
 
-- 鉴权暂不支持 Digest / NTLM / Hawk / OAuth 1.0；mTLS 的 PKCS#12 需先转 PEM。
+- 鉴权暂不支持 NTLM / Hawk / OAuth 1.0；Digest 支持自动 401 挑战重试；mTLS 的 PKCS#12 需先转 PEM。
+- Cookie 管理器支持当前进程内新增、覆盖、删除与清空；Cookie 罐尚未跨应用重启持久化。
 - 不支持 Socket.IO、Kafka，也不提供独立的流量代理 / 抓包能力。
 - MQTT 当前仅支持 `mqtt://` / `mqtts://` 的 TCP/TLS 直连；MQTT over WebSocket（`ws://` / `wss://`）暂未实现，界面会明确拒绝而不是按 TCP 发送。
 - 数据库步骤无法在进程外执行，需在桌面端运行。
@@ -219,6 +220,7 @@ bun run supply-chain                          # 依赖供应链检查
 ## 📚 文档
 
 - [变更日志](CHANGELOG.md) · [发布说明](.github/RELEASE_BODY.md)
+- [Postman / Apifox 免费能力差距矩阵](docs/COMPETITOR_GAP.md)
 - [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [NOTICE](NOTICE)
 - [MCP 使用手册](skills/reqora-mcp/SKILL.md) · [架构与工程标准](skills/reqora-standards/SKILL.md)
 - 可选后端：[README](server/README.md) · [API 文档](server/docs/API.md) · [管理后台](server/docs/ADMIN.md)

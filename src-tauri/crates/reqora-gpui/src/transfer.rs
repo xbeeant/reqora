@@ -940,6 +940,7 @@ fn placeholder_auth(auth: &Value) -> Value {
     match s(auth, "type") {
         "bearer" => json!({ "type": "bearer", "token": "{{token}}" }),
         "basic" => json!({ "type": "basic", "username": "{{username}}", "password": "{{password}}" }),
+        "digest" => json!({ "type": "digest", "username": "{{username}}", "password": "{{password}}" }),
         "apiKey" => json!({
             "type": "apiKey",
             "key": s(auth, "key"),
@@ -1304,6 +1305,7 @@ fn import_postman_auth(auth: &Map<String, Value>) -> Value {
     match kind {
         "bearer" => json!({ "type": "bearer", "token": pick("token") }),
         "basic" => json!({ "type": "basic", "username": pick("username"), "password": pick("password") }),
+        "digest" => json!({ "type": "digest", "username": pick("username"), "password": pick("password") }),
         "apikey" => json!({
             "type": "apiKey",
             "key": pick("key"),
@@ -2659,6 +2661,9 @@ fn postman_auth(req: &Value) -> Option<Value> {
         "none" | "inherit" | "" => None,
         "bearer" => Some(json!({ "type": "bearer", "bearer": [pair("token", s(&placeholder, "token"))] })),
         "basic" => Some(json!({ "type": "basic", "basic": [
+            pair("username", s(&placeholder, "username")), pair("password", s(&placeholder, "password")),
+        ] })),
+        "digest" => Some(json!({ "type": "digest", "digest": [
             pair("username", s(&placeholder, "username")), pair("password", s(&placeholder, "password")),
         ] })),
         "apiKey" => Some(json!({ "type": "apikey", "apikey": [
@@ -4299,6 +4304,32 @@ mod tests {
         let curl = render_export(&sample_snapshot(), "curl", None).unwrap();
         assert!(curl.contains("curl -X POST https://api.test/login"), "{curl}");
         assert!(curl.contains("{{token}}"), "{curl}");
+    }
+
+    #[test]
+    fn postman_round_trips_digest_auth_without_exporting_credentials() {
+        let mut snap = sample_snapshot();
+        snap["collections"][0]["items"][0]["auth"] = json!({
+            "type": "digest",
+            "username": "alice",
+            "password": "digest-password",
+        });
+        let exported = render_export(&snap, "postman-v21", None).unwrap();
+        assert!(!exported.contains("digest-password"));
+        let postman: Value = serde_json::from_str(&exported).unwrap();
+        let login = postman["item"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "用户")
+            .unwrap();
+        assert_eq!(login["item"][0]["request"]["auth"]["type"], "digest");
+        let imported = parse_import(&exported, "postman").unwrap();
+        assert_eq!(imported.collections[0]["items"][0]["auth"]["type"], "digest");
+        assert_eq!(
+            imported.collections[0]["items"][0]["auth"]["password"],
+            "{{password}}"
+        );
     }
 
     #[test]

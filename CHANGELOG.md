@@ -8,6 +8,8 @@
 
 ### Added
 
+- **HTTP Digest 认证**：Rust 请求引擎自动读取 401 `WWW-Authenticate` 挑战并重试，支持 RFC 7616 的 MD5、SHA-256、SHA-512-256（含 `-sess`）与 `qop=auth`；GPUI 鉴权编辑器、变量替换、Postman 导入导出、共享 TS OpenAPI 导入导出及 Node 降级诊断同步更新。
+- **Cookie 管理器**：响应 Cookies 标签新增手动 Cookie 新增/覆盖/删除与安全属性展示；核心 CookieStore 统一校验 Domain、Path、Name、过期时间并阻止控制字符注入。
 - **GPUI 原生桌面版（`reqora-gpui` 0.0.4）**：以 Rust + GPUI 实现原生单窗口工作台，与 Tauri 壳共用 `reqora-core` 发送链和本地存储，支持接口调试、用例/场景/套件、协议工具、文档、同步与设置中心；启动通过单实例锁避免多进程同时写同一工作区。
 - GPUI 事件级测试（`tests/events.rs` 使用 `TestApp` 驱动指针/键盘事件）与无障碍/焦点管理支持。
 - 前端 Biome 静态检查（`bun run lint`）与 i18n 门禁接入 CI；Rust workspace 启用 Clippy 基线。

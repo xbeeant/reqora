@@ -616,9 +616,78 @@ fn cookies_tab(cx: &Cx<'_>, resp: &Value) -> Div {
             .child(div().min_w(px(0.)).whitespace_normal().child(raw_mono(pair, 10.5, p.code_ink)))
             .when(!attrs.is_empty(), |el| el.child(div().min_w(px(0.)).whitespace_normal().child(raw_label(attrs.join(" · "), 9.5, p.ink_faint)))));
     }
-    if let Some(cookies) = cx.snap.protocol_result.as_ref().and_then(|r| r.get("result")) {
-        let text = serde_json::to_string_pretty(cookies).unwrap_or_default();
-        col = col.child(div().flex().items_center().gap(px(4.)).child(label("Cookie 罐:", 10., p.ink_soft)).child(raw_label(text.chars().take(400).collect::<String>(), 10., p.ink_soft)));
+
+    let modal = |key: &str| cx.snap.modal_fields.get(key).map(String::as_str).unwrap_or("");
+    let secure = modal("cookie.secure") == "true";
+    let host_only = modal("cookie.hostOnly") != "false";
+    let path = modal("cookie.path");
+    let add_payload = serde_json::json!({
+        "domain": modal("cookie.domain"),
+        "path": if path.trim().is_empty() { "/" } else { path },
+        "name": modal("cookie.name"),
+        "value": modal("cookie.value"),
+        "secure": secure,
+        "hostOnly": host_only,
+    });
+    col = col.child(div().border_t_1().border_color(p.border).pt(px(10.)).flex().flex_col().gap(px(6.))
+        .child(label(cx.t("response.cookies.manager"), 11.5, p.ink))
+        .child(label(cx.t("response.cookies.managerHint"), 9.5, p.ink_faint))
+        .child(div().flex().flex_wrap().items_end().gap(px(8.))
+            .child(div().w(px(190.)).child(field(cx, "cookie.domain", "example.com")))
+            .child(div().w(px(110.)).child(field(cx, "cookie.path", "/")))
+            .child(div().w(px(140.)).child(field(cx, "cookie.name", "session_id")))
+            .child(div().w(px(220.)).child(field(cx, "cookie.value", "cookie value")))
+            .child(chip(cx, cx.t("response.cookies.secure"), secure, move || {
+                Intent::SetModalField("cookie.secure".into(), if secure { "false" } else { "true" }.into())
+            }))
+            .child(chip(cx, cx.t("response.cookies.hostOnly"), host_only, move || {
+                Intent::SetModalField("cookie.hostOnly".into(), if host_only { "false" } else { "true" }.into())
+            }))
+            .child(button(cx, "cookie-add", cx.t("response.cookies.addUpdate"), move || {
+                Intent::InvokeProtocol("cookie-set".into(), add_payload.clone())
+            })))
+        .child(div().flex().items_center().gap(px(8.))
+            .child(label(cx.t("response.cookies.jarContents"), 10.5, p.ink_soft))
+            .child(button(cx, "cookies-refresh-jar", cx.t("response.cookies.readJar"), || {
+                Intent::InvokeProtocol("cookie-list".into(), serde_json::json!({}))
+            }))));
+
+    let jar = cx.snap.protocol_result.as_ref()
+        .and_then(|result| result.get("result"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if jar.is_empty() {
+        col = col.child(label(cx.t("response.cookies.emptyHint"), 10., p.ink_faint));
+    }
+    for cookie in jar {
+        let domain = cookie.get("domain").and_then(Value::as_str).unwrap_or("");
+        let path = cookie.get("path").and_then(Value::as_str).unwrap_or("/");
+        let name = cookie.get("name").and_then(Value::as_str).unwrap_or("");
+        let value = cookie.get("value").and_then(Value::as_str).unwrap_or("");
+        let cookie_secure = cookie.get("secure").and_then(Value::as_bool).unwrap_or(false);
+        let cookie_host_only = cookie.get("hostOnly").and_then(Value::as_bool).unwrap_or(true);
+        let expires = cookie.get("expiresAtMs").and_then(Value::as_u64)
+            .map(|stamp| {
+                cx.t("response.cookies.expires")
+                    .replace("{stamp}", &stamp.to_string())
+            })
+            .unwrap_or_else(|| cx.t("response.cookies.session"));
+        let remove_payload = serde_json::json!({ "domain": domain, "path": path, "name": name });
+        col = col.child(div().flex().items_center().gap(px(8.)).rounded(px(6.))
+            .border_1().border_color(p.border).bg(p.surface_muted).px(px(8.)).py(px(6.))
+            .child(div().flex_1().min_w(px(0.)).whitespace_normal()
+                .child(raw_mono(format!("{name}={value}"), 10.5, p.code_ink))
+                .child(raw_label(
+                    format!("{domain}{path} · {} · {} · {expires}",
+                        if cookie_secure { cx.t("response.cookies.secure") } else { cx.t("response.cookies.httpOrHttps") },
+                        if cookie_host_only { cx.t("response.cookies.hostOnly") } else { cx.t("response.cookies.domainScoped") }),
+                    9.5,
+                    p.ink_faint,
+                )))
+            .child(button(cx, format!("cookie-remove-{name}"), cx.t("response.common.delete"), move || {
+                Intent::InvokeProtocol("cookie-remove".into(), remove_payload.clone())
+            })));
     }
     col
 }
